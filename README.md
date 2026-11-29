@@ -1,7 +1,7 @@
 # Mosaic CGRA
 
 Run the [thesis experiment campaign](experiments/thesis/README.md) with
-`make thesis-plan`, `make thesis-run SIM=icarus` and `make thesis-report`.
+`make thesis-plan`, `make thesis-run` and `make thesis-report`.
 It records E0–E10, end-to-end native kernels, modeled power-domain scheduling,
 reproducible artifacts and explicit quantitative prerequisites.
 

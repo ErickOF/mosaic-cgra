@@ -22,33 +22,37 @@ A planned experiment is not a measured result.
 | E9 | Frozen reserved inputs and full-coverage selection rule; dot/FIR schedules and characterization pending |
 | E10 | External comparison recipe; versioned external implementation and comparable conditions pending |
 
-Use the existing Python 3.12 environment (`make setup`). Portable execution needs
-Icarus, cocotb and PyUVM; it does not run synthesis, lint or formal checks:
+Use the existing Python 3.12 environment (`make setup`). Simulation defaults to
+VCS with cocotb and PyUVM; it does not run synthesis, lint or formal checks:
 
 ```sh
 make thesis-test
 make thesis-plan
-make thesis-run SIM=icarus
+make thesis-run
 make thesis-report
 
 # Restrict diagnosis or select other functional comparisons.
-make thesis-run SIM=icarus THESIS_ARGS='--experiment E0 --variant M --case axpy_9'
-make thesis-run SIM=icarus THESIS_ARGS='--experiment D0'
-make thesis-run SIM=icarus THESIS_ARGS='--experiment E4 --experiment E5 --experiment E6 --experiment E7'
+make thesis-run THESIS_ARGS='--experiment E0 --variant M --case axpy_9'
+make thesis-run THESIS_ARGS='--experiment D0'
+make thesis-run THESIS_ARGS='--experiment E4 --experiment E5 --experiment E6 --experiment E7'
 ```
 
-`make thesis-run` uses the repository's default `SIM=vcs`. Load the site's VCS
-environment so `vcs` is on `PATH`, or pass its executable directory explicitly:
+Both Make and the direct thesis CLI default to VCS. The existing `VCS_HOME`
+variable supplies the installation root; `$VCS_HOME/bin/vcs` is used without
+requiring that directory on `PATH`:
 
 ```sh
-make thesis-run SIM=vcs VCS_BIN_DIR=/server/synopsys/vcs/bin
+export VCS_HOME=/server/synopsys/vcs
+make thesis-run
 ```
 
-Use `SIM=icarus` for the portable flow. `ICARUS_BIN_DIR` selects its executable
-directory when needed (containing both `iverilog` and `vvp`). The runner honors
-these variables in version queries and simulation, including direct Python CLI
-use, and forwards `COMPILE_ARGS`/`SIM_ARGS` from Make. CLI equivalents are
-`--sim-bin-dir`, `--compile-args=...` and `--sim-args=...`.
+Directory precedence is `--sim-bin-dir`, `VCS_BIN_DIR`, `$VCS_HOME/bin`, then
+`PATH`. Make also derives `VCS_BIN_DIR` from `VCS_HOME` for the other simulation
+targets. The shared Python regression utilities use the same resolution for
+discovery, version queries and simulation, and Make forwards
+`COMPILE_ARGS`/`SIM_ARGS`. CLI equivalents are `--compile-args=...` and
+`--sim-args=...`. An explicitly selected `SIM=icarus` uses `ICARUS_BIN_DIR` or
+`PATH` and ignores the VCS variables. There is no automatic simulator fallback.
 
 If a simulator is missing or its version query times out, the terminal prints
 `BLOCKED` with the cause and the case-summary directory. The same reason is

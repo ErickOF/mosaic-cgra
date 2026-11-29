@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,7 +17,8 @@ from flavor.generate import digest as file_digest, verify_bundle
 from flavor.model import dumps
 
 sys.path.insert(0, str(ROOT / "src/val/lib"))
-from mosaic_uvm.regression import passed_test, require_simulator, run_simulation
+from mosaic_uvm.regression import (passed_test, require_simulator, run_simulation,
+                                   simulator_bin_dir)
 
 
 def save(path, value):
@@ -196,9 +196,11 @@ def run(args, output):
                 failures += 1
                 print(f"BLOCKED {experiment}/{variant}: {error}", file=sys.stderr, flush=True)
                 if isinstance(error, FileNotFoundError):
-                    variable = "VCS_BIN_DIR" if args.sim == "vcs" else "ICARUS_BIN_DIR"
-                    print(f"Check the tool environment or set {variable}=/path/to/bin. "
-                          "Select the portable flow with SIM=icarus.", file=sys.stderr, flush=True)
+                    hint = ("Set VCS_HOME to the VCS installation root or VCS_BIN_DIR "
+                            "to its executable directory." if args.sim == "vcs" else
+                            "Check PATH or set ICARUS_BIN_DIR to the directory "
+                            "containing iverilog and vvp.")
+                    print(hint, file=sys.stderr, flush=True)
                 print(f"Case summaries: {output / 'runs' / experiment}",
                       file=sys.stderr, flush=True)
             except Exception as error:
@@ -217,7 +219,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan", "run", "report"))
     parser.add_argument("--output", type=Path, default=ROOT / "build/thesis")
-    parser.add_argument("--sim", choices=("icarus", "vcs"), default="icarus")
+    parser.add_argument("--sim", choices=("vcs", "icarus"), default="vcs")
     parser.add_argument("--sim-bin-dir", type=Path,
                         help="Simulator executable directory (otherwise use the environment/PATH)")
     parser.add_argument("--make", default="make")
@@ -229,12 +231,7 @@ def main():
         f"M{n}_{p}" for n in (2, 4, 6) for p in ("near", "far"))))
     parser.add_argument("--case", action="append")
     args = parser.parse_args()
-    if args.sim_bin_dir is None:
-        directory = os.getenv("VCS_BIN_DIR" if args.sim == "vcs" else "ICARUS_BIN_DIR")
-        if directory:
-            args.sim_bin_dir = Path(directory)
-    if args.sim_bin_dir is not None:
-        args.sim_bin_dir = args.sim_bin_dir.expanduser().resolve()
+    args.sim_bin_dir = simulator_bin_dir(args.sim, args.sim_bin_dir)
     if campaign()["clock_period_ns"] != 10:
         parser.error("The portable native driver uses a 10 ns reference period")
     output = args.output.resolve()

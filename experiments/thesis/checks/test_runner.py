@@ -39,7 +39,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("BLOCKED E0/H: Simulator executable(s) missing: vcs", result.stderr)
         self.assertIn("VCS_BIN_DIR", result.stderr)
-        self.assertIn("SIM=icarus", result.stderr)
+        self.assertIn("VCS_HOME", result.stderr)
+        self.assertNotIn("SIM=icarus", result.stderr)
         self.assertIn("Reports:", result.stdout)
         self.assertNotIn("Running E0/H", result.stdout)
         reports = list(output.glob("runs/E0/*/summary.json"))
@@ -95,6 +96,64 @@ class RunnerTests(unittest.TestCase):
                     expected = self.path / ("override" if explicit else "environment")
                     self.assertEqual(args.sim_bin_dir, expected.resolve())
 
+    def test_default_cli_uses_vcs_home_without_path_configuration(self):
+        home = self.path / "vcs-install"
+        with patch.dict(os.environ, {"VCS_HOME": str(home), "VCS_BIN_DIR": ""}), \
+                patch.object(sys, "argv", ["run.py", "run"]), \
+                patch.object(runner, "run", return_value=0) as execute:
+            self.assertEqual(runner.main(), 0)
+        args = execute.call_args.args[0]
+        self.assertEqual(args.sim, "vcs")
+        self.assertEqual(args.sim_bin_dir, home / "bin")
+
+    def test_shared_regressions_resolve_home_and_preserve_overrides(self):
+        from mosaic_uvm.regression import parse_args, simulator_bin_dir
+        home, override = self.path / "vcs-install", self.path / "override"
+        variables = {"VCS_HOME": str(home), "VCS_BIN_DIR": "", "ICARUS_BIN_DIR": ""}
+        with patch.dict(os.environ, variables):
+            self.assertEqual(simulator_bin_dir("vcs"), home / "bin")
+            self.assertEqual(simulator_bin_dir("vcs", override), override)
+            self.assertIsNone(simulator_bin_dir("icarus"))
+            with patch.object(sys, "argv", ["counter", "--build-dir", str(self.path)]):
+                args = parse_args("counter", "Regression configuration check")
+            self.assertEqual(args.sim, "vcs")
+            self.assertEqual(args.sim_bin_dir, home / "bin")
+            with patch.dict(os.environ, {"VCS_BIN_DIR": str(override)}):
+                self.assertEqual(simulator_bin_dir("vcs"), override)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(simulator_bin_dir("vcs"))
+
+    def test_default_vcs_home_reaches_version_query_and_compilation(self):
+        home = self.path / "vcs-install"
+        directory = home / "bin"
+        directory.mkdir(parents=True)
+        capture = self.path / "compiler-arguments.json"
+        vcs = directory / "vcs"
+        # Stop deliberately at compilation: this exercises the real Make/cocotb
+        # invocation while keeping the check independent of a VCS license.
+        vcs.write_text(f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
+            "if sys.argv[1:] == ['-ID']:\n    print('VCS version fixture')\n"
+            "else:\n    Path(os.environ['THESIS_TEST_COMPILER_ARGS']).write_text("
+            "json.dumps(sys.argv[1:]))\n    sys.exit(1)\n")
+        vcs.chmod(0o755)
+        environment = os.environ | {"VCS_HOME": str(home),
+                                   "THESIS_TEST_COMPILER_ARGS": str(capture)}
+        environment.pop("VCS_BIN_DIR", None)
+        environment.pop("SIM", None)
+        output = self.path / "home-results"
+        result = subprocess.run([sys.executable, str(ROOT / "experiments/thesis/run.py"),
+            "run", "--experiment", "E0", "--variant", "H", "--case", "copy_8",
+            "--output", str(output)], env=environment, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Running E0/H: 2 PyUVM cases", result.stdout)
+        self.assertNotIn("Simulator executable(s) missing", result.stderr)
+        self.assertTrue(capture.is_file(), result.stdout + result.stderr)
+        arguments = json.loads(capture.read_text())
+        self.assertEqual(arguments[arguments.index("-top") + 1], "cluster")
+        tool = json.loads(next(output.glob("simulation/E0/H/*/tool.json")).read_text())
+        self.assertEqual(tool["executable"], str(vcs))
+        self.assertIn("VCS version fixture", tool["version"])
+
     def test_make_forwards_simulator_paths_and_flags(self):
         capture = self.path / "arguments.json"
         python = self.path / "capture-python"
@@ -103,17 +162,26 @@ class RunnerTests(unittest.TestCase):
             "Path(os.environ['THESIS_TEST_ARGUMENTS']).write_text(json.dumps(sys.argv[1:]))\n")
         python.chmod(0o755)
         environment = os.environ | {"THESIS_TEST_ARGUMENTS": str(capture)}
-        for sim, variable in (("vcs", "VCS_BIN_DIR"), ("icarus", "ICARUS_BIN_DIR")):
-            with self.subTest(sim=sim):
-                directory = self.path / f"{sim} bin"
+        for variable in ("SIM", "VCS_HOME", "VCS_BIN_DIR", "ICARUS_BIN_DIR"):
+            environment.pop(variable, None)
+        home, explicit = self.path / "vendor install", self.path / "override bin"
+        settings = (
+            ("vcs", [f"VCS_HOME={home}"], home / "bin"),
+            ("vcs", [f"VCS_HOME={home}", f"VCS_BIN_DIR={explicit}"], explicit),
+            ("vcs", [f"VCS_HOME={home}/"], home / "bin"),
+            ("vcs", ["SIM=vcs", f"VCS_BIN_DIR={explicit}"], explicit),
+            ("icarus", ["SIM=icarus", f"VCS_HOME={home}", f"ICARUS_BIN_DIR={explicit}"], explicit))
+        for sim, options, directory in settings:
+            with self.subTest(sim=sim, options=options):
                 result = subprocess.run(["make", "--no-print-directory", "-C", str(ROOT),
-                    "thesis-run", f"SIM={sim}", f"{variable}={directory}",
+                    "thesis-run", *options,
                     f"PYTHON_BIN={python}", f"THESIS_BUILD={self.path / 'output'}",
                     "COMPILE_ARGS=-debug_access+all -full64", "SIM_ARGS=+seed=7 -ucli"],
                     env=environment, text=True, capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 arguments = json.loads(capture.read_text())
-                self.assertEqual(arguments[arguments.index("--sim-bin-dir") + 1], str(directory))
+                actual = Path(arguments[arguments.index("--sim-bin-dir") + 1]).resolve()
+                self.assertEqual(actual, directory.resolve())
                 self.assertEqual(arguments[arguments.index("--sim") + 1], sim)
                 self.assertIn("--compile-args=-debug_access+all -full64", arguments)
                 self.assertIn("--sim-args=+seed=7 -ucli", arguments)

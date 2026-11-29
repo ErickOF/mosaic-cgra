@@ -7,6 +7,11 @@ VENV ?= $(PROJECT_ROOT)/.venv
 PYTHON_BIN ?= $(VENV)/bin/python
 
 SIM ?= vcs
+# Synopsys installations need not add their executable directory to PATH.
+# An explicit VCS_BIN_DIR continues to override the installation root.
+ifneq ($(strip $(VCS_HOME)),)
+VCS_BIN_DIR ?= $(VCS_HOME)/bin
+endif
 TOPLEVEL_LANG ?= verilog
 COCOTB_TOPLEVEL ?= counter
 COCOTB_TEST_MODULES ?= test_$(COCOTB_TOPLEVEL)
