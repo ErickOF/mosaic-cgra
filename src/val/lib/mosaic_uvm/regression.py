@@ -30,9 +30,22 @@ def parse_args(module, description, profiles=None, seed=20261011, *, rtl_categor
     args = parser.parse_args()
     if args.random_cycles < 1000:
         parser.error("--random-cycles must be at least 1000")
-    if args.sim_bin_dir:
-        args.sim_bin_dir = args.sim_bin_dir.resolve()
+    args.sim_bin_dir = simulator_bin_dir(args.sim, args.sim_bin_dir)
     return args
+
+
+def simulator_bin_dir(sim, directory=None):
+    """Resolve an explicit directory, tool environment, then the system PATH.
+
+    VCS_HOME names the installation root; its bin directory is shared by
+    discovery, version queries, compilation and simulation. Icarus selection
+    never consumes the VCS environment.
+    """
+    if directory is None:
+        directory = os.getenv("VCS_BIN_DIR" if sim == "vcs" else "ICARUS_BIN_DIR")
+        if not directory and sim == "vcs" and os.getenv("VCS_HOME"):
+            directory = Path(os.environ["VCS_HOME"]) / "bin"
+    return Path(directory).expanduser().resolve() if directory else None
 
 
 def license_unavailable(diagnostic: str) -> bool:
@@ -43,6 +56,7 @@ def license_unavailable(diagnostic: str) -> bool:
 
 
 def require_simulator(args):
+    args.sim_bin_dir = simulator_bin_dir(args.sim, getattr(args, "sim_bin_dir", None))
     binaries = ("vcs",) if args.sim == "vcs" else ("iverilog", "vvp")
     missing = [binary for binary in binaries if shutil.which(
         binary, path=str(args.sim_bin_dir) if args.sim_bin_dir else None) is None]
@@ -63,6 +77,7 @@ def verification_hashes(test_dir):
 def run_simulation(args, root, test_dir, top, module, test_class, build, sources,
                    *, environment, parameters=None, compile_args=None):
     """Force fresh parameters/results and execute precisely one decorated test."""
+    args.sim_bin_dir = simulator_bin_dir(args.sim, getattr(args, "sim_bin_dir", None))
     build = Path(build)
     build.mkdir(parents=True, exist_ok=True)
     results, coverage = build / "results.xml", build / "coverage.json"
