@@ -37,6 +37,24 @@ make thesis-run SIM=icarus THESIS_ARGS='--experiment D0'
 make thesis-run SIM=icarus THESIS_ARGS='--experiment E4 --experiment E5 --experiment E6 --experiment E7'
 ```
 
+`make thesis-run` uses the repository's default `SIM=vcs`. Load the site's VCS
+environment so `vcs` is on `PATH`, or pass its executable directory explicitly:
+
+```sh
+make thesis-run SIM=vcs VCS_BIN_DIR=/server/synopsys/vcs/bin
+```
+
+Use `SIM=icarus` for the portable flow. `ICARUS_BIN_DIR` selects its executable
+directory when needed (containing both `iverilog` and `vvp`). The runner honors
+these variables in version queries and simulation, including direct Python CLI
+use, and forwards `COMPILE_ARGS`/`SIM_ARGS` from Make. CLI equivalents are
+`--sim-bin-dir`, `--compile-args=...` and `--sim-args=...`.
+
+If a simulator is missing or its version query times out, the terminal prints
+`BLOCKED` with the cause and the case-summary directory. The same reason is
+retained in `runs/<experiment>/<case>/summary.json` and the generated report;
+Make's final `Error 1` means the campaign did not complete successfully.
+
 `THESIS_BUILD` defaults to `build/thesis`. `thesis-plan` writes hardware
 descriptors, fixed numerical inputs and E0–E10 requirements to `plan.json`; it
 does not claim elaboration or execution. `campaign.toml` versions the matrix,

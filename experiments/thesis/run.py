@@ -26,6 +26,17 @@ def save(path, value):
     Path(path).write_text(json.dumps(value, indent=2) + "\n")
 
 
+def simulator_info(args):
+    """Check and query the same executable directory used by the simulation."""
+    require_simulator(args)
+    name = "iverilog" if args.sim == "icarus" else "vcs"
+    executable = shutil.which(name, path=str(args.sim_bin_dir) if args.sim_bin_dir else None)
+    command = [executable, "-V" if args.sim == "icarus" else "-ID"]
+    version = subprocess.run(command, text=True, capture_output=True, timeout=30)
+    return dict(executable=executable, command=command, returncode=version.returncode,
+                version=version.stdout + version.stderr)
+
+
 def provenance():
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     paths = [*Path(__file__).parent.rglob("*.py"), Path(__file__).with_name("campaign.toml"),
@@ -110,6 +121,7 @@ def run(args, output):
                     domains="NOT_RUN", power_intent="NOT_RUN", energy="BLOCKED"), metrics={},
                     reason="; ".join(definition.get("requires", []))))
                 continue
+            print(f"Preparing {experiment}/{variant}: simulator={args.sim}", flush=True)
             bundle, record = generate(architecture(variant), output / "bundles",
                                       power=experiment == "D0")
             manifest = json.loads((bundle / "manifest.json").read_text())
@@ -135,18 +147,9 @@ def run(args, output):
                 reports.append((path, row))
                 for name in ("functional.json", "trace.json"):
                     (suite / f"case_{index:02d}" / name).unlink(missing_ok=True)
-            args.sim_bin_dir = None
-            args.make = "make"
-            args.compile_args = ""
-            args.sim_args = ""
             started = time.monotonic()
             try:
-                require_simulator(args)
-                simulator = "iverilog" if args.sim == "icarus" else "vcs"
-                version = subprocess.run([simulator, "-V" if args.sim == "icarus" else "-ID"],
-                    text=True, capture_output=True, timeout=30)
-                save(suite / "tool.json", dict(executable=shutil.which(simulator),
-                    version=version.stdout + version.stderr))
+                save(suite / "tool.json", simulator_info(args))
                 sources = " ".join(str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines())
                 print(f"Running {experiment}/{variant}: {len(jobs)} PyUVM cases", flush=True)
                 result, log, xml, coverage = run_simulation(args, ROOT,
@@ -191,6 +194,13 @@ def run(args, output):
                     row["reason"] = str(error)
                     save(path / "summary.json", row)
                 failures += 1
+                print(f"BLOCKED {experiment}/{variant}: {error}", file=sys.stderr, flush=True)
+                if isinstance(error, FileNotFoundError):
+                    variable = "VCS_BIN_DIR" if args.sim == "vcs" else "ICARUS_BIN_DIR"
+                    print(f"Check the tool environment or set {variable}=/path/to/bin. "
+                          "Select the portable flow with SIM=icarus.", file=sys.stderr, flush=True)
+                print(f"Case summaries: {output / 'runs' / experiment}",
+                      file=sys.stderr, flush=True)
             except Exception as error:
                 for path, row in reports:
                     row["status"]["rtl"] = "FAIL"
@@ -199,6 +209,7 @@ def run(args, output):
                 failures += 1
                 print(f"FAIL {experiment}/{variant}: {error}", flush=True)
     collect(output)
+    print(f"Reports: {output / 'thesis-summary.md'}", flush=True)
     return int(bool(failures))
 
 
@@ -207,12 +218,23 @@ def main():
     parser.add_argument("command", choices=("plan", "run", "report"))
     parser.add_argument("--output", type=Path, default=ROOT / "build/thesis")
     parser.add_argument("--sim", choices=("icarus", "vcs"), default="icarus")
+    parser.add_argument("--sim-bin-dir", type=Path,
+                        help="Simulator executable directory (otherwise use the environment/PATH)")
+    parser.add_argument("--make", default="make")
+    parser.add_argument("--compile-args", default="")
+    parser.add_argument("--sim-args", default="")
     parser.add_argument("--experiment", action="append",
                         choices=[e["id"] for e in campaign()["experiments"]])
     parser.add_argument("--variant", action="append", choices=("H", "M", *(
         f"M{n}_{p}" for n in (2, 4, 6) for p in ("near", "far"))))
     parser.add_argument("--case", action="append")
     args = parser.parse_args()
+    if args.sim_bin_dir is None:
+        directory = os.getenv("VCS_BIN_DIR" if args.sim == "vcs" else "ICARUS_BIN_DIR")
+        if directory:
+            args.sim_bin_dir = Path(directory)
+    if args.sim_bin_dir is not None:
+        args.sim_bin_dir = args.sim_bin_dir.expanduser().resolve()
     if campaign()["clock_period_ns"] != 10:
         parser.error("The portable native driver uses a 10 ns reference period")
     output = args.output.resolve()
