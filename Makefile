@@ -2504,7 +2504,10 @@ thesis-plan:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" plan --output "$(THESIS_BUILD)"
 thesis-run:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" run --output "$(THESIS_BUILD)" \
-		--sim "$(SIM)" $(THESIS_ARGS)
+		--sim "$(SIM)" --make "$(MAKE)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" \
+		$(if $(filter vcs,$(SIM)),$(if $(VCS_BIN_DIR),--sim-bin-dir "$(VCS_BIN_DIR)"),$(if $(ICARUS_BIN_DIR),--sim-bin-dir "$(ICARUS_BIN_DIR)")) \
+		$(THESIS_ARGS)
 thesis-report:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" report --output "$(THESIS_BUILD)"
 thesis-test:
