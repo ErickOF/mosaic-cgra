@@ -16,6 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run as runner
 from cases import ROOT
 
+VCS_COMPILER_MISSING = (
+    "Error-[VCS_COM_UNE] Cannot find VCS compiler\n"
+    "VCS compiler not found. Environment variable VCS_HOME "
+    "(/site/vcs/U-2023.03-SP2/linux) is selecting a directory in which there isn't a compiler "
+    "'/site/vcs/U-2023.03-SP2/linux/bin/vcs1' for a machine of this type 'linux'.\n"
+)
+
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
@@ -55,7 +62,8 @@ class RunnerTests(unittest.TestCase):
         directory.mkdir()
         vcs = directory / "vcs"
         vcs.write_text(f"#!{sys.executable}\nimport sys\n"
-                       "assert sys.argv[1:] == ['-ID']\nprint('VCS version fixture')\n")
+                       "assert sys.argv[1:] == ['-full64', '-ID']\n"
+                       "print('VCS version fixture\\nCompiler version = VCS-MX V-2023.12-SP1')\n")
         vcs.chmod(0o755)
         args = self.arguments()
         args.sim_bin_dir = directory
@@ -65,9 +73,59 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(query.call_args.kwargs["timeout"], 180)
         self.assertEqual(query.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(info["executable"], str(vcs))
-        self.assertEqual(info["command"], [str(vcs), "-ID"])
+        self.assertEqual(info["command"], [str(vcs), "-full64", "-ID"])
         self.assertEqual(info["returncode"], 0)
         self.assertIn("VCS version fixture", info["version"])
+        self.assertEqual(info["version_id"], "V-2023.12-SP1")
+
+    def test_vcs_release_parser_accepts_product_banners_and_rejects_diagnostics(self):
+        for text, expected in (
+            ("Compiler version = VCS-MX U-2022.12-SP5\n", "U-2022.12-SP5"),
+            ("VCS version = VCS-MX V-2023.12\n", "V-2023.12"),
+            ("VCS compiler version: W-2024.09-1\n", "W-2024.09-1"),
+            ("Chronologic VCS (TM)\nVersion V-2023.12-SP1_Full64\n", "V-2023.12-SP1_Full64"),
+            ("VCS-MX I-2014.03-2\n", "I-2014.03-2"),
+            ("", None), ("VCS license checkout failed", None),
+            ("VCS_HOME=/site/vcs/U-2022.12-SP5", None),
+            (VCS_COMPILER_MISSING, None),
+            ("Version U-2022.12\nCompiler version = GCC 12.3", None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(runner.vcs_version(text), expected)
+
+    def test_version_probe_selects_64_bit_compiler_when_32_bit_is_unavailable(self):
+        directory = self.path / "64-bit-install/bin"
+        directory.mkdir(parents=True)
+        vcs = directory / "vcs"
+        vcs.write_text(f"#!{sys.executable}\nimport sys\n"
+            "if '-full64' not in sys.argv:\n"
+            f"    print({VCS_COMPILER_MISSING!r})\n    sys.exit(1)\n"
+            "print('Compiler version = VCS-MX U-2023.03-SP2')\n")
+        vcs.chmod(0o755)
+        failed = subprocess.run([str(vcs), "-ID"], capture_output=True, text=True, timeout=5)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("VCS_COM_UNE", failed.stdout)
+        args = self.arguments()
+        args.sim_bin_dir = directory
+        info = runner.simulator_info(args)
+        self.assertEqual(info["returncode"], 0)
+        self.assertEqual(info["version_id"], "U-2023.03-SP2")
+
+    def test_vcs_banner_and_diagnostic_survive_nonzero_query_exit(self):
+        directory = self.path / "vendor-bin"
+        directory.mkdir()
+        vcs = directory / "vcs"
+        vcs.write_text(f"#!{sys.executable}\nimport sys\n"
+            "assert sys.argv[1:] == ['-full64', '-ID']\n"
+            "print('Compiler version = VCS-MX U-2022.12-SP5')\n"
+            "print('No input files: fixture', file=sys.stderr)\nsys.exit(1)\n")
+        vcs.chmod(0o755)
+        args = self.arguments()
+        args.sim_bin_dir = directory
+        info = runner.simulator_info(args)
+        self.assertEqual(info["returncode"], 1)
+        self.assertEqual(info["version_id"], "U-2022.12-SP5")
+        self.assertIn("No input files: fixture", info["stderr"])
 
     def test_timeout_reports_blocker_and_preserves_simulation_options(self):
         args = self.arguments()
@@ -136,7 +194,8 @@ class RunnerTests(unittest.TestCase):
         # Stop deliberately at compilation: this exercises the real Make/cocotb
         # invocation while keeping the check independent of a VCS license.
         vcs.write_text(f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
-            "if sys.argv[1:] == ['-ID']:\n    print('VCS version fixture')\n"
+            "if sys.argv[1:] == ['-full64', '-ID']:\n"
+            "    print('VCS version fixture\\nCompiler version = VCS-MX V-2023.12-SP1')\n"
             "else:\n    Path(os.environ['THESIS_TEST_COMPILER_ARGS']).write_text("
             "json.dumps(sys.argv[1:]))\n    sys.exit(1)\n")
         vcs.chmod(0o755)

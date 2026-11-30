@@ -217,11 +217,36 @@ query; the actual analysis retains normal startup and the configured technology
 and tool setup scripts. See the [PrimeTime startup documentation](https://studylib.net/doc/28429532/primetime%C2%AE-user-guide-2022).
 The terminal prints the probe directory under `build/thesis/power/tool-checks/`.
 Its `primetime-version.log` retains the command and output even after a timeout;
-`vcs-version.json` records a successful VCS query. DC version diagnostics are
+`vcs-version.json` retains VCS output, exit status and the query command,
+including failed queries. DC version diagnostics are
 stored beside its synthesis log as `dc-version.log`. If increasing the timeout
 does not resolve startup, inspect these logs and check the tool launcher and
 license environment. A failed query still blocks measurement without inventing
 a tool version.
+
+VCS discovery uses `vcs -full64 -ID`, matching cocotb's 64-bit compiler mode.
+It extracts the release from an actual VCS product/version banner. A nonzero
+query exit status with a recognized release is retained and printed as a
+diagnostic; gate compilation and PyUVM execution must still pass independently.
+An unrecognized banner blocks the campaign before PrimeTime starts and prints
+the executable, exit status, output and JSON record path. Installation paths
+or host IDs alone are not accepted as version evidence. See the
+[VCS user guide](https://manuals.plus/wp-content/uploads/2024/11/Synopsys-Vcs-2023-Functional-Verification-Solution-User-Guide.pdf)
+for the `-ID` and `-full64` options.
+
+If the saved output contains `Error-[VCS_COM_UNE]` and a compiler path ending
+in `linux/bin/vcs1`, the query selected that compiler architecture but could not
+find it. Keep `VCS_HOME` at the installation root (the directory containing
+`bin/vcs`), and check the 64-bit query directly on the server:
+
+```sh
+"$VCS_HOME/bin/vcs" -full64 -ID
+```
+
+The recorded command must contain both `-full64` and `-ID`; an older record with
+only `-ID` predates this fix. If the explicit 64-bit query also fails, use its
+reported compiler path to check the installation and environment. A release
+number appearing only in a failing installation path is not version evidence.
 
 The target uses the exact immutable experimental bundle and its adapters:
 

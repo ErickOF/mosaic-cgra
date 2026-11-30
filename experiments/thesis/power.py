@@ -25,7 +25,7 @@ from attach_power import attach
 from cases import ROOT, campaign, digest
 from flavor.generate import digest as file_digest, verify_bundle
 from results import collect, finite
-from run import provenance, save, simulator_info
+from run import provenance, save, simulator_info, vcs_version
 from mosaic_uvm.regression import passed_test, run_simulation, simulator_bin_dir
 
 
@@ -110,12 +110,19 @@ def settings(args):
     print(f"Checking VCS and PrimeTime versions (timeout {args.tool_timeout:g} s each): "
           f"{directory}", flush=True)
     simulator = simulator_info(args)
-    save(directory / "vcs-version.json", simulator)
+    vcs_record = directory / "vcs-version.json"
+    save(vcs_record, simulator)
+    release = simulator.get("version_id") or vcs_version(simulator["version"])
+    if not release:
+        detail = simulator["version"].strip()[-1000:] or "The query produced no output."
+        raise ValueError(f"Cannot identify the VCS version: {simulator.get('executable', 'vcs')} "
+                         f"(exit {simulator['returncode']}); see {vcs_record}.\n{detail}")
+    if simulator["returncode"]:
+        print(f"VCS release {release} identified; version query exited "
+              f"{simulator['returncode']}. Diagnostics: {vcs_record}", flush=True)
     versions = dict(simulator=simulator, power=tool_info(args.power_shell,
         timeout=args.tool_timeout, no_init=True, log=directory / "primetime-version.log"))
-    if versions["simulator"]["returncode"] or not versions["simulator"]["version"].strip():
-        raise ValueError("Cannot identify the VCS version")
-    return config, point | dict(simulator_version=versions["simulator"]["version"].strip(),
+    return config, point | dict(simulator_version=release,
                                power_tool_version=versions["power"]["version"]), versions
 
 
