@@ -72,6 +72,30 @@ if {$::env(MOSAIC_POWER_SPEF) ne ""} {
 update_timing
 check_timing -verbose > $BUILD_DIR/reports/check_timing.rpt
 
+# Thesis captures additionally need machine-readable setup/hold slack and the
+# actual clock period. Keep raw library units; Python converts report_units to
+# ns before comparing this clock with the simulation's 10 ns reference clock.
+if {[info exists ::env(MOSAIC_POWER_TIMING_EVIDENCE)] &&
+        $::env(MOSAIC_POWER_TIMING_EVIDENCE) eq "1"} {
+    report_units > $BUILD_DIR/reports/units.rpt
+    report_timing -delay_type max > $BUILD_DIR/reports/timing_setup.rpt
+    report_timing -delay_type min > $BUILD_DIR/reports/timing_hold.rpt
+    set clocks [get_clocks -of_objects [get_ports i_clk]]
+    if {[sizeof_collection $clocks] != 1} {
+        error "Thesis analysis requires exactly one reference clock on i_clk."
+    }
+    set setup_path [get_timing_paths -delay_type max -max_paths 1]
+    set hold_path [get_timing_paths -delay_type min -max_paths 1]
+    if {[sizeof_collection $setup_path] == 0 || [sizeof_collection $hold_path] == 0} {
+        error "Thesis analysis requires constrained setup and hold paths."
+    }
+    set timing_file [open $BUILD_DIR/reports/timing_raw.json w]
+    puts $timing_file [format {{"setup_slack": %s, "hold_slack": %s, "clock_period": %s}} \
+        [get_attribute $setup_path slack] [get_attribute $hold_path slack] \
+        [get_attribute $clocks period]]
+    close $timing_file
+}
+
 # =============================================================
 # Activity / Power
 # =============================================================
