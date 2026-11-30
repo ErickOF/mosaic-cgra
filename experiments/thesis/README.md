@@ -323,3 +323,52 @@ E10 needs a versioned REVAMP/HyCUBE artifact with comparable conditions. Pending
 experiment invocations write `BLOCKED` rows with their requirements. The separate
 `MastersDegreeThesis` sources were not found locally; the implementation brief
 above is the available scope source.
+
+## Synthesis memory failures
+
+`OPT-1603` means Design Compiler could not allocate virtual memory during
+synthesis. Increasing `THESIS_TOOL_TIMEOUT` only changes version-query limits;
+it does not change memory available to mapping. If the log shows many automatic
+ungrouping operations before the failure, retry with fewer cores and hierarchy
+preservation using the existing Make options:
+
+```sh
+make thesis-power \
+  THESIS_TOOL_TIMEOUT=300 \
+  SYNTH_CPUS=1 \
+  SYNTH_COMPILE_ARGS='-no_autoungroup' \
+  THESIS_ARGS='--experiment E3 --variant M'
+```
+
+`SYNTH_CPUS` controls synthesis concurrency; `SYNTH_COMPILE_ARGS` reaches both
+compile passes. Preserving hierarchy can affect area and timing, so use the
+same synthesis options across variants being compared. These options do not
+guarantee that a design fits the server's available memory.
+
+For multicore runs, the server's `DC_SETUP_TCL` can enable automatic core-count
+adjustment under any Linux overcommit policy:
+
+```tcl
+set_app_var compile_adjust_max_processes_used 2
+```
+
+This can reduce parallelism when resources are insufficient; a single process
+still needs enough memory to proceed. See the
+[Synopsys DC multicore guidance](https://studylib.net/doc/27833944/design-compiler-user-guide).
+
+Inspect resources on the host running DC:
+
+```sh
+free -h
+ulimit -v
+cat /proc/sys/vm/overcommit_memory
+```
+
+Use the `available` memory column rather than total RAM. An unlimited shell
+virtual-memory limit does not exclude job/container limits. Overcommit mode
+`0` uses a heuristic that can still refuse large allocations; mode `2` enforces
+strict commit accounting. See the
+[Linux memory-accounting documentation](https://docs.kernel.org/mm/overcommit-accounting.html).
+If the single-core run still fails, measure DC's peak memory and check job limits
+before requesting a larger memory allocation. A later host snapshot alone does
+not establish the peak memory demand at the time of failure.
