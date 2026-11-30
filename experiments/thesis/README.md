@@ -211,18 +211,32 @@ make thesis-power THESIS_TOOL_TIMEOUT=300 \
   THESIS_ARGS='--experiment E3 --variant M'
 ```
 
-PrimeTime version discovery uses `-no_init -version` with closed standard input.
-`-no_init` suppresses `.synopsys_pt.setup` startup scripts for this metadata
-query; the actual analysis retains normal startup and the configured technology
-and tool setup scripts. See the [PrimeTime startup documentation](https://studylib.net/doc/28429532/primetime%C2%AE-user-guide-2022).
+PrimeTime and DC version discovery use `-no_init -version` with closed standard
+input. `-no_init` suppresses `.synopsys_pt.setup` or `.synopsys_dc.setup` startup
+scripts for these metadata queries; actual analysis retains normal startup and
+the configured technology and tool setup scripts. `POWER_ARGS` and `DC_ARGS`
+are forwarded to their respective queries so site architecture/execution options
+match the actual tool invocations. See the
+[PrimeTime startup documentation](https://studylib.net/doc/28429532/primetime%C2%AE-user-guide-2022)
+and [Design Compiler startup documentation](https://manuals.plus/m/6e730c6ba23cf87bcdeb34d1ebe5e57c9c8dce8dad16b8691773f0205bfd351b.pdf#page=39).
 The terminal prints the probe directory under `build/thesis/power/tool-checks/`.
 Its `primetime-version.log` retains the command and output even after a timeout;
 `vcs-version.json` retains VCS output, exit status and the query command,
 including failed queries. DC version diagnostics are
-stored beside its synthesis log as `dc-version.log`. If increasing the timeout
+stored beside its synthesis log as `dc-version.log`. Failed queries also print
+the last 1000 characters of tool output directly in the terminal and case reason.
+If increasing the timeout
 does not resolve startup, inspect these logs and check the tool launcher and
 license environment. A failed query still blocks measurement without inventing
 a tool version.
+
+Some DC installations return exit status **1** for `-version` while printing an
+explicit identity such as `dc_shell version - U-2022.12-SP6`. The DC probe accepts
+that specific combination, records the original exit code and complete output,
+and prints a diagnostic. A path containing a release name, a startup/license
+error without a version banner, a timeout, or any other nonzero status does not
+qualify. Synthesis still requires its normal successful exit and all handoff
+files; this exception does not accept failed synthesis as a measured result.
 
 VCS discovery uses `vcs -full64 -ID`, matching cocotb's 64-bit compiler mode.
 It extracts the release from an actual VCS product/version banner. A nonzero

@@ -37,18 +37,30 @@ def readable(path):
     return path
 
 
-def tool_info(executable, *, timeout=120, no_init=False, log=None):
+def dc_version(output):
+    """Read the DC release from its explicit product/version line."""
+    release = r"([A-Z]-\d{4}\.\d{2}[A-Za-z0-9_.+-]*)"
+    match = re.search(rf"^[ \t]*dc_shell[ \t]+version[ \t]*[-:=][ \t]*{release}",
+                      output, re.I | re.M)
+    return match[1] if match else None
+
+
+def tool_info(executable, *, timeout=120, no_init=False, arguments="", product=None, log=None):
     """Identify a tool noninteractively, optionally bypassing initialization.
 
-    Only PrimeTime's metadata probe requests no_init. Analysis still starts
-    normally and loads the configured library/tool setup. Each probe owns a
+    Metadata probes request no_init; analysis still starts normally and loads
+    the configured library/tool setup. Site options such as architecture and
+    execution mode must match the actual tool invocation. Each probe owns a
     process group so a timed-out launcher cannot leave its children running.
+    Some DC installations return 1 after printing a valid -version response.
+    Only that status and an explicit DC identity qualify for this exception;
+    synthesis and power-analysis exit codes remain strict.
     """
     finite(timeout, "tool version timeout", positive=True)
     resolved = shutil.which(executable)
     if not resolved:
         raise FileNotFoundError(f"Tool missing: {executable}")
-    command = [resolved, *(["-no_init"] if no_init else []), "-version"]
+    command = [resolved, *shlex.split(arguments), *(["-no_init"] if no_init else []), "-version"]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, start_new_session=True) as process:
         timed_out = False
@@ -68,15 +80,24 @@ def tool_info(executable, *, timeout=120, no_init=False, log=None):
         log.write_text(f"Command: {shlex.join(command)}\n"
                        f"Timeout: {timeout:g} s\nExit: {process.returncode}\n" + output)
     diagnostic = f" See {log}." if log is not None else ""
+    detail = output.strip()[-1000:] or "The query produced no output."
     if timed_out:
         raise ValueError(f"Tool version query exceeded {timeout:g} s: {resolved}.{diagnostic} "
                          "Increase THESIS_TOOL_TIMEOUT (CLI: --tool-timeout) if startup is slow; "
-                         "otherwise check the tool launcher and license environment.")
-    if process.returncode or not output.strip():
+                         "otherwise check the tool launcher and license environment.\n" + detail)
+    release = dc_version(output) if product == "dc" else None
+    identified_dc = product == "dc" and release is not None
+    status_ok = process.returncode == 0 or (identified_dc and process.returncode == 1)
+    if (not status_ok or
+            not output.strip() or product == "dc" and not identified_dc):
         raise ValueError(f"Cannot identify tool version: {resolved} "
-                         f"(exit {process.returncode}).{diagnostic}")
+                         f"(exit {process.returncode}).{diagnostic}\n{detail}")
+    if process.returncode:
+        print(f"Design Compiler release {release} identified; version query exited "
+              f"{process.returncode}.{diagnostic}", flush=True)
     return dict(executable=resolved, command=command, returncode=process.returncode,
-                version=output.strip(), timeout_s=timeout, log=str(log) if log else None)
+                version=release or output.strip(), version_id=release, output=output,
+                timeout_s=timeout, log=str(log) if log else None)
 
 
 def settings(args):
@@ -121,7 +142,8 @@ def settings(args):
         print(f"VCS release {release} identified; version query exited "
               f"{simulator['returncode']}. Diagnostics: {vcs_record}", flush=True)
     versions = dict(simulator=simulator, power=tool_info(args.power_shell,
-        timeout=args.tool_timeout, no_init=True, log=directory / "primetime-version.log"))
+        timeout=args.tool_timeout, no_init=True, arguments=args.power_args,
+        log=directory / "primetime-version.log"))
     return config, point | dict(simulator_version=release,
                                power_tool_version=versions["power"]["version"]), versions
 
@@ -161,8 +183,8 @@ def design_inputs(args, config, row, directory):
         raise FileNotFoundError("Set TECH_SETUP_TCL for synthesis, or configure an exact build netlist")
     bundle = Path(row["artifacts"]["bundle"])
     directory.mkdir(parents=True, exist_ok=True)
-    version = tool_info(args.dc_shell, timeout=args.tool_timeout,
-                        log=directory / "dc-version.log")
+    version = tool_info(args.dc_shell, timeout=args.tool_timeout, no_init=True,
+                        arguments=args.dc_args, product="dc", log=directory / "dc-version.log")
     save(directory / "tool.json", version)
     variables = dict(COCOTB_TOPLEVEL="cluster", SYNTH_BUILD=directory, TECH_SETUP_TCL=args.tech_setup,
         DC_SETUP_TCL=args.dc_setup, DC_SHELL=args.dc_shell, DC_ARGS=args.dc_args,
