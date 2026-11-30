@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -26,16 +27,47 @@ def save(path, value):
     Path(path).write_text(json.dumps(value, indent=2) + "\n")
 
 
+def vcs_version(output):
+    """Extract an actual VCS release identifier, independently of exit status.
+
+    -ID can print a product identity and still fail a later launcher check.
+    Preserve that failure in the raw record; compilation/simulation validate
+    tool readiness separately. Host IDs and installation directory names alone
+    cannot identify a simulator release.
+    """
+    release = r"([A-Z]-\d{4}\.\d{2}[A-Za-z0-9_.+-]*)"
+    patterns = (
+        rf"^\s*VCS(?:[- ]MX)?(?:\s+compiler)?\s+version\s*[:=]\s*"
+        rf"(?:VCS(?:[- ]MX)?\s+)?{release}",
+        rf"^\s*Compiler\s+version\s*[:=]\s*VCS(?:[- ]MX)?\s+{release}",
+        rf"^\s*VCS(?:[- ]MX)?\s+{release}",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, output, re.I | re.M)
+        if match:
+            return match[1]
+    # The compiler banner puts the product and release on separate lines.
+    if re.search(r"^\s*(?:Chronologic\s+)?VCS\b.*(?:\(TM\)|\(R\)|®|™)", output, re.I | re.M):
+        match = re.search(rf"^\s*Version\s+{release}", output, re.I | re.M)
+        if match:
+            return match[1]
+    return None
+
+
 def simulator_info(args):
     """Check and query the same executable directory used by the simulation."""
     require_simulator(args)
     name = "iverilog" if args.sim == "icarus" else "vcs"
     executable = shutil.which(name, path=str(args.sim_bin_dir) if args.sim_bin_dir else None)
-    command = [executable, "-V" if args.sim == "icarus" else "-ID"]
+    # cocotb's VCS backend compiles in 64-bit mode. Query the same executable
+    # mode rather than depending on the site's default architecture.
+    command = [executable, *(["-V"] if args.sim == "icarus" else ["-full64", "-ID"])]
     version = subprocess.run(command, text=True, capture_output=True, stdin=subprocess.DEVNULL,
                              timeout=getattr(args, "tool_timeout", 30))
+    output = version.stdout + version.stderr
     return dict(executable=executable, command=command, returncode=version.returncode,
-                version=version.stdout + version.stderr)
+                version=output, version_id=vcs_version(output) if args.sim == "vcs" else None,
+                stdout=version.stdout, stderr=version.stderr)
 
 
 def provenance():

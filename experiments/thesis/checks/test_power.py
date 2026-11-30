@@ -247,19 +247,52 @@ class PowerTests(unittest.TestCase):
     def test_settings_require_real_site_labels_and_vcs_identity(self):
         self.args.cell_models = str(self.model)
         self.args.power_tech_setup = ""
-        with patch.object(power, "simulator_info", return_value=dict(returncode=0, version="VCS fixture")), \
+        with patch.object(power, "simulator_info", return_value=dict(returncode=0,
+                version="Compiler version = VCS-MX V-2023.12-SP1")), \
                 patch.object(power, "tool_info", return_value=dict(version="PT fixture")) as query:
             _, point, _ = power.settings(self.args)
         self.assertEqual(query.call_args.kwargs["timeout"], 120)
         self.assertTrue(query.call_args.kwargs["no_init"])
         self.assertEqual(query.call_args.kwargs["log"].name, "primetime-version.log")
-        self.assertEqual(point["simulator_version"], "VCS fixture")
+        self.assertEqual(point["simulator_version"], "V-2023.12-SP1")
         self.assertEqual(self.args.cell_models, [self.model])
         self.assertEqual(self.args.power_tech_setup, self.tech)
         self.config.write_text(self.config.read_text().replace('technology="fixture"',
                                                                'technology="SET_TO_YOUR_TECHNOLOGY"'))
         with self.assertRaisesRegex(ValueError, "operating_point.technology"):
             power.settings(self.args)
+
+    def test_nonzero_vcs_identity_query_does_not_block_real_version(self):
+        self.args.cell_models = str(self.model)
+        diagnostic = dict(returncode=1,
+            version="Compiler version = VCS-MX U-2022.12-SP5\nNo input files: fixture",
+            executable="/site/vcs/bin/vcs", command=["/site/vcs/bin/vcs", "-full64", "-ID"])
+        with patch.object(power, "simulator_info", return_value=diagnostic), \
+                patch.object(power, "tool_info", return_value=dict(version="PT fixture")) as query, \
+                redirect_stdout(io.StringIO()) as stdout:
+            _, point, versions = power.settings(self.args)
+        self.assertEqual(point["simulator_version"], "U-2022.12-SP5")
+        self.assertEqual(versions["simulator"]["returncode"], 1)
+        self.assertIn("version query exited 1", stdout.getvalue())
+        query.assert_called_once()
+        record = next(self.output.glob("power/tool-checks/*/vcs-version.json"))
+        self.assertEqual(json.loads(record.read_text()), diagnostic)
+
+    def test_unidentified_vcs_fails_before_primetime_and_exposes_diagnostic(self):
+        self.args.cell_models = str(self.model)
+        diagnostic = dict(returncode=1, version="Error-[VCS_COM_UNE] Cannot find VCS compiler\n"
+            "VCS_HOME (/site/vcs/U-2023.03-SP2/linux) is selecting a directory in which "
+            "there isn't a compiler '/site/vcs/U-2023.03-SP2/linux/bin/vcs1'.",
+            executable="/site/vcs/bin/vcs")
+        with patch.object(power, "simulator_info", return_value=diagnostic), \
+                patch.object(power, "tool_info") as query, redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "exit 1") as error:
+                power.settings(self.args)
+        query.assert_not_called()
+        self.assertIn("VCS_COM_UNE", str(error.exception))
+        self.assertIn("vcs-version.json", str(error.exception))
+        record = next(self.output.glob("power/tool-checks/*/vcs-version.json"))
+        self.assertEqual(json.loads(record.read_text()), diagnostic)
 
     def test_physical_handoff_needs_exact_build_and_matching_sdf(self):
         entry = {name: str(path) for name, path in self.inputs.items()}
