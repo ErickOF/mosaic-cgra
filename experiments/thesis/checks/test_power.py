@@ -24,6 +24,12 @@ from flavor.generate import digest as file_digest
 from results import collect
 from run import save, summary
 
+DC_VERSION_OUTPUT = (
+    "\ndc_shell version    -  U-2022.12-SP6\n"
+    "dc_shell build date -  Aug 23, 2023\n"
+    "Site Identification Number: fixture\n"
+)
+
 
 class PowerTests(unittest.TestCase):
     def setUp(self):
@@ -221,15 +227,22 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(self.args.compile_args, "-debug_access+all")
 
     def test_orchestration_synthesizes_and_preserves_rtl_on_missing_settings(self):
+        self.args.dc_args = "-64bit -topographical_mode"
         with patch.object(power, "settings", return_value=({}, self.point, {})), \
                 patch.object(power, "gate_run", side_effect=self.fake_gate), \
                 patch.object(power, "make", side_effect=self.fake_make), \
-                patch.object(power, "tool_info", return_value={}), redirect_stdout(io.StringIO()):
+                patch.object(power, "tool_info", return_value={}) as query, \
+                redirect_stdout(io.StringIO()):
             self.assertEqual(power.run(self.args), 0)
+        query.assert_called_once()
+        self.assertTrue(query.call_args.kwargs["no_init"])
+        self.assertEqual(query.call_args.kwargs["arguments"], self.args.dc_args)
+        self.assertEqual(query.call_args.kwargs["product"], "dc")
         self.assertEqual([c[0] for c in self.calls].count("synth"), 1)
         self.assertEqual([c[0] for c in self.calls].count("power-report"), 4)
         synth = self.calls[0][1]
         self.assertEqual(synth["SYNTH_CLOCK_PERIOD"], 10)
+        self.assertEqual(synth["DC_ARGS"], self.args.dc_args)
         self.assertIn("/rtl/cluster.sv", synth["VERILOG_SOURCES"])
         for _, variables, environment in self.calls[1:]:
             self.assertEqual(environment["MOSAIC_POWER_TIMING_EVIDENCE"], "1")
@@ -244,15 +257,41 @@ class PowerTests(unittest.TestCase):
         self.assertNotIn("power_evidence", row)
         self.assertIn("Set TECH_SETUP_TCL", stderr.getvalue())
 
+    def test_dc_identity_exit_one_does_not_accept_failed_synthesis(self):
+        compiler = self.path / "dc_shell"
+        compiler.write_text(f"#!{sys.executable}\nimport sys\n"
+                            f"print({DC_VERSION_OUTPUT!r})\nsys.exit(1)\n")
+        compiler.chmod(0o755)
+        self.args.dc_shell = str(compiler)
+        with patch.object(power, "settings", return_value=({}, self.point, {})), \
+                patch.object(power, "make", side_effect=RuntimeError("synth failed (exit 1)")) as make, \
+                patch.object(power, "gate_run") as simulation, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(power.run(self.args), 1)
+        make.assert_called_once()
+        self.assertEqual(make.call_args.args[1], "synth")
+        simulation.assert_not_called()
+        row = json.loads(self.summary.read_text())
+        self.assertEqual(row["status"]["rtl"], "PASS")
+        self.assertEqual(row["status"]["energy"], "BLOCKED")
+        self.assertEqual(row["reason"], "synth failed (exit 1)")
+        self.assertIsNone(row["metrics"]["energy_kernel_j"])
+        record = next(self.output.glob("power/E7/*/H/*/synth/tool.json"))
+        info = json.loads(record.read_text())
+        self.assertEqual(info["returncode"], 1)
+        self.assertEqual(info["version_id"], "U-2022.12-SP6")
+
     def test_settings_require_real_site_labels_and_vcs_identity(self):
         self.args.cell_models = str(self.model)
         self.args.power_tech_setup = ""
+        self.args.power_args = "-64bit"
         with patch.object(power, "simulator_info", return_value=dict(returncode=0,
                 version="Compiler version = VCS-MX V-2023.12-SP1")), \
                 patch.object(power, "tool_info", return_value=dict(version="PT fixture")) as query:
             _, point, _ = power.settings(self.args)
         self.assertEqual(query.call_args.kwargs["timeout"], 120)
         self.assertTrue(query.call_args.kwargs["no_init"])
+        self.assertEqual(query.call_args.kwargs["arguments"], "-64bit")
         self.assertEqual(query.call_args.kwargs["log"].name, "primetime-version.log")
         self.assertEqual(point["simulator_version"], "V-2023.12-SP1")
         self.assertEqual(self.args.cell_models, [self.model])
@@ -382,6 +421,48 @@ class ToolProbeTests(unittest.TestCase):
         self.assertEqual(result["command"], [executable, "-version"])
         self.assertEqual(result["timeout_s"], 2)
 
+    def test_dc_release_parser_uses_product_identity(self):
+        for output, expected in ((DC_VERSION_OUTPUT, "U-2022.12-SP6"),
+                (" dc_shell version : V-2023.12-SP1\n", "V-2023.12-SP1"),
+                ("SYNOPSYS=/site/syn/U-2022.12-SP6", None),
+                ("dc_shell build date - Aug 23, 2023", None),
+                ("dc_shell: license checkout failed", None)):
+            with self.subTest(output=output):
+                self.assertEqual(power.dc_version(output), expected)
+
+    def test_dc_version_exit_one_retains_identity_status_and_full_output(self):
+        executable = self.executable(f"import sys\nprint({DC_VERSION_OUTPUT!r})\nsys.exit(1)\n")
+        log = self.path / "dc-version.log"
+        with redirect_stdout(io.StringIO()) as stdout:
+            info = power.tool_info(executable, product="dc", no_init=True, log=log)
+        self.assertEqual(info["version"], "U-2022.12-SP6")
+        self.assertEqual(info["returncode"], 1)
+        self.assertIn("dc_shell build date", info["output"])
+        self.assertIn("Exit: 1", log.read_text())
+        self.assertIn("version query exited 1", stdout.getvalue())
+        # This exception is restricted to the DC query and the observed status.
+        with self.assertRaisesRegex(ValueError, "exit 1"):
+            power.tool_info(executable)
+        executable = self.executable(f"import sys\nprint({DC_VERSION_OUTPUT!r})\nsys.exit(2)\n")
+        with self.assertRaisesRegex(ValueError, "exit 2"):
+            power.tool_info(executable, product="dc")
+
+    def test_dc_unknown_output_fails_even_if_query_returns_zero(self):
+        executable = self.executable("print('Unrecognized DC output: fixture')\n")
+        with self.assertRaisesRegex(ValueError, "Cannot identify tool version"):
+            power.tool_info(executable, product="dc")
+
+    def test_probe_preserves_site_mode_and_bypasses_startup_script(self):
+        executable = self.executable("import sys\n"
+            "if '-no_init' not in sys.argv:\n"
+            "    print('Error: site startup failed: fixture')\n    sys.exit(1)\n"
+            "assert sys.argv[1:] == ['-64bit', '-topographical_mode', '-no_init', '-version']\n"
+            "print('Design Compiler version fixture')\n")
+        result = power.tool_info(executable, no_init=True, arguments="-64bit -topographical_mode")
+        self.assertEqual(result["returncode"], 0)
+        self.assertEqual(result["command"], [executable, "-64bit", "-topographical_mode",
+                                             "-no_init", "-version"])
+
     def test_timeout_preserves_output_and_terminates_launcher_children(self):
         pidfile = self.path / "child.pid"
         child_source = ("import os, time\nfrom pathlib import Path\n"
@@ -391,11 +472,12 @@ class ToolProbeTests(unittest.TestCase):
         # only the launcher would leave communicate() blocked and leak a child.
         executable = self.executable("import subprocess, sys\n"
             f"subprocess.Popen([sys.executable, '-c', {child_source!r}])\n"
+            f"print({DC_VERSION_OUTPUT!r}, flush=True)\n"
             "print('Waiting for a license: fixture', flush=True)\n")
         log = self.path / "timeout.log"
         try:
             with self.assertRaisesRegex(ValueError, "THESIS_TOOL_TIMEOUT") as error:
-                power.tool_info(executable, timeout=1, no_init=True, log=log)
+                power.tool_info(executable, timeout=1, no_init=True, product="dc", log=log)
             self.assertIn(str(log), str(error.exception))
             self.assertIn("Waiting for a license: fixture", log.read_text())
             self.assertTrue(pidfile.exists())
@@ -414,9 +496,10 @@ class ToolProbeTests(unittest.TestCase):
         executable = self.executable("import sys\n"
             "print('License checkout failed: fixture', file=sys.stderr)\nsys.exit(2)\n")
         log = self.path / "failed.log"
-        with self.assertRaisesRegex(ValueError, "exit 2"):
+        with self.assertRaisesRegex(ValueError, "exit 2") as error:
             power.tool_info(executable, log=log)
         self.assertIn("License checkout failed: fixture", log.read_text())
+        self.assertIn("License checkout failed: fixture", str(error.exception))
         executable = self.executable("# Deliberately empty output\n")
         with self.assertRaisesRegex(ValueError, "Cannot identify tool version"):
             power.tool_info(executable)
