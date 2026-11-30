@@ -213,6 +213,9 @@ class PowerTests(unittest.TestCase):
             self.assertEqual(variables["CELL_MODELS"], str(self.model))
             self.assertEqual(variables["SAIF_SCOPE"], "cluster")
             self.assertEqual(kwargs["environment"]["THESIS_BUNDLE"], self.row["artifacts"]["bundle"])
+            self.assertEqual(kwargs["environment"]["THESIS_PROGRESS"], "1")
+            self.assertEqual(kwargs["environment"]["THESIS_PROGRESS_CONTEXT"], "VCS SAIF replay")
+            self.assertTrue(callable(kwargs["process_runner"]))
             raw = directory / "case_00/functional.json"
             save(raw, self.gate)
             save(directory / "coverage.json", dict(status="PASS"))
@@ -379,7 +382,7 @@ class PowerTests(unittest.TestCase):
             f"PYTHON_BIN={python}", f"THESIS_BUILD={self.output}",
             "THESIS_POWER_CONFIG=/site/point.toml", "CELL_MODELS=/site/cells.v",
             "TECH_SETUP_TCL=/site/dc.tcl", "POWER_TECH_SETUP_TCL=/site/pt.tcl",
-            "THESIS_TOOL_TIMEOUT=300",
+            "THESIS_TOOL_TIMEOUT=300", "THESIS_PROGRESS_INTERVAL=10",
             "THESIS_ARGS=--experiment E3 --variant M"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         arguments = json.loads(captured.read_text())
@@ -387,6 +390,7 @@ class PowerTests(unittest.TestCase):
                          '--tech-setup=/site/dc.tcl', '--power-tech-setup=/site/pt.tcl', 'E3', 'M'):
             self.assertIn(argument, arguments)
         self.assertIn("--tool-timeout=300", arguments)
+        self.assertIn("--progress-interval=10", arguments)
 
 
 class ToolProbeTests(unittest.TestCase):

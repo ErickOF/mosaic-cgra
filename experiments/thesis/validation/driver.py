@@ -25,8 +25,20 @@ class ExperimentDriver(FabricDriver):
         self.peer_history = {}
         self.tiles = []
         self.interface = {}
+        self.progress_enabled = os.getenv("THESIS_PROGRESS") == "1"
+        self.reported_phase = None
+
+    def progress(self, message):
+        """Report test progress without changing stimulus, traces or simulation time."""
+        if self.progress_enabled:
+            context = os.getenv("THESIS_PROGRESS_CONTEXT", "PyUVM")
+            print(f"[PyUVM] {context} | cycle={self.cycles} | phase={self.phase} | {message}",
+                  flush=True)
 
     async def cycle(self, values=None, sample=()):
+        if self.phase != self.reported_phase:
+            self.progress("phase entered")
+            self.reported_phase = self.phase
         peers = {}
         peers["i_thesis_memory_stall"] = int(getattr(self, "backpressure", False)
             and self.phase == "kernel" and self.cycles % 11 < 5)
@@ -45,7 +57,9 @@ class ExperimentDriver(FabricDriver):
                 peers[f"i_tile_{ident}_{inp}"] = int(value) if value.is_resolvable else 0
         names = list(dict.fromkeys([*sample, *self.sample_ports]))
         observed = await super().cycle(peers | (values or {}), names)
-        if os.getenv("THESIS_DEBUG") and self.cycles % 1000 == 0:
+        if self.progress_enabled and self.cycles % 1000 == 0:
+            self.progress("simulation advancing")
+        elif os.getenv("THESIS_DEBUG") and self.cycles % 1000 == 0:
             print(f"Thesis: {self.phase}, cycle {self.cycles}", flush=True)
         self.last = observed
         if peers["i_thesis_memory_stall"]:

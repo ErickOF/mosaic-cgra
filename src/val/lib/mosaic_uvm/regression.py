@@ -76,8 +76,8 @@ def verification_hashes(test_dir):
 
 def run_simulation(args, root, test_dir, top, module, test_class, build, sources,
                    *, environment, parameters=None, compile_args=None,
-                   target="pyuvm", make_variables=None):
-    """Force fresh parameters/results and execute precisely one decorated test."""
+                   target="pyuvm", make_variables=None, process_runner=None):
+    """Execute one decorated test, optionally using a caller's live log runner."""
     args.sim_bin_dir = simulator_bin_dir(args.sim, getattr(args, "sim_bin_dir", None))
     build = Path(build)
     build.mkdir(parents=True, exist_ok=True)
@@ -109,8 +109,11 @@ def run_simulation(args, root, test_dir, top, module, test_class, build, sources
     environment = {**environment, coverage_keys[0]: str(coverage)}
     process_environment.update(environment)
     log_file = build / "simulation.log"
-    with log_file.open("w", encoding="utf-8") as log:
-        result = subprocess.run(command, env=process_environment, stdout=log, stderr=subprocess.STDOUT)
+    if process_runner is None:
+        with log_file.open("w", encoding="utf-8") as log:
+            result = subprocess.run(command, env=process_environment, stdout=log, stderr=subprocess.STDOUT)
+    else:
+        result = process_runner(command, log_file, env=process_environment)
     return result, log_file, results, coverage
 
 
