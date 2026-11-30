@@ -1,0 +1,397 @@
+"""Measure passing thesis scenarios with DC, windowed VCS SAIF and PrimeTime.
+
+The ordinary thesis-run target remains a functional RTL campaign. This opt-in
+stage reruns its exact job at gate level, discovers gate phase markers, and
+replays it with one reset SAIF capture per configuration/kernel segment.
+Reports are attached only after the replay, timing and source hashes pass.
+"""
+
+import argparse
+from copy import copy
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+from attach_power import attach
+from cases import ROOT, campaign, digest
+from flavor.generate import digest as file_digest, verify_bundle
+from results import collect, finite
+from run import provenance, save, simulator_info
+from mosaic_uvm.regression import passed_test, run_simulation, simulator_bin_dir
+
+
+def readable(path):
+    """Fail before a licensed tool starts when a required input is absent."""
+    path = Path(path).expanduser().resolve()
+    if not path.is_file() or not path.stat().st_size:
+        raise FileNotFoundError(f"Input missing or empty: {path}")
+    return path
+
+
+def tool_info(executable):
+    resolved = shutil.which(executable)
+    if not resolved:
+        raise FileNotFoundError(f"Tool missing: {executable}")
+    result = subprocess.run([resolved, "-version"], capture_output=True, text=True, timeout=30)
+    if result.returncode or not (result.stdout + result.stderr).strip():
+        raise ValueError(f"Cannot identify tool version: {executable}")
+    return dict(executable=resolved, version=(result.stdout + result.stderr).strip())
+
+
+def settings(args):
+    if not args.config:
+        raise FileNotFoundError("Set THESIS_POWER_CONFIG to a site TOML file; see power.example.toml")
+    args.config = readable(args.config)
+    config = tomllib.loads(args.config.read_text())
+    point = config["operating_point"]
+    for name in ("technology", "library_corner", "memory_model"):
+        if (not isinstance(point.get(name), str) or not point[name].strip() or
+                point[name].startswith("SET_TO_")):
+            raise ValueError(f"Configure operating_point.{name}")
+    finite(point["voltage_v"], "voltage", positive=True)
+    if point["clock_period_ns"] != campaign()["clock_period_ns"]:
+        raise ValueError("The thesis driver and operating point require a 10 ns clock")
+    for name in ("tech_setup", "dc_setup", "power_tech_setup", "power_tool_setup"):
+        value = getattr(args, name)
+        if value:
+            setattr(args, name, readable(value))
+    args.power_tech_setup = args.power_tech_setup or args.tech_setup
+    if not args.power_tech_setup:
+        raise FileNotFoundError("Set POWER_TECH_SETUP_TCL (or TECH_SETUP_TCL)")
+    args.cell_models = [readable(p) for p in shlex.split(args.cell_models)]
+    if not args.cell_models:
+        raise FileNotFoundError("Set CELL_MODELS to the mapped standard-cell/memory Verilog models")
+    args.sim_bin_dir = simulator_bin_dir("vcs", args.sim_bin_dir)
+    versions = dict(simulator=simulator_info(args), power=tool_info(args.power_shell))
+    if versions["simulator"]["returncode"] or not versions["simulator"]["version"].strip():
+        raise ValueError("Cannot identify the VCS version")
+    return config, point | dict(simulator_version=versions["simulator"]["version"].strip(),
+                               power_tool_version=versions["power"]["version"]), versions
+
+
+def make(args, target, variables, log, *, environment=None):
+    """Use argument vectors; paths/options never pass through a new shell."""
+    command = [args.make, "--no-print-directory", "-C", str(ROOT), "-f", "Makefile", target,
+               f"PYTHON_BIN={sys.executable}", f"PYTHON={sys.executable}",
+               *(f"{k}={v}" for k, v in variables.items())]
+    with Path(log).open("w") as stream:
+        result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+                                env=os.environ | (environment or {}))
+    if result.returncode:
+        raise RuntimeError(f"{target} failed (exit {result.returncode}); see {log}")
+
+
+def design_inputs(args, config, row, directory):
+    """Synthesize the immutable experiment export, or select an exact build handoff.
+
+    External handoffs are indexed by build_id, since D0 and E0 can have the
+    same tile composition but different power-control hardware. Never guess
+    a physical netlist from a variant name alone.
+    """
+    handoff = config.get("netlists", {}).get(row["build_id"])
+    if handoff is not None:
+        inputs = {}
+        for name in ("netlist", "sdc", "sdf", "spef"):
+            if handoff.get(name):
+                path = Path(handoff[name]).expanduser()
+                inputs[name] = readable(path if path.is_absolute() else args.config.parent / path)
+        if not {"netlist", "sdc"} <= inputs.keys():
+            raise ValueError("An external handoff needs netlist and sdc")
+        if "spef" in inputs and "sdf" not in inputs:
+            raise ValueError("Post-route thesis analysis requires matching SDF and SPEF")
+        return inputs
+    if not args.tech_setup:
+        raise FileNotFoundError("Set TECH_SETUP_TCL for synthesis, or configure an exact build netlist")
+    version = tool_info(args.dc_shell)
+    bundle = Path(row["artifacts"]["bundle"])
+    directory.mkdir(parents=True, exist_ok=True)
+    save(directory / "tool.json", version)
+    variables = dict(COCOTB_TOPLEVEL="cluster", SYNTH_BUILD=directory, TECH_SETUP_TCL=args.tech_setup,
+        DC_SETUP_TCL=args.dc_setup, DC_SHELL=args.dc_shell, DC_ARGS=args.dc_args,
+        SYNTH_CLOCK_PORT="i_clk", SYNTH_CLOCK_PERIOD=10, SYNTH_CPUS=args.synth_cpus,
+        SYNTH_CONSTRAINTS=args.synth_constraints, SYNTH_COMPILE_ARGS=args.synth_compile_args,
+        VERILOG_SOURCES=" ".join(str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines()))
+    print(f"Synthesizing {row['variant']} / {row['build_id'][:12]}", flush=True)
+    make(args, "synth", variables, directory / "make.log")
+    return {name: readable(directory / "netlist" / filename) for name, filename in (
+        ("netlist", "cluster_syn.v"), ("sdc", "cluster.sdc"), ("sdf", "cluster.sdf"))}
+
+
+def captures(gate):
+    """Keep all disjoint intervals; never include host readback between repeats."""
+    intervals = []
+    for phase in ("configuration", "kernel"):
+        windows = gate["windows"][phase + "_segments"]
+        if not windows:
+            raise ValueError(f"No gate {phase} markers")
+        for index, window in enumerate(windows):
+            start = finite(window["start_time_ns"], "phase start")
+            end = finite(window["end_time_ns"], "phase end", positive=True)
+            duration = (window["end_cycle"] - window["start_cycle"]) * window["clock_period_ns"]
+            if not math.isclose(end - start, duration, abs_tol=1e-9) or duration <= 0:
+                raise ValueError("Inconsistent absolute and cycle gate markers")
+            intervals.append(dict(phase=phase, index=index, window=window,
+                                  filename=f"{phase}-{index:03d}.saif"))
+    intervals.sort(key=lambda item: item["window"]["start_time_ns"])
+    previous = 0
+    for item in intervals:
+        if item["window"]["start_time_ns"] < previous:
+            raise ValueError("Phase capture windows overlap")
+        previous = item["window"]["end_time_ns"]
+    return intervals
+
+
+def capture_script(intervals, path):
+    """Generate numeric UCLI stops; file paths are supplied as environment data.
+
+    power -reset starts fresh counters for each segment. run uses an explicit
+    ns suffix, independently of the cell library's simulation timescale.
+    """
+    commands = ["# Generated phase captures; run with -lca -ucli -ucli2Proc.",
+        "config endofsim noexit", "power -gate_level all mda sv",
+        "power $env(MOSAIC_SAIF_SCOPE)", "power -disable"]
+    cursor = 0
+    for item in intervals:
+        window = item["window"]
+        gap = window["start_time_ns"] - cursor
+        if gap:
+            commands.append(f"run {gap:.12g}ns")
+        commands += ["power -reset", "power -enable",
+            f"run {window['end_time_ns'] - window['start_time_ns']:.12g}ns",
+            "power -disable", "power -report [file join $env(MOSAIC_THESIS_CAPTURE_DIR) "
+            f"{item['filename']}] $env(MOSAIC_SAIF_TIME_UNIT) $env(MOSAIC_SAIF_SCOPE)"]
+        cursor = window["end_time_ns"]
+    commands += ["run", "quit"]
+    Path(path).write_text("\n".join(commands) + "\n")
+
+
+def gate_run(args, row, inputs, job, directory, *, script=None, intervals=None):
+    directory.mkdir(parents=True, exist_ok=True)
+    save(directory / "jobs.json", [job])
+    variables = dict(NETLIST_FILE=inputs["netlist"], CELL_MODELS=" ".join(map(str, args.cell_models)),
+        SDF_FILE=inputs.get("sdf", ""), SDF_SCOPE="cluster", SDF_CORNER="max",
+        GATE_SIM_BUILD=directory, GATE_RESULTS_FILE=directory / "results.xml")
+    if script:
+        variables.update(SAIF_SCRIPT=script, SAIF_SCOPE="cluster",
+                         GATE_SAIF_FILE=directory / intervals[0]["filename"])
+    gate_args = copy(args)
+    gate_args.compile_args += " -lca"
+    result, log, xml, coverage = run_simulation(gate_args, ROOT,
+        Path(__file__).parent / "validation", "cluster", "test_thesis", "ThesisTest", directory,
+        "", target="gate-saif" if script else "gate-sim", make_variables=variables,
+        environment=dict(THESIS_SEED=str(campaign()["seed"]), THESIS_BUNDLE=row["artifacts"]["bundle"],
+            THESIS_OUTPUT=str(directory), THESIS_JOBS=str(directory / "jobs.json"),
+            MOSAIC_THESIS_CAPTURE_DIR=str(directory)))
+    if result.returncode:
+        raise RuntimeError(f"Gate PyUVM failed (exit {result.returncode}); see {log}")
+    passed_test(xml, "ThesisTest", "test_thesis")
+    if json.loads(coverage.read_text())["status"] != "PASS":
+        raise ValueError(f"Gate coverage failed: {coverage}")
+    raw = directory / "case_00/functional.json"
+    gate = json.loads(raw.read_text())
+    if gate["status"] != "PASS" or digest(gate["job"]) != row["scenario_id"]:
+        raise ValueError("Gate job failed or differs from the functional RTL scenario")
+    return gate, dict(gate_functional=raw, gate_trace=raw.with_name("trace.json"),
+                     gate_xml=xml, gate_coverage=coverage, gate_log=log)
+
+
+def timing_result(directory, period_ns):
+    """Require measured setup/hold closure and the same clock as simulation."""
+    directory = Path(directory)
+    checks = (directory / "check_timing.rpt").read_text()
+    if re.search(r"\bWarning\s*:", checks, re.I):
+        raise ValueError(f"PrimeTime check_timing has warnings; review {directory / 'check_timing.rpt'}")
+    raw = json.loads((directory / "timing_raw.json").read_text())
+    text = (directory / "units.rpt").read_text()
+    match = re.search(r"Time\s+Unit\s*[:=]?\s*([\d.eE+-]+)\s*(ns|ps|us|fs|s)\b", text, re.I)
+    if not match:
+        raise ValueError("PrimeTime report_units has no recognized time unit")
+    scale = float(match[1]) * dict(s=1e9, us=1e3, ns=1, ps=1e-3, fs=1e-6)[match[2].lower()]
+    finite(scale, "library time scale", positive=True)
+    actual = finite(raw["clock_period"], "timing clock", positive=True) * scale
+    if not math.isclose(actual, period_ns, rel_tol=1e-8):
+        raise ValueError(f"SDC clock {actual} ns differs from gate clock {period_ns} ns")
+    setup = finite(raw["setup_slack"], "setup slack") * scale
+    hold = finite(raw["hold_slack"], "hold slack") * scale
+    return dict(status="PASS", worst_slack_ns=min(setup, hold),
+                setup_slack_ns=setup, hold_slack_ns=hold, clock_period_ns=actual)
+
+
+def artifacts(paths):
+    return {name: dict(path=str(readable(path)), sha256=file_digest(path))
+            for name, path in paths.items()}
+
+
+def measure(args, row, job, inputs, point, directory):
+    baseline, _ = gate_run(args, row, inputs, job, directory / "markers")
+    intervals = captures(baseline)
+    script = directory / "capture.tcl"
+    capture_script(intervals, script)
+    gate, common = gate_run(args, row, inputs, job, directory / "capture",
+                            script=script, intervals=intervals)
+    if gate != baseline:
+        raise ValueError("Gate replay differs from the marker run; phase activity cannot be attached")
+    common.update(inputs, site_config=args.config, capture_script=script)
+    save(directory / "verification.json", provenance())
+    common["verification"] = directory / "verification.json"
+    if (directory / "tools.json").exists():
+        common["tools"] = directory / "tools.json"
+    for name in ("tech_setup", "dc_setup", "power_tech_setup", "power_tool_setup"):
+        if getattr(args, name):
+            common[name] = getattr(args, name)
+    for name, path in (("synth_script", "flows/synth/run.tcl"),
+                       ("power_script", "flows/power/run.tcl"),
+                       ("summary_script", "flows/power/summarize.py"),
+                       ("simulation_runner", "src/val/lib/mosaic_uvm/regression.py")):
+        common[name] = ROOT / path
+    for index, model in enumerate(args.cell_models):
+        common[f"cell_model_{index}"] = model
+    proofs = {}
+    for phase in ("configuration", "kernel"):
+        proofs[phase] = {key: row[key] for key in ("build_id", "input_sha256", "scenario_id")}
+        proofs[phase].update(schema="mosaic-thesis-gate-evidence-v2", phase=phase,
+                             operating_point=point, artifacts=artifacts(common), segments=[])
+    for item in intervals:
+        saif = readable(directory / "capture" / item["filename"])
+        build = directory / "analysis" / item["filename"].removesuffix(".saif")
+        build.mkdir(parents=True)
+        print(f"  PrimeTime {item['phase']} segment {item['index']}", flush=True)
+        make(args, "power-report", dict(COCOTB_TOPLEVEL="cluster", NETLIST_FILE=inputs["netlist"],
+            POWER_SDC_FILE=inputs["sdc"], SDF_FILE=inputs.get("sdf", ""),
+            SPEF_FILE=inputs.get("spef", ""), POWER_BUILD=build, POWER_SAIF_FILE=saif,
+            POWER_SAIF_STRIP_PATH="cluster", POWER_TECH_SETUP_TCL=args.power_tech_setup,
+            POWER_TOOL_SETUP_TCL=args.power_tool_setup, POWER_SHELL=args.power_shell,
+            POWER_ARGS=args.power_args, COCOTB_TEST_MODULES="test_thesis",
+            COCOTB_TEST_FILTER=r"^test_thesis\.ThesisTest$"), build / "make.log",
+            environment=dict(MOSAIC_POWER_TIMING_EVIDENCE="1"))
+        timing = timing_result(build / "reports", point["clock_period_ns"])
+        paths = dict(saif=saif, power_summary=build / "summary.json")
+        paths.update({name: build / "reports" / filename for name, filename in (
+            ("timing_report", "timing_raw.json"), ("timing_units", "units.rpt"),
+            ("timing_setup", "timing_setup.rpt"), ("timing_hold", "timing_hold.rpt"),
+            ("timing_checks", "check_timing.rpt"), ("activity_report", "activity.rpt"),
+            ("unannotated_report", "activity_unannotated.rpt"), ("power_report", "power.rpt"))})
+        proofs[item["phase"]]["segments"].append(dict(index=item["index"], window=item["window"],
+                                                     timing=timing, artifacts=artifacts(paths)))
+    for phase, proof in proofs.items():
+        proof["timing"] = min((s["timing"] for s in proof["segments"]),
+                              key=lambda timing: timing["worst_slack_ns"])
+        save(directory / f"{phase}-evidence.json", proof)
+    return {phase: directory / f"{phase}-evidence.json" for phase in proofs}
+
+
+def invalidate(row):
+    """A failed new attempt cannot leave old energy labeled as current."""
+    row["status"]["energy"] = "BLOCKED"
+    row["operating_point"] = None
+    row.pop("power_evidence", None)
+    for name in ("energy_kernel_j", "energy_per_output_j", "energy_config_j", "annotation_pct",
+                 "average_power_w", "power_analysis"):
+        row["metrics"][name] = None
+    for name in ("power_kernel_evidence", "power_configuration_evidence"):
+        row["artifacts"].pop(name, None)
+        row.get("artifact_sha256", {}).pop(name, None)
+
+
+def run(args):
+    output = args.output.resolve()
+    extracted = collect(output)
+    selected = [r for r in extracted if r["rtl_status"] == "PASS" and all(
+        not getattr(args, flag) or r[field] in getattr(args, flag)
+        for flag, field in (("experiment", "experiment"), ("variant", "variant"), ("case", "case_id")))]
+    if not selected:
+        raise ValueError("No passing recorded scenarios match; run make thesis-run first")
+    failures, designs = 0, {}
+    origin = provenance()
+    try:
+        configuration, configuration_error = settings(args), None
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        configuration, configuration_error = None, error
+    for extracted_row in selected:
+        path = output / extracted_row["report_path"]
+        row = json.loads(path.read_text())
+        invalidate(row)
+        label = f"{row['experiment']}/{row['variant']}/{row['case_id']}/{row['scenario_id'][:8]}"
+        try:
+            if configuration_error:
+                raise configuration_error
+            config, point, versions = configuration
+            verify_bundle(row["artifacts"]["bundle"])
+            parent = output / "power" / row["experiment"] / row["scenario_id"] / row["variant"]
+            parent.mkdir(parents=True, exist_ok=True)
+            directory = Path(tempfile.mkdtemp(prefix="attempt-", dir=parent))
+            save(directory / "tools.json", versions)
+            row["power_attempt"] = str(directory)
+            save(path, row)
+            watched = artifacts({f"model_{i}": p for i, p in enumerate(args.cell_models)} |
+                {name: getattr(args, name) for name in ("tech_setup", "dc_setup", "power_tech_setup",
+                    "power_tool_setup", "config") if getattr(args, name)})
+            if row["build_id"] not in designs:
+                try:
+                    designs[row["build_id"]] = design_inputs(args, config, row, directory / "synth")
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    designs[row["build_id"]] = error
+            inputs = designs[row["build_id"]]
+            if isinstance(inputs, Exception):
+                raise inputs
+            watched.update(artifacts(inputs))
+            job = json.loads(Path(row["artifacts"]["functional"]).read_text())["job"]
+            print(f"Measuring {label}: gate markers, replay, phase power", flush=True)
+            proofs = measure(args, row, job, inputs, point, directory)
+            for name, record in watched.items():
+                if file_digest(record["path"]) != record["sha256"]:
+                    raise ValueError(f"Power input changed during analysis: {name}")
+            if provenance() != origin:
+                raise ValueError("Verification sources changed during power analysis")
+            # Validate both records before publishing either phase to this row.
+            from attach_power import evaluate
+            for phase, evidence in proofs.items():
+                evaluate(row, evidence, phase=phase)
+            for phase, evidence in proofs.items():
+                row = attach(path, evidence, phase=phase)
+            print(f"PASS {label}: {row['metrics']['energy_kernel_j']:.6g} J "
+                  f"({row['metrics']['power_analysis']})", flush=True)
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
+            invalidate(row)
+            row["reason"] = str(error)
+            failures += 1
+            save(path, row)
+            print(f"BLOCKED {label}: {error}", file=sys.stderr, flush=True)
+    collect(output)
+    print(f"Reports: {output / 'thesis-summary.md'}", flush=True)
+    return int(bool(failures))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "build/thesis")
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--sim", choices=("vcs",), default="vcs")
+    parser.add_argument("--sim-bin-dir", type=Path)
+    parser.add_argument("--make", default="make")
+    for flag in ("compile-args", "sim-args", "cell-models", "tech-setup", "dc-setup",
+                 "power-tech-setup", "power-tool-setup", "dc-args", "power-args",
+                 "synth-constraints", "synth-compile-args"):
+        parser.add_argument("--" + flag, default="")
+    parser.add_argument("--dc-shell", default="dc_shell")
+    parser.add_argument("--power-shell", default="pt_shell")
+    parser.add_argument("--synth-cpus", type=int, default=4)
+    for flag in ("experiment", "variant", "case"):
+        parser.add_argument("--" + flag, action="append")
+    args = parser.parse_args()
+    try:
+        return run(args)
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(2, f"Thesis power: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

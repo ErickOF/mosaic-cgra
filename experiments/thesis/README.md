@@ -164,14 +164,80 @@ numerical contracts and operating point. M1* selection requires all six candidat
 and complete characterization, then applies equal-weight mean energy ratios,
 time ratios, VCT count and near-placement tie breaks.
 
-On the licensed server, reuse `make synth`, `gate-saif`, `power` and
-`power-report` with the exported source list and matching cell models,
-netlist/SDF/SPEF, technology, corner, voltage and timing constraints. The current
-global `flows/vcs/saif.tcl` includes reset/initialization; it does not substantiate
-kernel-only energy. Phase-matched gate captures, timing and annotation evidence
-are required. No joules are inferred from RTL events.
+## Measure power and energy on the licensed server
 
-After a passing gate rerun, fill `gate-evidence.example.json` with the matching
+`make thesis-run` produces functional evidence. Its empty energy fields and
+`energy_status=BLOCKED` mean that no validated gate measurement is attached.
+Use the separate `thesis-power` target to measure existing passing scenarios;
+there is no need to repeat the RTL campaign first. VCS, Design Compiler and
+PrimeTime PX/PrimePower must be available on the server.
+
+Copy [`power.example.toml`](power.example.toml) to a local configuration file
+and fill in the technology, library corner, voltage and memory implementation.
+The reference clock is **10 ns**. These fields document the operating point;
+the technology/setup scripts must actually select the matching libraries,
+voltage and corner. Time values in a custom synthesis SDC must use the loaded
+library's units. PrimeTime's reported clock is checked against 10 ns before
+energy is accepted.
+
+```sh
+export VCS_HOME=/server/synopsys/vcs
+make thesis-power \
+  THESIS_POWER_CONFIG=/server/mosaic/thesis-power.toml \
+  TECH_SETUP_TCL=/server/technology/dc_libraries.tcl \
+  DC_SETUP_TCL=/server/technology/dc_setup.tcl \
+  POWER_TECH_SETUP_TCL=/server/technology/pt_libraries.tcl \
+  POWER_TOOL_SETUP_TCL=/server/technology/pt_setup.tcl \
+  CELL_MODELS='/server/technology/standard_cells.v /server/technology/memory_macros.v' \
+  THESIS_ARGS='--experiment E3 --variant M'
+```
+
+`DC_SETUP_TCL` and `POWER_TOOL_SETUP_TCL` are optional. The power-library setup
+defaults to `TECH_SETUP_TCL` when `POWER_TECH_SETUP_TCL` is omitted. `CELL_MODELS`
+contains **Verilog models of the mapped cells/macros**, not a synthesized copy
+of the CGRA RTL. `DC_SHELL` and `POWER_SHELL` accept absolute executable paths
+when `dc_shell` and `pt_shell` are absent from `PATH`. VCS uses the same
+`VCS_HOME`/`VCS_BIN_DIR` resolution as the functional campaign. Existing compile
+and runtime options are forwarded. Omit `THESIS_ARGS` to measure every recorded
+scenario; experiment, variant and case filters select a subset.
+
+The target uses the exact immutable experimental bundle and its adapters:
+
+1. Synthesize each distinct hardware build once per invocation using `make synth`.
+2. Run the recorded job with `gate-sim`, including SDF annotation, to discover
+   its actual gate-level configuration and kernel windows.
+3. Replay that job with `gate-saif`. Generated UCLI stops and counter resets
+   capture each disjoint segment separately. The complete functional result and
+   every phase marker must match the first gate run.
+4. Run `power-report` on each segment, require a clean `check_timing` report,
+   check setup/hold slack and clock period,
+   validate SAIF duration/annotation, hash the evidence and regenerate the report.
+
+The CSV and Markdown then include average kernel power in watts, kernel energy
+in joules, joules per verified useful output, and configuration energy.
+For E7, segment energies and durations are summed; average power is total
+energy divided by total duration. Host readback and gaps between repetitions
+are excluded. Configuration energy includes the initial load and any reloads.
+Each attempt retains its logs, marker run, capture run, SAIFs, tool versions,
+timing/activity reports and evidence JSON under `build/thesis/power/`.
+Missing tools/settings or rejected evidence print a specific `BLOCKED` reason
+and leave energy empty while preserving the functional RTL result.
+
+Without extracted parasitics, the result is explicitly labeled
+`mapped_netlist_estimate`. To use a completed physical implementation, add a
+`[netlists."FULL_BUILD_ID"]` entry to the site TOML with the matching netlist,
+SDC, SDF and SPEF. Read the exact build ID from the scenario's `summary.json`.
+Relative paths resolve beside that TOML. This bypasses synthesis for that build
+and reports `post_route`; it does not run place and route. The handoff must have
+been built from that exact experiment export, including its public ports.
+E0/M and D0/M have different build IDs despite sharing a tile composition.
+
+Gate activity with PrimeTime does not implement UPF or switch library leakage
+models off in response to the portable D0 supply peers. `power_intent` remains
+`NOT_RUN`; physical power-gating savings still require a supply-aware flow.
+No joules are inferred from RTL events or a full-simulation SAIF.
+
+For manually produced captures, fill `gate-evidence.example.json` with the matching
 run/build/scenario IDs, operating point, timing result and hashes of the raw
 artifacts. Keep the gate test's `functional.json`; its phase markers, exact
 outputs and memory guards are checked again. Attach each measurement explicitly:
@@ -185,8 +251,9 @@ make thesis-report
 
 Use `--phase configuration` for a separate configuration capture. The importer
 rejects changed files, another workload/netlist, missing timing, zero annotation,
-unmatched durations and inconsistent operating points. Repeated E7 executions
-publish separate phase segments rather than claiming one continuous SAIF window.
+unmatched durations and inconsistent operating points. `thesis-power` creates
+v2 evidence containing every repeated phase segment automatically; the v1
+manual example describes a single continuous phase.
 
 E1/E2 still need independent activity-mechanism controls; native operand/write
 suppression is structural. E8 needs calibrated costs and a frozen mapping search.

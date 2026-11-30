@@ -75,7 +75,8 @@ def verification_hashes(test_dir):
 
 
 def run_simulation(args, root, test_dir, top, module, test_class, build, sources,
-                   *, environment, parameters=None, compile_args=None):
+                   *, environment, parameters=None, compile_args=None,
+                   target="pyuvm", make_variables=None):
     """Force fresh parameters/results and execute precisely one decorated test."""
     args.sim_bin_dir = simulator_bin_dir(args.sim, getattr(args, "sim_bin_dir", None))
     build = Path(build)
@@ -88,7 +89,7 @@ def run_simulation(args, root, test_dir, top, module, test_class, build, sources
         parameters = json.loads(parameter_file.read_text()) if parameter_file.exists() else {}
     parameter_file.write_text(json.dumps(parameters) + "\n", encoding="utf-8")
     command = [
-        args.make, "--no-print-directory", "-C", str(root), "-f", "Makefile", "pyuvm",
+        args.make, "--no-print-directory", "-C", str(root), "-f", "Makefile", target,
         f"SIM={args.sim}", f"PYTHON_BIN={sys.executable}", f"COCOTB_TOPLEVEL={top}",
         f"COCOTB_TEST_MODULES={module}", f"PYUVM_TEST_DIR={test_dir}",
         f"COCOTB_TEST_FILTER=^{module}\\.{test_class}$", "COCOTB_TESTCASE=",
@@ -99,6 +100,9 @@ def run_simulation(args, root, test_dir, top, module, test_class, build, sources
     if args.sim_bin_dir:
         variable = "VCS_BIN_DIR" if args.sim == "vcs" else "ICARUS_BIN_DIR"
         command.append(f"{variable}={args.sim_bin_dir}")
+    # Gate campaigns reuse the same PyUVM entry point and result checks while
+    # selecting the existing netlist/SDF/SAIF recipes in the project Makefile.
+    command.extend(f"{name}={value}" for name, value in (make_variables or {}).items())
     process_environment = os.environ.copy()
     coverage_keys = [key.removesuffix("_SEED") + "_COVERAGE_FILE" for key in environment if key.endswith("_SEED")]
     assert len(coverage_keys) == 1, "A simulation must identify one suite seed namespace"

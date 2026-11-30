@@ -18,6 +18,7 @@ FIELDS += ("bct", "vct", "mst", "scratchpad_bytes", "data_width", "metadata_widt
            "wake_cycles", "off_cycles", "drain_cycles", "configuration_cycles", "reuses",
            "bank_conflict_cycles", "memory_wait_cycles", "route_hops", "domain_model")
 FIELDS += ("timeline",)
+FIELDS += ("average_power_w", "power_analysis")
 
 
 def finite(value, name, *, positive=False):
@@ -52,7 +53,7 @@ def energy(power, window, outputs, saif):
     finite(outputs, "verified useful outputs", positive=True)
     return dict(energy_kernel_j=joules, energy_per_output_j=joules / outputs,
                 annotation_pct=coverage, duration_s=duration,
-                analysis=power["analysis"])
+                analysis=power["analysis"], average_power_w=watts)
 
 
 def relative(reference, candidate):
@@ -122,6 +123,8 @@ def collect(root):
                     raise ValueError(summary.get("reason") or "Functional run was not accepted")
                 from flavor.generate import digest as file_digest, verify_bundle
                 for name, expected in summary.get("artifact_sha256", {}).items():
+                    if name.startswith("power_"):
+                        continue  # Power evidence is validated separately below.
                     if file_digest(summary["artifacts"][name]) != expected:
                         raise ValueError(f"Artifact changed: {name}")
                 verify_bundle(summary["artifacts"]["bundle"])
@@ -157,35 +160,29 @@ def collect(root):
                 row.update(rtl_status="FAIL", energy_status="BLOCKED", reason=str(error))
                 for key in ("energy_kernel_j", "energy_per_output_j", "energy_config_j"):
                     row[key] = None
+                row.update(average_power_w=None, power_analysis=None)
         if row["rtl_status"] == "PASS" and summary.get("power_evidence"):
             try:
                 from flavor.generate import digest as file_digest
+                from attach_power import evaluate
                 for phase, entry in summary["power_evidence"].items():
                     evidence = Path(entry["path"])
                     if file_digest(evidence) != entry["sha256"]:
                         raise ValueError("Power evidence identity changed")
-                    proof = json.loads(evidence.read_text())
-                    paths = {}
-                    for name, artifact in proof["artifacts"].items():
-                        p = Path(artifact["path"])
-                        p = p if p.is_absolute() else evidence.parent / p
-                        if file_digest(p) != artifact["sha256"]:
-                            raise ValueError(f"Power artifact changed: {name}")
-                        paths[name] = p
-                    power = json.loads(paths["power_summary"].read_text())
-                    gate = json.loads(paths["gate_functional"].read_text())
-                    values = energy(power, gate["windows"][phase],
-                                    gate["metrics"]["verified_outputs"], paths["saif"])
+                    _, values = evaluate(summary, evidence, phase=phase)
                     if phase == "kernel":
                         row.update({k: values[k] for k in (
                             "energy_kernel_j", "energy_per_output_j", "annotation_pct")})
                         row["kernel_time_s"] = values["duration_s"]
+                        row.update(average_power_w=values["average_power_w"],
+                                   power_analysis=values["analysis"])
                     else:
                         row["energy_config_j"] = values["energy_kernel_j"]
             except (OSError, ValueError, KeyError) as error:
                 row.update(energy_status="BLOCKED", reason=str(error))
                 for key in ("energy_kernel_j", "energy_per_output_j", "energy_config_j"):
                     row[key] = None
+                row.update(average_power_w=None, power_analysis=None)
         rows.append(row)
     root.mkdir(parents=True, exist_ok=True)
     with (root / "results.csv").open("w", newline="") as stream:
@@ -204,7 +201,8 @@ def collect(root):
         ("Domains and scheduling", ("experiment", "case_id", "policy", "power_intent_status",
             "domain_model", "wake_cycles", "off_cycles", "drain_cycles", "rtl_status", "timeline", "report_path")),
         ("Energy and time (J, s)", ("experiment", "case_id", "variant", "policy",
-            "energy_kernel_j", "energy_per_output_j", "energy_config_j", "kernel_time_s",
+            "average_power_w", "energy_kernel_j", "energy_per_output_j", "energy_config_j", "kernel_time_s",
+            "power_analysis",
             "energy_status", "report_path")),
         ("Coverage and pending work", ("experiment", "case_id", "variant", "rtl_status",
             "energy_status", "reason", "report_path"))):

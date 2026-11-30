@@ -1,0 +1,22 @@
+# Copy to a server-local file and describe the libraries loaded by the setup
+# scripts. These labels record the operating point; they do not set voltage or
+# select a library corner inside DC/PrimeTime. The setup scripts must do that.
+[operating_point]
+technology = "SET_TO_YOUR_TECHNOLOGY"
+library_corner = "SET_TO_YOUR_LIBRARY_CORNER"
+voltage_v = 1.0
+clock_period_ns = 10.0
+memory_model = "SET_TO_YOUR_MEMORY_IMPLEMENTATION"
+
+# Default: synthesize each exact experiment bundle with Design Compiler.
+# Without extracted parasitics the result is a mapped_netlist_estimate.
+#
+# To analyze a physical implementation instead, index its handoff by the exact
+# build_id from runs/<experiment>/<scenario>/summary.json. Paths are absolute
+# or relative to this TOML file. E0/M and D0/M need different build IDs.
+# All four files below must belong to that same physical implementation.
+# [netlists."FULL_BUILD_ID_FROM_THE_SUMMARY"]
+# netlist = "/server/place_route/cluster.v"
+# sdc = "/server/place_route/cluster.sdc"
+# sdf = "/server/place_route/cluster.sdf"
+# spef = "/server/place_route/cluster.spef"

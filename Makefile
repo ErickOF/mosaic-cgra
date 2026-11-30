@@ -2092,7 +2092,8 @@ help:
 		'make app-flavor-regression SIM=icarus  Run exported RTL through Python/PyUVM' \
 		'make flavor-generate FLAVOR=path.toml  Generate an isolated RTL bundle' \
 		'make thesis-plan     Write the E0–E10 inventory and frozen thesis inputs' \
-		'make thesis-run SIM=icarus  Execute flat-grid kernels and modeled domains' \
+		'make thesis-run      Execute flat-grid kernels and modeled domains with VCS' \
+		'make thesis-power    Measure passing scenarios using DC, VCS and PrimeTime' \
 		'make thesis-report   Regenerate thesis CSV, tables and domain timelines' \
 		'make thesis-test     Check references, evidence and composition selection' \
 		'make setup           Install pinned PyUVM and cocotb into .venv' \
@@ -2504,7 +2505,8 @@ flavor-generate:
 # Thesis E0–E10 inventory, native flat-grid kernels and modeled power domains.
 THESIS_BUILD ?= $(PROJECT_ROOT)/build/thesis
 THESIS_ARGS ?=
-.PHONY: thesis-plan thesis-run thesis-report thesis-test
+THESIS_POWER_CONFIG ?=
+.PHONY: thesis-plan thesis-run thesis-power thesis-report thesis-test
 thesis-plan:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" plan --output "$(THESIS_BUILD)"
 thesis-run:
@@ -2513,6 +2515,19 @@ thesis-run:
 		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" \
 		$(if $(filter vcs,$(SIM)),$(if $(VCS_BIN_DIR),--sim-bin-dir "$(VCS_BIN_DIR)"),$(if $(ICARUS_BIN_DIR),--sim-bin-dir "$(ICARUS_BIN_DIR)")) \
 		$(THESIS_ARGS)
+thesis-power:
+	@test "$(SIM)" = vcs || { echo 'thesis-power requires SIM=vcs.' >&2; exit 2; }
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/power.py" --output "$(THESIS_BUILD)" \
+		$(if $(THESIS_POWER_CONFIG),--config "$(THESIS_POWER_CONFIG)") --make "$(MAKE)" \
+		$(if $(VCS_BIN_DIR),--sim-bin-dir "$(VCS_BIN_DIR)") \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" \
+		--cell-models="$(CELL_MODELS)" --tech-setup="$(TECH_SETUP_TCL)" \
+		--dc-setup="$(DC_SETUP_TCL)" --dc-shell="$(DC_SHELL)" --dc-args="$(DC_ARGS)" \
+		--synth-constraints="$(SYNTH_CONSTRAINTS)" --synth-cpus="$(SYNTH_CPUS)" \
+		--synth-compile-args="$(SYNTH_COMPILE_ARGS)" \
+		--power-tech-setup="$(POWER_TECH_SETUP_TCL)" \
+		--power-tool-setup="$(POWER_TOOL_SETUP_TCL)" \
+		--power-shell="$(POWER_SHELL)" --power-args="$(POWER_ARGS)" $(THESIS_ARGS)
 thesis-report:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" report --output "$(THESIS_BUILD)"
 thesis-test:

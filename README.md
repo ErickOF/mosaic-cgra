@@ -2,6 +2,8 @@
 
 Run the [thesis experiment campaign](experiments/thesis/README.md) with
 `make thesis-plan`, `make thesis-run` and `make thesis-report`.
+Use `make thesis-power` on the licensed server to capture separate gate-level
+configuration/kernel activity and measure power and energy with PrimeTime.
 It records E0–E10, end-to-end native kernels, modeled power-domain scheduling,
 reproducible artifacts and explicit quantitative prerequisites.
 
