@@ -59,7 +59,11 @@ class RunnerTests(unittest.TestCase):
         vcs.chmod(0o755)
         args = self.arguments()
         args.sim_bin_dir = directory
-        info = runner.simulator_info(args)
+        args.tool_timeout = 180
+        with patch.object(runner.subprocess, "run", wraps=subprocess.run) as query:
+            info = runner.simulator_info(args)
+        self.assertEqual(query.call_args.kwargs["timeout"], 180)
+        self.assertEqual(query.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(info["executable"], str(vcs))
         self.assertEqual(info["command"], [str(vcs), "-ID"])
         self.assertEqual(info["returncode"], 0)

@@ -2506,6 +2506,8 @@ flavor-generate:
 THESIS_BUILD ?= $(PROJECT_ROOT)/build/thesis
 THESIS_ARGS ?=
 THESIS_POWER_CONFIG ?=
+# Version discovery can be slow on the licensed server or shared storage.
+THESIS_TOOL_TIMEOUT ?= 120
 .PHONY: thesis-plan thesis-run thesis-power thesis-report thesis-test
 thesis-plan:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" plan --output "$(THESIS_BUILD)"
@@ -2519,6 +2521,7 @@ thesis-power:
 	@test "$(SIM)" = vcs || { echo 'thesis-power requires SIM=vcs.' >&2; exit 2; }
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/power.py" --output "$(THESIS_BUILD)" \
 		$(if $(THESIS_POWER_CONFIG),--config "$(THESIS_POWER_CONFIG)") --make "$(MAKE)" \
+		--tool-timeout="$(THESIS_TOOL_TIMEOUT)" \
 		$(if $(VCS_BIN_DIR),--sim-bin-dir "$(VCS_BIN_DIR)") \
 		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" \
 		--cell-models="$(CELL_MODELS)" --tech-setup="$(TECH_SETUP_TCL)" \

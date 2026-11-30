@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,7 @@ class PowerTests(unittest.TestCase):
             cell_models=[self.model], tech_setup=self.tech, dc_setup="", power_tech_setup=self.tech,
             power_tool_setup="", dc_shell="dc_shell", power_shell="pt_shell", dc_args="",
             power_args="", synth_cpus=4, synth_constraints="", synth_compile_args="",
+            tool_timeout=120,
             experiment=None, variant=None, case=None)
         self.calls = []
 
@@ -246,8 +248,11 @@ class PowerTests(unittest.TestCase):
         self.args.cell_models = str(self.model)
         self.args.power_tech_setup = ""
         with patch.object(power, "simulator_info", return_value=dict(returncode=0, version="VCS fixture")), \
-                patch.object(power, "tool_info", return_value=dict(version="PT fixture")):
+                patch.object(power, "tool_info", return_value=dict(version="PT fixture")) as query:
             _, point, _ = power.settings(self.args)
+        self.assertEqual(query.call_args.kwargs["timeout"], 120)
+        self.assertTrue(query.call_args.kwargs["no_init"])
+        self.assertEqual(query.call_args.kwargs["log"].name, "primetime-version.log")
         self.assertEqual(point["simulator_version"], "VCS fixture")
         self.assertEqual(self.args.cell_models, [self.model])
         self.assertEqual(self.args.power_tech_setup, self.tech)
@@ -302,12 +307,93 @@ class PowerTests(unittest.TestCase):
             f"PYTHON_BIN={python}", f"THESIS_BUILD={self.output}",
             "THESIS_POWER_CONFIG=/site/point.toml", "CELL_MODELS=/site/cells.v",
             "TECH_SETUP_TCL=/site/dc.tcl", "POWER_TECH_SETUP_TCL=/site/pt.tcl",
+            "THESIS_TOOL_TIMEOUT=300",
             "THESIS_ARGS=--experiment E3 --variant M"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         arguments = json.loads(captured.read_text())
         for argument in ('/site/vcs/bin', '/site/point.toml', '--cell-models=/site/cells.v',
                          '--tech-setup=/site/dc.tcl', '--power-tech-setup=/site/pt.tcl', 'E3', 'M'):
             self.assertIn(argument, arguments)
+        self.assertIn("--tool-timeout=300", arguments)
+
+
+class ToolProbeTests(unittest.TestCase):
+    """Exercise real launcher processes without installing licensed tools."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name)
+
+    def executable(self, source):
+        executable = self.path / "pt_shell"
+        executable.write_text(f"#!{sys.executable}\n" + source)
+        executable.chmod(0o755)
+        return str(executable)
+
+    def test_probe_skips_initialization_closes_stdin_and_records_command(self):
+        executable = self.executable("import sys\n"
+            "assert sys.argv[1:] == ['-no_init', '-version']\n"
+            "assert sys.stdin.read() == ''\nprint('PrimeTime version fixture')\n")
+        log = self.path / "probe.log"
+        result = power.tool_info(executable, no_init=True, log=log)
+        self.assertEqual(result["timeout_s"], 120)
+        self.assertEqual(result["command"], [executable, "-no_init", "-version"])
+        self.assertEqual(result["version"], "PrimeTime version fixture")
+        self.assertIn("PrimeTime version fixture", log.read_text())
+        self.assertIn("Timeout: 120 s", log.read_text())
+
+    def test_configured_timeout_allows_slow_startup(self):
+        executable = self.executable("import time\ntime.sleep(0.2)\nprint('DC version fixture')\n")
+        result = power.tool_info(executable, timeout=2)
+        self.assertEqual(result["command"], [executable, "-version"])
+        self.assertEqual(result["timeout_s"], 2)
+
+    def test_timeout_preserves_output_and_terminates_launcher_children(self):
+        pidfile = self.path / "child.pid"
+        child_source = ("import os, time\nfrom pathlib import Path\n"
+                        f"Path({str(pidfile)!r}).write_text(str(os.getpid()))\n"
+                        "time.sleep(300)\n")
+        # The launcher exits but its child keeps the output pipe open. Killing
+        # only the launcher would leave communicate() blocked and leak a child.
+        executable = self.executable("import subprocess, sys\n"
+            f"subprocess.Popen([sys.executable, '-c', {child_source!r}])\n"
+            "print('Waiting for a license: fixture', flush=True)\n")
+        log = self.path / "timeout.log"
+        try:
+            with self.assertRaisesRegex(ValueError, "THESIS_TOOL_TIMEOUT") as error:
+                power.tool_info(executable, timeout=1, no_init=True, log=log)
+            self.assertIn(str(log), str(error.exception))
+            self.assertIn("Waiting for a license: fixture", log.read_text())
+            self.assertTrue(pidfile.exists())
+            pid = int(pidfile.read_text())
+            stat = Path(f"/proc/{pid}/stat")
+            if stat.exists():
+                self.assertEqual(stat.read_text().split()[2], "Z", "Probe child is still running")
+        finally:
+            if pidfile.exists():
+                try:
+                    os.kill(int(pidfile.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def test_failed_probe_keeps_diagnostic_and_never_invents_version(self):
+        executable = self.executable("import sys\n"
+            "print('License checkout failed: fixture', file=sys.stderr)\nsys.exit(2)\n")
+        log = self.path / "failed.log"
+        with self.assertRaisesRegex(ValueError, "exit 2"):
+            power.tool_info(executable, log=log)
+        self.assertIn("License checkout failed: fixture", log.read_text())
+        executable = self.executable("# Deliberately empty output\n")
+        with self.assertRaisesRegex(ValueError, "Cannot identify tool version"):
+            power.tool_info(executable)
+
+    def test_invalid_timeout_never_starts_a_tool(self):
+        with patch.object(power.subprocess, "Popen") as process:
+            for timeout in (0, -1, float("nan"), float("inf")):
+                with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                    power.tool_info("pt_shell", timeout=timeout)
+            process.assert_not_called()
 
 
 @unittest.skipUnless(shutil.which("tclsh"), "Tcl interpreter unavailable")

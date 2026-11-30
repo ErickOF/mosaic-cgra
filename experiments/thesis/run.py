@@ -32,7 +32,8 @@ def simulator_info(args):
     name = "iverilog" if args.sim == "icarus" else "vcs"
     executable = shutil.which(name, path=str(args.sim_bin_dir) if args.sim_bin_dir else None)
     command = [executable, "-V" if args.sim == "icarus" else "-ID"]
-    version = subprocess.run(command, text=True, capture_output=True, timeout=30)
+    version = subprocess.run(command, text=True, capture_output=True, stdin=subprocess.DEVNULL,
+                             timeout=getattr(args, "tool_timeout", 30))
     return dict(executable=executable, command=command, returncode=version.returncode,
                 version=version.stdout + version.stderr)
 
