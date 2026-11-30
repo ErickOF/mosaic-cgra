@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,14 +37,46 @@ def readable(path):
     return path
 
 
-def tool_info(executable):
+def tool_info(executable, *, timeout=120, no_init=False, log=None):
+    """Identify a tool noninteractively, optionally bypassing initialization.
+
+    Only PrimeTime's metadata probe requests no_init. Analysis still starts
+    normally and loads the configured library/tool setup. Each probe owns a
+    process group so a timed-out launcher cannot leave its children running.
+    """
+    finite(timeout, "tool version timeout", positive=True)
     resolved = shutil.which(executable)
     if not resolved:
         raise FileNotFoundError(f"Tool missing: {executable}")
-    result = subprocess.run([resolved, "-version"], capture_output=True, text=True, timeout=30)
-    if result.returncode or not (result.stdout + result.stderr).strip():
-        raise ValueError(f"Cannot identify tool version: {executable}")
-    return dict(executable=resolved, version=(result.stdout + result.stderr).strip())
+    command = [resolved, *(["-no_init"] if no_init else []), "-version"]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, start_new_session=True) as process:
+        timed_out = False
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # Kill only this probe and descendants in its newly created group.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            output, _ = process.communicate()
+    if log is not None:
+        log = Path(log)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(f"Command: {shlex.join(command)}\n"
+                       f"Timeout: {timeout:g} s\nExit: {process.returncode}\n" + output)
+    diagnostic = f" See {log}." if log is not None else ""
+    if timed_out:
+        raise ValueError(f"Tool version query exceeded {timeout:g} s: {resolved}.{diagnostic} "
+                         "Increase THESIS_TOOL_TIMEOUT (CLI: --tool-timeout) if startup is slow; "
+                         "otherwise check the tool launcher and license environment.")
+    if process.returncode or not output.strip():
+        raise ValueError(f"Cannot identify tool version: {resolved} "
+                         f"(exit {process.returncode}).{diagnostic}")
+    return dict(executable=resolved, command=command, returncode=process.returncode,
+                version=output.strip(), timeout_s=timeout, log=str(log) if log else None)
 
 
 def settings(args):
@@ -69,8 +102,17 @@ def settings(args):
     args.cell_models = [readable(p) for p in shlex.split(args.cell_models)]
     if not args.cell_models:
         raise FileNotFoundError("Set CELL_MODELS to the mapped standard-cell/memory Verilog models")
+    finite(args.tool_timeout, "tool version timeout", positive=True)
     args.sim_bin_dir = simulator_bin_dir("vcs", args.sim_bin_dir)
-    versions = dict(simulator=simulator_info(args), power=tool_info(args.power_shell))
+    checks = args.output.resolve() / "power/tool-checks"
+    checks.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="attempt-", dir=checks))
+    print(f"Checking VCS and PrimeTime versions (timeout {args.tool_timeout:g} s each): "
+          f"{directory}", flush=True)
+    simulator = simulator_info(args)
+    save(directory / "vcs-version.json", simulator)
+    versions = dict(simulator=simulator, power=tool_info(args.power_shell,
+        timeout=args.tool_timeout, no_init=True, log=directory / "primetime-version.log"))
     if versions["simulator"]["returncode"] or not versions["simulator"]["version"].strip():
         raise ValueError("Cannot identify the VCS version")
     return config, point | dict(simulator_version=versions["simulator"]["version"].strip(),
@@ -110,9 +152,10 @@ def design_inputs(args, config, row, directory):
         return inputs
     if not args.tech_setup:
         raise FileNotFoundError("Set TECH_SETUP_TCL for synthesis, or configure an exact build netlist")
-    version = tool_info(args.dc_shell)
     bundle = Path(row["artifacts"]["bundle"])
     directory.mkdir(parents=True, exist_ok=True)
+    version = tool_info(args.dc_shell, timeout=args.tool_timeout,
+                        log=directory / "dc-version.log")
     save(directory / "tool.json", version)
     variables = dict(COCOTB_TOPLEVEL="cluster", SYNTH_BUILD=directory, TECH_SETUP_TCL=args.tech_setup,
         DC_SETUP_TCL=args.dc_setup, DC_SHELL=args.dc_shell, DC_ARGS=args.dc_args,
@@ -383,6 +426,8 @@ def main():
         parser.add_argument("--" + flag, default="")
     parser.add_argument("--dc-shell", default="dc_shell")
     parser.add_argument("--power-shell", default="pt_shell")
+    parser.add_argument("--tool-timeout", type=float, default=120,
+                        help="Maximum seconds per tool version query (default: 120)")
     parser.add_argument("--synth-cpus", type=int, default=4)
     for flag in ("experiment", "variant", "case"):
         parser.add_argument("--" + flag, action="append")

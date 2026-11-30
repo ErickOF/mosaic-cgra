@@ -201,6 +201,28 @@ when `dc_shell` and `pt_shell` are absent from `PATH`. VCS uses the same
 and runtime options are forwarded. Omit `THESIS_ARGS` to measure every recorded
 scenario; experiment, variant and case filters select a subset.
 
+The power campaign allows **120 seconds per tool version query**. On a slow
+server, increase that limit with `THESIS_TOOL_TIMEOUT=300` (direct power CLI:
+`--tool-timeout 300`). This controls version discovery for VCS, PrimeTime and
+DC; it does not limit synthesis, simulation or power-analysis runtime:
+
+```sh
+make thesis-power THESIS_TOOL_TIMEOUT=300 \
+  THESIS_ARGS='--experiment E3 --variant M'
+```
+
+PrimeTime version discovery uses `-no_init -version` with closed standard input.
+`-no_init` suppresses `.synopsys_pt.setup` startup scripts for this metadata
+query; the actual analysis retains normal startup and the configured technology
+and tool setup scripts. See the [PrimeTime startup documentation](https://studylib.net/doc/28429532/primetime%C2%AE-user-guide-2022).
+The terminal prints the probe directory under `build/thesis/power/tool-checks/`.
+Its `primetime-version.log` retains the command and output even after a timeout;
+`vcs-version.json` records a successful VCS query. DC version diagnostics are
+stored beside its synthesis log as `dc-version.log`. If increasing the timeout
+does not resolve startup, inspect these logs and check the tool launcher and
+license environment. A failed query still blocks measurement without inventing
+a tool version.
+
 The target uses the exact immutable experimental bundle and its adapters:
 
 1. Synthesize each distinct hardware build once per invocation using `make synth`.
