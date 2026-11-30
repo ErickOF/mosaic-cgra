@@ -45,6 +45,9 @@ class ThesisExecutor(uvm_component):
                                 configuration_responses=[], descriptors=[])
             self.case_output = self.output / f"case_{index:02d}"
             self.case_output.mkdir(parents=True, exist_ok=True)
+            self.driver.reported_phase = None
+            self.driver.progress(f"job {index + 1}/{len(self.jobs)} starting: "
+                                 f"{job['case']['case_id']} | artifacts={self.case_output}")
             try:
                 await self.execute(job)
                 self.current["status"] = "PASS"
@@ -55,6 +58,8 @@ class ThesisExecutor(uvm_component):
                 (self.case_output / "trace.json").write_text(
                     json.dumps(self.driver.trace, indent=2) + "\n")
                 reports.append(str(self.case_output / "functional.json"))
+                self.driver.progress(f"job {index + 1}/{len(self.jobs)} "
+                                     f"{self.current['status']} | report={reports[-1]}")
         Path(os.environ["THESIS_COVERAGE_FILE"]).write_text(json.dumps(dict(
             status="PASS", framework="PyUVM", reports=reports,
             goals=dict(real_sram=True, native_kernels=True, exact_output=True,

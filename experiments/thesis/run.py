@@ -54,7 +54,7 @@ def vcs_version(output):
     return None
 
 
-def simulator_info(args):
+def simulator_info(args, *, process_runner=None):
     """Check and query the same executable directory used by the simulation."""
     require_simulator(args)
     name = "iverilog" if args.sim == "icarus" else "vcs"
@@ -62,18 +62,24 @@ def simulator_info(args):
     # cocotb's VCS backend compiles in 64-bit mode. Query the same executable
     # mode rather than depending on the site's default architecture.
     command = [executable, *(["-V"] if args.sim == "icarus" else ["-full64", "-ID"])]
-    version = subprocess.run(command, text=True, capture_output=True, stdin=subprocess.DEVNULL,
-                             timeout=getattr(args, "tool_timeout", 30))
-    output = version.stdout + version.stderr
+    if process_runner is None:
+        version = subprocess.run(command, text=True, capture_output=True, stdin=subprocess.DEVNULL,
+                                 timeout=getattr(args, "tool_timeout", 30))
+    else:
+        version = process_runner(command, timeout=getattr(args, "tool_timeout", 30),
+                                 capture_output=True)
+    stdout, stderr = version.stdout or "", version.stderr or ""
+    output = stdout + stderr
     return dict(executable=executable, command=command, returncode=version.returncode,
                 version=output, version_id=vcs_version(output) if args.sim == "vcs" else None,
-                stdout=version.stdout, stderr=version.stderr)
+                stdout=stdout, stderr=stderr)
 
 
 def provenance():
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     paths = [*Path(__file__).parent.rglob("*.py"), Path(__file__).with_name("campaign.toml"),
              ROOT / "Makefile", *list((ROOT / "src/val/mosaic_blocks").glob("*/model.py")),
+             *list((ROOT / "src/val/lib/mosaic_uvm").glob("*.py")),
              *list((ROOT / "src/val/mosaic_blocks").glob("*/layout.py")),
              ROOT / "src/val/mosaic_blocks/flavor/driver.py"]
     return dict(git_revision=revision, verification_sha256={str(p.relative_to(ROOT)): file_digest(p)

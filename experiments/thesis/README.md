@@ -201,6 +201,42 @@ when `dc_shell` and `pt_shell` are absent from `PATH`. VCS uses the same
 and runtime options are forwarded. Omit `THESIS_ARGS` to measure every recorded
 scenario; experiment, variant and case filters select a subset.
 
+`thesis-power` streams native tool output to the terminal and preserves it in
+each stage's log. It prints the current case number, build, synthesis settings,
+gate marker/replay stages, PyUVM phases and cycles, and PrimeTime segment windows.
+Every **30 seconds**, even when the tool is quiet, a heartbeat reports the stage,
+elapsed wall time, process ID, time since the last output and log path. A heartbeat
+indicates the process is being awaited; functional and energy checks still decide
+whether the case passes.
+
+```sh
+make thesis-power THESIS_PROGRESS_INTERVAL=10 \
+  THESIS_ARGS='--experiment E3 --variant M'
+```
+
+Use `--quiet-tools` in `THESIS_ARGS` to retain tool output only in files while
+keeping stage messages and heartbeats visible. The direct power CLI accepts
+`--progress-interval 10`. The interval must be positive and finite; it does not
+change the simulation clock or impose a runtime limit.
+
+Each process prints its log path at startup: synthesis and PrimeTime use
+`make.log`, gate runs use `simulation.log`, and version probes use
+`vcs-version.log`, `primetime-version.log` or `dc-version.log`. Alongside each
+log, `<log>.command.json` records the argument vector and `<log>.status.json`
+records the latest state, timestamps, elapsed seconds, process ID, exit status
+and last output excerpt. The status file is replaced atomically at launch, on
+heartbeats and at exit; inspect it or follow the log from another terminal:
+
+```sh
+tail -f /path/printed/by/the/runner/synth/make.log
+cat /path/printed/by/the/runner/synth/make.log.status.json
+```
+
+`EXITED` records process termination, including nonzero exit codes; it does not
+mean the test passed. Timeouts and interruptions have separate status states.
+Final case messages report validated energy or the blocking reason and elapsed
+time, followed by the campaign's measured/blocked counts.
+
 The power campaign allows **120 seconds per tool version query**. On a slow
 server, increase that limit with `THESIS_TOOL_TIMEOUT=300` (direct power CLI:
 `--tool-timeout 300`). This controls version discovery for VCS, PrimeTime and

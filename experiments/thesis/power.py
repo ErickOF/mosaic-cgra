@@ -8,6 +8,7 @@ Reports are attached only after the replay, timing and source hashes pass.
 
 import argparse
 from copy import copy
+from functools import partial
 import json
 import math
 import os
@@ -15,10 +16,10 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 from attach_power import attach
@@ -27,6 +28,15 @@ from flavor.generate import digest as file_digest, verify_bundle
 from results import collect, finite
 from run import provenance, save, simulator_info, vcs_version
 from mosaic_uvm.regression import passed_test, run_simulation, simulator_bin_dir
+from mosaic_uvm.process import duration, run_logged
+
+
+def progress(args, stage, **options):
+    """Keep case identity and heartbeat settings consistent across native tools."""
+    context = getattr(args, "progress_context", "preflight")
+    return partial(run_logged, stage=f"{context} | {stage}",
+                   interval=getattr(args, "progress_interval", 30),
+                   stream=not getattr(args, "quiet_tools", False), **options)
 
 
 def readable(path):
@@ -45,7 +55,8 @@ def dc_version(output):
     return match[1] if match else None
 
 
-def tool_info(executable, *, timeout=120, no_init=False, arguments="", product=None, log=None):
+def tool_info(executable, *, timeout=120, no_init=False, arguments="", product=None, log=None,
+              progress_interval=30, stage="tool version"):
     """Identify a tool noninteractively, optionally bypassing initialization.
 
     Metadata probes request no_init; analysis still starts normally and loads
@@ -61,24 +72,21 @@ def tool_info(executable, *, timeout=120, no_init=False, arguments="", product=N
     if not resolved:
         raise FileNotFoundError(f"Tool missing: {executable}")
     command = [resolved, *shlex.split(arguments), *(["-no_init"] if no_init else []), "-version"]
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, start_new_session=True) as process:
+    with tempfile.TemporaryDirectory(prefix="mosaic-tool-probe-") as scratch:
+        probe_log = Path(log) if log is not None else Path(scratch) / "version.log"
         timed_out = False
         try:
-            output, _ = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            result = run_logged(command, probe_log, stage=stage, interval=progress_interval,
+                                stream=False, timeout=timeout, capture_output=True)
+            output, returncode = result.stdout, result.returncode
+        except subprocess.TimeoutExpired as error:
             timed_out = True
-            # Kill only this probe and descendants in its newly created group.
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            output, _ = process.communicate()
+            output, returncode = error.output or "", "TIMED_OUT"
     if log is not None:
         log = Path(log)
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(f"Command: {shlex.join(command)}\n"
-                       f"Timeout: {timeout:g} s\nExit: {process.returncode}\n" + output)
+                       f"Timeout: {timeout:g} s\nExit: {returncode}\n" + output)
     diagnostic = f" See {log}." if log is not None else ""
     detail = output.strip()[-1000:] or "The query produced no output."
     if timed_out:
@@ -87,15 +95,15 @@ def tool_info(executable, *, timeout=120, no_init=False, arguments="", product=N
                          "otherwise check the tool launcher and license environment.\n" + detail)
     release = dc_version(output) if product == "dc" else None
     identified_dc = product == "dc" and release is not None
-    status_ok = process.returncode == 0 or (identified_dc and process.returncode == 1)
+    status_ok = returncode == 0 or (identified_dc and returncode == 1)
     if (not status_ok or
             not output.strip() or product == "dc" and not identified_dc):
         raise ValueError(f"Cannot identify tool version: {resolved} "
-                         f"(exit {process.returncode}).{diagnostic}\n{detail}")
-    if process.returncode:
+                         f"(exit {returncode}).{diagnostic}\n{detail}")
+    if returncode:
         print(f"Design Compiler release {release} identified; version query exited "
-              f"{process.returncode}.{diagnostic}", flush=True)
-    return dict(executable=resolved, command=command, returncode=process.returncode,
+              f"{returncode}.{diagnostic}", flush=True)
+    return dict(executable=resolved, command=command, returncode=returncode,
                 version=release or output.strip(), version_id=release, output=output,
                 timeout_s=timeout, log=str(log) if log else None)
 
@@ -130,7 +138,8 @@ def settings(args):
     directory = Path(tempfile.mkdtemp(prefix="attempt-", dir=checks))
     print(f"Checking VCS and PrimeTime versions (timeout {args.tool_timeout:g} s each): "
           f"{directory}", flush=True)
-    simulator = simulator_info(args)
+    simulator = simulator_info(args, process_runner=progress(args, "VCS version",
+        log=directory / "vcs-version.log"))
     vcs_record = directory / "vcs-version.json"
     save(vcs_record, simulator)
     release = simulator.get("version_id") or vcs_version(simulator["version"])
@@ -143,7 +152,10 @@ def settings(args):
               f"{simulator['returncode']}. Diagnostics: {vcs_record}", flush=True)
     versions = dict(simulator=simulator, power=tool_info(args.power_shell,
         timeout=args.tool_timeout, no_init=True, arguments=args.power_args,
+        progress_interval=getattr(args, "progress_interval", 30), stage="preflight | PrimeTime version",
         log=directory / "primetime-version.log"))
+    print(f"Tools identified: VCS {release}; PrimeTime diagnostics: "
+          f"{directory / 'primetime-version.log'}", flush=True)
     return config, point | dict(simulator_version=release,
                                power_tool_version=versions["power"]["version"]), versions
 
@@ -153,9 +165,8 @@ def make(args, target, variables, log, *, environment=None):
     command = [args.make, "--no-print-directory", "-C", str(ROOT), "-f", "Makefile", target,
                f"PYTHON_BIN={sys.executable}", f"PYTHON={sys.executable}",
                *(f"{k}={v}" for k, v in variables.items())]
-    with Path(log).open("w") as stream:
-        result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
-                                env=os.environ | (environment or {}))
+    stage = "Design Compiler synthesis" if target == "synth" else f"PrimeTime {Path(log).parent.name}"
+    result = progress(args, stage)(command, log, env=os.environ | (environment or {}))
     if result.returncode:
         raise RuntimeError(f"{target} failed (exit {result.returncode}); see {log}")
 
@@ -178,20 +189,24 @@ def design_inputs(args, config, row, directory):
             raise ValueError("An external handoff needs netlist and sdc")
         if "spef" in inputs and "sdf" not in inputs:
             raise ValueError("Post-route thesis analysis requires matching SDF and SPEF")
+        print(f"Using external handoff {row['build_id'][:12]}: {inputs['netlist']}", flush=True)
         return inputs
     if not args.tech_setup:
         raise FileNotFoundError("Set TECH_SETUP_TCL for synthesis, or configure an exact build netlist")
     bundle = Path(row["artifacts"]["bundle"])
     directory.mkdir(parents=True, exist_ok=True)
     version = tool_info(args.dc_shell, timeout=args.tool_timeout, no_init=True,
-                        arguments=args.dc_args, product="dc", log=directory / "dc-version.log")
+        arguments=args.dc_args, product="dc", log=directory / "dc-version.log",
+        progress_interval=getattr(args, "progress_interval", 30),
+        stage=f"{getattr(args, 'progress_context', 'preflight')} | Design Compiler version")
     save(directory / "tool.json", version)
     variables = dict(COCOTB_TOPLEVEL="cluster", SYNTH_BUILD=directory, TECH_SETUP_TCL=args.tech_setup,
         DC_SETUP_TCL=args.dc_setup, DC_SHELL=args.dc_shell, DC_ARGS=args.dc_args,
         SYNTH_CLOCK_PORT="i_clk", SYNTH_CLOCK_PERIOD=10, SYNTH_CPUS=args.synth_cpus,
         SYNTH_CONSTRAINTS=args.synth_constraints, SYNTH_COMPILE_ARGS=args.synth_compile_args,
         VERILOG_SOURCES=" ".join(str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines()))
-    print(f"Synthesizing {row['variant']} / {row['build_id'][:12]}", flush=True)
+    print(f"Synthesizing {row['variant']} / {row['build_id'][:12]} | "
+          f"CPUs={args.synth_cpus} | compile_args={args.synth_compile_args or '(default)'}", flush=True)
     make(args, "synth", variables, directory / "make.log")
     return {name: readable(directory / "netlist" / filename) for name, filename in (
         ("netlist", "cluster_syn.v"), ("sdc", "cluster.sdc"), ("sdf", "cluster.sdf"))}
@@ -256,11 +271,14 @@ def gate_run(args, row, inputs, job, directory, *, script=None, intervals=None):
                          GATE_SAIF_FILE=directory / intervals[0]["filename"])
     gate_args = copy(args)
     gate_args.compile_args += " -lca"
+    stage = "VCS SAIF replay" if script else "VCS phase markers"
     result, log, xml, coverage = run_simulation(gate_args, ROOT,
         Path(__file__).parent / "validation", "cluster", "test_thesis", "ThesisTest", directory,
         "", target="gate-saif" if script else "gate-sim", make_variables=variables,
+        process_runner=progress(args, stage),
         environment=dict(THESIS_SEED=str(campaign()["seed"]), THESIS_BUNDLE=row["artifacts"]["bundle"],
             THESIS_OUTPUT=str(directory), THESIS_JOBS=str(directory / "jobs.json"),
+            THESIS_PROGRESS="1", THESIS_PROGRESS_CONTEXT=stage, PYTHONUNBUFFERED="1",
             MOSAIC_THESIS_CAPTURE_DIR=str(directory)))
     if result.returncode:
         raise RuntimeError(f"Gate PyUVM failed (exit {result.returncode}); see {log}")
@@ -271,6 +289,8 @@ def gate_run(args, row, inputs, job, directory, *, script=None, intervals=None):
     gate = json.loads(raw.read_text())
     if gate["status"] != "PASS" or digest(gate["job"]) != row["scenario_id"]:
         raise ValueError("Gate job failed or differs from the functional RTL scenario")
+    print(f"Validated {stage}: {gate['metrics']['verified_outputs']} outputs | "
+          f"kernel_cycles={gate['metrics']['kernel_cycles']} | {raw}", flush=True)
     return gate, dict(gate_functional=raw, gate_trace=raw.with_name("trace.json"),
                      gate_xml=xml, gate_coverage=coverage, gate_log=log)
 
@@ -305,12 +325,15 @@ def artifacts(paths):
 def measure(args, row, job, inputs, point, directory):
     baseline, _ = gate_run(args, row, inputs, job, directory / "markers")
     intervals = captures(baseline)
+    print(f"Gate markers found: {len(intervals)} configuration/kernel segments; "
+          "starting SAIF replay", flush=True)
     script = directory / "capture.tcl"
     capture_script(intervals, script)
     gate, common = gate_run(args, row, inputs, job, directory / "capture",
                             script=script, intervals=intervals)
     if gate != baseline:
         raise ValueError("Gate replay differs from the marker run; phase activity cannot be attached")
+    print("Gate replay matches markers; starting PrimeTime segment analysis", flush=True)
     common.update(inputs, site_config=args.config, capture_script=script)
     save(directory / "verification.json", provenance())
     common["verification"] = directory / "verification.json"
@@ -322,6 +345,7 @@ def measure(args, row, job, inputs, point, directory):
     for name, path in (("synth_script", "flows/synth/run.tcl"),
                        ("power_script", "flows/power/run.tcl"),
                        ("summary_script", "flows/power/summarize.py"),
+                       ("process_runner", "src/val/lib/mosaic_uvm/process.py"),
                        ("simulation_runner", "src/val/lib/mosaic_uvm/regression.py")):
         common[name] = ROOT / path
     for index, model in enumerate(args.cell_models):
@@ -331,11 +355,14 @@ def measure(args, row, job, inputs, point, directory):
         proofs[phase] = {key: row[key] for key in ("build_id", "input_sha256", "scenario_id")}
         proofs[phase].update(schema="mosaic-thesis-gate-evidence-v2", phase=phase,
                              operating_point=point, artifacts=artifacts(common), segments=[])
-    for item in intervals:
+    for segment_number, item in enumerate(intervals, 1):
         saif = readable(directory / "capture" / item["filename"])
         build = directory / "analysis" / item["filename"].removesuffix(".saif")
         build.mkdir(parents=True)
-        print(f"  PrimeTime {item['phase']} segment {item['index']}", flush=True)
+        window = item["window"]
+        print(f"PrimeTime segment {segment_number}/{len(intervals)}: {item['phase']} "
+              f"#{item['index']} | {window['start_time_ns']:g}–{window['end_time_ns']:g} ns | "
+              f"SAIF={saif}", flush=True)
         make(args, "power-report", dict(COCOTB_TOPLEVEL="cluster", NETLIST_FILE=inputs["netlist"],
             POWER_SDC_FILE=inputs["sdc"], SDF_FILE=inputs.get("sdf", ""),
             SPEF_FILE=inputs.get("spef", ""), POWER_BUILD=build, POWER_SAIF_FILE=saif,
@@ -345,6 +372,8 @@ def measure(args, row, job, inputs, point, directory):
             COCOTB_TEST_FILTER=r"^test_thesis\.ThesisTest$"), build / "make.log",
             environment=dict(MOSAIC_POWER_TIMING_EVIDENCE="1"))
         timing = timing_result(build / "reports", point["clock_period_ns"])
+        print(f"Segment reports collected | setup_slack={timing['setup_slack_ns']:g} ns | "
+              f"hold_slack={timing['hold_slack_ns']:g} ns | {build / 'summary.json'}", flush=True)
         paths = dict(saif=saif, power_summary=build / "summary.json")
         paths.update({name: build / "reports" / filename for name, filename in (
             ("timing_report", "timing_raw.json"), ("timing_units", "units.rpt"),
@@ -374,6 +403,8 @@ def invalidate(row):
 
 
 def run(args):
+    finite(getattr(args, "progress_interval", 30), "progress interval", positive=True)
+    started = time.monotonic()
     output = args.output.resolve()
     extracted = collect(output)
     selected = [r for r in extracted if r["rtl_status"] == "PASS" and all(
@@ -381,17 +412,23 @@ def run(args):
         for flag, field in (("experiment", "experiment"), ("variant", "variant"), ("case", "case_id")))]
     if not selected:
         raise ValueError("No passing recorded scenarios match; run make thesis-run first")
+    print(f"Power campaign: {len(selected)} passing scenarios, "
+          f"{len({r['build_id'] for r in selected})} distinct designs | "
+          f"heartbeat={getattr(args, 'progress_interval', 30):g} s", flush=True)
     failures, designs = 0, {}
     origin = provenance()
     try:
         configuration, configuration_error = settings(args), None
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         configuration, configuration_error = None, error
-    for extracted_row in selected:
+    for case_number, extracted_row in enumerate(selected, 1):
+        case_started = time.monotonic()
         path = output / extracted_row["report_path"]
         row = json.loads(path.read_text())
         invalidate(row)
         label = f"{row['experiment']}/{row['variant']}/{row['case_id']}/{row['scenario_id'][:8]}"
+        args.progress_context = f"case {case_number}/{len(selected)} {label}"
+        print(f"[CASE] {args.progress_context} | build={row['build_id'][:12]}", flush=True)
         try:
             if configuration_error:
                 raise configuration_error
@@ -402,6 +439,7 @@ def run(args):
             directory = Path(tempfile.mkdtemp(prefix="attempt-", dir=parent))
             save(directory / "tools.json", versions)
             row["power_attempt"] = str(directory)
+            print(f"Attempt artifacts: {directory}", flush=True)
             save(path, row)
             watched = artifacts({f"model_{i}": p for i, p in enumerate(args.cell_models)} |
                 {name: getattr(args, name) for name in ("tech_setup", "dc_setup", "power_tech_setup",
@@ -411,6 +449,8 @@ def run(args):
                     designs[row["build_id"]] = design_inputs(args, config, row, directory / "synth")
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                     designs[row["build_id"]] = error
+            else:
+                print(f"Reusing synthesis result for build {row['build_id'][:12]}", flush=True)
             inputs = designs[row["build_id"]]
             if isinstance(inputs, Exception):
                 raise inputs
@@ -418,6 +458,7 @@ def run(args):
             job = json.loads(Path(row["artifacts"]["functional"]).read_text())["job"]
             print(f"Measuring {label}: gate markers, replay, phase power", flush=True)
             proofs = measure(args, row, job, inputs, point, directory)
+            print(f"Validating source hashes, timing and phase evidence: {label}", flush=True)
             for name, record in watched.items():
                 if file_digest(record["path"]) != record["sha256"]:
                     raise ValueError(f"Power input changed during analysis: {name}")
@@ -430,15 +471,19 @@ def run(args):
             for phase, evidence in proofs.items():
                 row = attach(path, evidence, phase=phase)
             print(f"PASS {label}: {row['metrics']['energy_kernel_j']:.6g} J "
-                  f"({row['metrics']['power_analysis']})", flush=True)
+                  f"({row['metrics']['power_analysis']}) | "
+                  f"elapsed={duration(time.monotonic() - case_started)}", flush=True)
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
             invalidate(row)
             row["reason"] = str(error)
             failures += 1
             save(path, row)
-            print(f"BLOCKED {label}: {error}", file=sys.stderr, flush=True)
+            print(f"BLOCKED {label} | elapsed={duration(time.monotonic() - case_started)}: "
+                  f"{error}", file=sys.stderr, flush=True)
     collect(output)
-    print(f"Reports: {output / 'thesis-summary.md'}", flush=True)
+    print(f"Power campaign finished: {len(selected) - failures}/{len(selected)} measured, "
+          f"{failures} blocked | elapsed={duration(time.monotonic() - started)}\n"
+          f"Reports: {output / 'thesis-summary.md'}", flush=True)
     return int(bool(failures))
 
 
@@ -457,6 +502,10 @@ def main():
     parser.add_argument("--power-shell", default="pt_shell")
     parser.add_argument("--tool-timeout", type=float, default=120,
                         help="Maximum seconds per tool version query (default: 120)")
+    parser.add_argument("--progress-interval", type=float, default=30,
+                        help="Seconds between tool heartbeats (default: 30)")
+    parser.add_argument("--quiet-tools", action="store_true",
+                        help="Keep native tool output in logs; still print stages and heartbeats")
     parser.add_argument("--synth-cpus", type=int, default=4)
     for flag in ("experiment", "variant", "case"):
         parser.add_argument("--" + flag, action="append")
