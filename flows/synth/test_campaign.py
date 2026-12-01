@@ -212,6 +212,29 @@ class CampaignReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Design Compiler executable not found"):
                 campaign.validate_run_arguments(args)
 
+    def test_synthesis_mode_is_forwarded_and_invalidates_resume_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            technology = Path(directory) / "setup.tcl"
+            technology.write_text("# fixture libraries\n")
+            constraints = Path(directory) / "blocks.tcl"
+            constraints.write_text("# fixture interface budget\n")
+            args = argparse.Namespace(make="make", tech_setup=technology, dc_setup=None,
+                constraints=None, dc_shell="dc_shell", dc_args="-64bit", clock_period=10,
+                synth_cpus=1, synth_mode="top-down", synth_compile_args="-no_autoungroup",
+                synth_block_constraints=constraints)
+            case = dict(case_fingerprint="fixture", scope="tile", top="bct", parameters={})
+            first = campaign.execution_identity(case, args, "fixture-revision")
+            args.synth_mode = "bottom-up"
+            second = campaign.execution_identity(case, args, "fixture-revision")
+            self.assertNotEqual(first, second)
+            command = campaign.synth_command(case, args, Path(directory), Path(directory) / "run")
+            for item in ("SYNTH_MODE=bottom-up", "DC_ARGS=-64bit", "SYNTH_CPUS=1",
+                         "SYNTH_COMPILE_ARGS=-no_autoungroup",
+                         f"SYNTH_BLOCK_CONSTRAINTS={constraints}"):
+                self.assertIn(item, command)
+            constraints.write_text("# different interface budget\n")
+            self.assertNotEqual(second, campaign.execution_identity(case, args, "fixture-revision"))
+
 
 if __name__ == "__main__":
     unittest.main()

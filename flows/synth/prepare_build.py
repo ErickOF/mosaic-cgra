@@ -10,7 +10,7 @@ import time
 import uuid
 
 
-OUTPUT_DIRECTORIES = ("work", "reports", "db", "netlist")
+OUTPUT_DIRECTORIES = ("work", "reports", "db", "netlist", "hierarchical")
 QUARANTINE_DIRECTORY = ".stale-synthesis"
 RETRYABLE_ERRNOS = {errno.EBUSY, errno.ENOTEMPTY, errno.ESTALE}
 

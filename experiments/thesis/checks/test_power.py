@@ -112,6 +112,9 @@ class PowerTests(unittest.TestCase):
                 path = Path(variables["SYNTH_BUILD"]) / "netlist" / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("synthetic DC output\n")
+            if variables.get("SYNTH_MODE") == "bottom-up":
+                save(Path(variables["SYNTH_BUILD"]) / "hierarchical/synthesis.json",
+                     dict(schema="synthetic-partition-fixture", status="PASS"))
             return
         self.assertEqual(target, "power-report")
         build = Path(variables["POWER_BUILD"])
@@ -260,6 +263,30 @@ class PowerTests(unittest.TestCase):
         self.assertNotIn("power_evidence", row)
         self.assertIn("Set TECH_SETUP_TCL", stderr.getvalue())
 
+    def test_bottom_up_options_and_manifest_reach_the_existing_power_flow(self):
+        self.args.synth_mode = "bottom-up"
+        self.args.synth_block_constraints = self.tech
+        with patch.object(power, "settings", return_value=({}, self.point, {})), \
+                patch.object(power, "gate_run", side_effect=self.fake_gate), \
+                patch.object(power, "make", side_effect=self.fake_make), \
+                patch.object(power, "tool_info", return_value={}), redirect_stdout(io.StringIO()):
+            self.assertEqual(power.run(self.args), 0)
+        synth = self.calls[0][1]
+        self.assertEqual(synth["SYNTH_MODE"], "bottom-up")
+        self.assertEqual(synth["SYNTH_BLOCK_CONSTRAINTS"], self.tech)
+        evidence = next(self.output.glob("power/E7/*/H/*/kernel-evidence.json"))
+        proof = json.loads(evidence.read_text())
+        for key in ("synthesis_manifest", "hierarchical.py", "hierarchical.tcl", "block_constraints.tcl"):
+            self.assertIn(key, proof["artifacts"])
+        self.assertEqual(json.loads(self.summary.read_text())["status"]["energy"], "PASS")
+        row = json.loads(self.summary.read_text())
+        self.assertEqual(row["operating_point"]["synthesis_profile"]["mode"], "bottom-up")
+        from results import relative
+        other = deepcopy(row)
+        other["operating_point"]["synthesis_profile"]["mode"] = "top-down"
+        with self.assertRaisesRegex(ValueError, "operating_point"):
+            relative(row, other)
+
     def test_dc_identity_exit_one_does_not_accept_failed_synthesis(self):
         compiler = self.path / "dc_shell"
         compiler.write_text(f"#!{sys.executable}\nimport sys\n"
@@ -382,7 +409,8 @@ class PowerTests(unittest.TestCase):
             f"PYTHON_BIN={python}", f"THESIS_BUILD={self.output}",
             "THESIS_POWER_CONFIG=/site/point.toml", "CELL_MODELS=/site/cells.v",
             "TECH_SETUP_TCL=/site/dc.tcl", "POWER_TECH_SETUP_TCL=/site/pt.tcl",
-            "THESIS_TOOL_TIMEOUT=300", "THESIS_PROGRESS_INTERVAL=10",
+            "THESIS_TOOL_TIMEOUT=300", "THESIS_PROGRESS_INTERVAL=10", "SYNTH_MODE=bottom-up",
+            "SYNTH_BLOCK_CONSTRAINTS=/site/blocks.sdc",
             "THESIS_ARGS=--experiment E3 --variant M"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         arguments = json.loads(captured.read_text())
@@ -391,6 +419,8 @@ class PowerTests(unittest.TestCase):
             self.assertIn(argument, arguments)
         self.assertIn("--tool-timeout=300", arguments)
         self.assertIn("--progress-interval=10", arguments)
+        self.assertIn("--synth-mode=bottom-up", arguments)
+        self.assertIn("--synth-block-constraints=/site/blocks.sdc", arguments)
 
 
 class ToolProbeTests(unittest.TestCase):
