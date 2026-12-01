@@ -32,6 +32,29 @@ proc outputs {design} {
     return [dict get $db $design outputs]
 }
 
+proc which {name} {
+    if {[file pathtype $name] eq "absolute"} {
+        if {[file isfile $name]} { return [list $name] }
+        return {}
+    }
+    foreach directory $::search_path {
+        set path [file join $directory $name]
+        if {[file isfile $path]} { return [list $path] }
+    }
+    return {}
+}
+
+proc read_db {path} {
+    global JOB_STAGE
+    event read_db $path
+    if {[info exists ::env(TEST_FAIL)] && $::env(TEST_FAIL) eq "${JOB_STAGE}:read_db"} {
+        return {}
+    }
+    if {![file readable $path]} { error "Unreadable synthetic library: $path" }
+    # DC returns a library/design name, not necessarily a Boolean success code.
+    return synthetic_library
+}
+
 proc analyze {args} {
     global db
     event analyze {*}$args
