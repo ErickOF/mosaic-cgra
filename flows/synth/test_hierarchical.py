@@ -93,6 +93,38 @@ class HierarchicalTests(unittest.TestCase):
             mapped = (self.build / "hierarchical" / part["id"] / "db/mapped.ddc").read_text()
             self.assertIn(part["id"] + "_", mapped)
 
+    def test_symlinked_dc_launcher_keeps_its_invocation_name_in_every_stage(self):
+        # Vendor launchers can dispatch by argv[0]. Invoking the symlink target
+        # directly must fail even though the original dc_shell entry point works.
+        dispatcher = self.directory / "vendor_launcher"
+        dispatcher.write_text(f"#!{sys.executable}\nimport os, sys\n"
+            "if os.path.basename(sys.argv[0]) != 'dc_shell':\n"
+            "    sys.stderr.write('Error: The script is not supported.\\n')\n"
+            "    sys.exit(1)\n"
+            f"os.execvp('tclsh', ['tclsh', {str(MODEL)!r}, *sys.argv[1:]])\n")
+        dispatcher.chmod(0o755)
+        self.executable.unlink()
+        self.executable.symlink_to(dispatcher.name)
+        relative = os.path.relpath(self.directory, ROOT)
+        for executable, search in (
+                (str(self.executable), os.environ["PATH"]),
+                (f"{relative}/dc_shell", os.environ["PATH"]),
+                ("dc_shell", f"{self.directory}{os.pathsep}{os.environ['PATH']}"),
+                ("dc_shell", f"{relative}{os.pathsep}{os.environ['PATH']}")):
+            with self.subTest(executable=executable, search=search):
+                record = self.assert_success(self.synth(f"DC_SHELL={executable}",
+                    "DC_ARGS=-no_init -64bit", environment=dict(PATH=search)))
+                statuses = list((self.build / "hierarchical").glob("*/status.json"))
+                self.assertEqual(len(statuses), 7)
+                commands = [record["request"]["command"]]
+                commands.extend(json.loads(path.read_text())["command"] for path in statuses)
+                for command in commands:
+                    launcher = Path(command[0])
+                    self.assertTrue(launcher.is_absolute())
+                    self.assertEqual(launcher.name, "dc_shell")
+                    self.assertTrue(launcher.is_symlink())
+                    self.assertEqual(command[1:3], ["-no_init", "-64bit"])
+
     def test_worker_constraints_and_top_constraints_are_distinct(self):
         top = self.directory / "top.sdc"
         top.write_text("puts {TOP CONSTRAINTS ONLY}\n")
