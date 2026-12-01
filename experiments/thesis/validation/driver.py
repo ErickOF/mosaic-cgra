@@ -25,6 +25,7 @@ class ExperimentDriver(FabricDriver):
         self.peer_history = {}
         self.tiles = []
         self.interface = {}
+        self.reset_active = False
         self.progress_enabled = os.getenv("THESIS_PROGRESS") == "1"
         self.reported_phase = None
 
@@ -34,6 +35,56 @@ class ExperimentDriver(FabricDriver):
             context = os.getenv("THESIS_PROGRESS_CONTEXT", "PyUVM")
             print(f"[PyUVM] {context} | cycle={self.cycles} | phase={self.phase} | {message}",
                   flush=True)
+
+    def sample_outputs(self, names):
+        """Qualify payload bits with valid; control signals remain strict.
+
+        Packed stream buses can contain inactive ports with uninitialized data.
+        Validate every bit of an offered token, including while backpressured,
+        and ignore only the slices whose valid bit is zero.
+        """
+        observed = {}
+        masks = {}
+        requested = set(names)
+
+        def control(name):
+            if name not in observed:
+                observed[name] = self.read_port(name)
+            return observed[name]
+
+        for tile in self.tiles:
+            prefix = f"o_thesis_tile_{tile['id']}_"
+            for direction, count in (("in", tile["inputs"]), ("out", tile["outputs"])):
+                base = prefix + f"data_{direction}_"
+                for field, width in (("payload", tile["native_data_width"]),
+                                     ("metadata", tile["native_metadata_width"])):
+                    name = base + field
+                    if name in requested:
+                        valid = control(base + "valid")
+                        masks[name] = sum(((1 << width) - 1) << (port * width)
+                            for port in range(count) if valid >> port & 1)
+            if tile["module"] == "mst":
+                for direction in ("read", "write"):
+                    base = prefix + f"scratchpad_{direction}_"
+                    for field in ("address", "size_log2"):
+                        if base + field in requested and not control(base + "valid"):
+                            masks[base + field] = 0
+            code = f"o_tile_{tile['id']}_status_error_code"
+            if code in requested and not (control(f"o_tile_{tile['id']}_status_error") |
+                                      control(f"o_tile_{tile['id']}_status_fatal_error")):
+                masks[code] = 0
+        for name in names:
+            # Response fields are meaningful only when the response is valid.
+            for separator in ("_response_", "_rsp_"):
+                prefix, found, field = name.rpartition(separator)
+                valid = prefix + separator + "valid"
+                if found and field != "valid" and hasattr(self.dut, valid):
+                    if not control(valid):
+                        masks[name] = 0
+                    break
+            if name not in observed:
+                observed[name] = self.read_port(name, masks.get(name))
+        return {name: observed[name] for name in names}
 
     async def cycle(self, values=None, sample=()):
         if self.phase != self.reported_phase:
@@ -55,7 +106,7 @@ class ExperimentDriver(FabricDriver):
                              ("body_restore", "body_restore_done")):
                 value = getattr(self.dut, f"o_tile_{ident}_{out}").value
                 peers[f"i_tile_{ident}_{inp}"] = int(value) if value.is_resolvable else 0
-        names = list(dict.fromkeys([*sample, *self.sample_ports]))
+        names = list(dict.fromkeys([*sample, *([] if self.reset_active else self.sample_ports)]))
         observed = await super().cycle(peers | (values or {}), names)
         if self.progress_enabled and self.cycles % 1000 == 0:
             self.progress("simulation advancing")
@@ -64,7 +115,7 @@ class ExperimentDriver(FabricDriver):
         self.last = observed
         if peers["i_thesis_memory_stall"]:
             self.trace.append(dict(kind="memory_hold", phase=self.phase, cycle=self.cycles))
-        if int(self.dut.i_rstb.value):
+        if not self.reset_active and self.read_port("i_rstb"):
             for tile in self.tiles:
                 ident, width = tile["id"], tile["native_data_width"]
                 meta = tile["native_metadata_width"]

@@ -310,6 +310,15 @@ The target uses the exact immutable experimental bundle and its adapters:
    check setup/hold slack and clock period,
    validate SAIF duration/annotation, hash the evidence and regenerate the report.
 
+Marker and replay runs keep the same five cycles with reset asserted and forty
+cycles of warm-up. Automatic output sampling starts after that interval, so
+initial gate-level unknowns are not converted into transactions during reset.
+After warm-up, controls must be known. Payload and metadata are checked per
+valid stream port, including stalled tokens; inactive slices and invalid
+response fields are excluded from transaction sampling. Unknown active bits
+fail with the signal, bit, cycle and phase. The sampler does not drive these
+outputs or alter the signal activity recorded in SAIF.
+
 The CSV and Markdown then include average kernel power in watts, kernel energy
 in joules, joules per verified useful output, and configuration energy.
 For E7, segment energies and durations are summed; average power is total
