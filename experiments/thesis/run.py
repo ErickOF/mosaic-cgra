@@ -80,6 +80,8 @@ def provenance():
     paths = [*Path(__file__).parent.rglob("*.py"), Path(__file__).with_name("campaign.toml"),
              ROOT / "Makefile", *list((ROOT / "src/val/mosaic_blocks").glob("*/model.py")),
              *list((ROOT / "src/val/lib/mosaic_uvm").glob("*.py")),
+             *list((ROOT / "flows/synth").glob("*.py")),
+             *list((ROOT / "flows/synth").glob("*.tcl")),
              *list((ROOT / "src/val/mosaic_blocks").glob("*/layout.py")),
              ROOT / "src/val/mosaic_blocks/flavor/driver.py"]
     return dict(git_revision=revision, verification_sha256={str(p.relative_to(ROOT)): file_digest(p)

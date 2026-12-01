@@ -441,6 +441,13 @@ def execution_identity(case, args, revision):
         "dc_setup": setup(args.dc_setup),
         "constraints": setup(args.constraints),
         "dc_shell": args.dc_shell,
+        "dc_args": getattr(args, "dc_args", ""),
+        "synth_mode": getattr(args, "synth_mode", "top-down"),
+        "synth_compile_args": getattr(args, "synth_compile_args", ""),
+        "block_constraints": setup(getattr(args, "synth_block_constraints", None)),
+        "flow_sha256": {path.name: file_digest(path) for path in (
+            ROOT / "flows/synth/run.tcl", ROOT / "flows/synth/hierarchical.py",
+            ROOT / "flows/synth/hierarchical.tcl", ROOT / "flows/synth/block_constraints.tcl")},
         "clock_period": args.clock_period,
     })
 
@@ -454,11 +461,16 @@ def synth_command(case, args, output, run_dir):
         f"DC_SHELL={args.dc_shell}",
         f"SYNTH_CLOCK_PERIOD={args.clock_period}",
         f"SYNTH_CPUS={args.synth_cpus}",
+        f"DC_ARGS={getattr(args, 'dc_args', '')}",
+        f"SYNTH_MODE={getattr(args, 'synth_mode', 'top-down')}",
+        f"SYNTH_COMPILE_ARGS={getattr(args, 'synth_compile_args', '')}",
     ]
     if args.dc_setup:
         command.append(f"DC_SETUP_TCL={Path(args.dc_setup).resolve()}")
     if args.constraints:
         command.append(f"SYNTH_CONSTRAINTS={Path(args.constraints).resolve()}")
+    if getattr(args, "synth_block_constraints", None):
+        command.append(f"SYNTH_BLOCK_CONSTRAINTS={args.synth_block_constraints.resolve()}")
     if case["scope"] == "tile":
         assignments = ",".join(f"{name}={value}" for name, value in case["parameters"].items())
         command.append(f"SYNTH_PARAMETERS={assignments}")
@@ -666,9 +678,13 @@ def build_parser():
     run.add_argument("--dc-setup", type=Path, help="Optional site-specific DC setup Tcl")
     run.add_argument("--constraints", type=Path, help="Optional synthesis constraints Tcl/SDC")
     run.add_argument("--dc-shell", default="dc_shell")
+    run.add_argument("--dc-args", default="")
     run.add_argument("--make", default="make", help="Make executable or command")
     run.add_argument("--clock-period", type=float, default=4.0)
     run.add_argument("--synth-cpus", type=int, default=4)
+    run.add_argument("--synth-mode", choices=("top-down", "bottom-up"), default="top-down")
+    run.add_argument("--synth-compile-args", default="")
+    run.add_argument("--synth-block-constraints", type=Path)
     run.add_argument("--jobs", type=int, default=1,
                      help="Concurrent DC jobs. Keep at one unless licenses permit more")
     run.add_argument("--force", action="store_true", help="Rerun successful cases")
@@ -681,8 +697,8 @@ def build_parser():
 def validate_run_arguments(args):
     if not args.tech_setup.is_file():
         raise ValueError(f"Technology setup is not readable: {args.tech_setup}")
-    for name in ("dc_setup", "constraints"):
-        path = getattr(args, name)
+    for name in ("dc_setup", "constraints", "synth_block_constraints"):
+        path = getattr(args, name, None)
         if path and not path.is_file():
             raise ValueError(f"{name.replace('_', ' ').title()} is not readable: {path}")
     if args.jobs < 1 or args.synth_cpus < 1 or args.clock_period <= 0:

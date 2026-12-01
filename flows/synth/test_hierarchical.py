@@ -1,0 +1,244 @@
+"""Run the real Make/Python/Tcl flow against a process-based DC model.
+
+These checks establish orchestration and handoff contracts. The model does
+not perform licensed synthesis or establish memory use, timing or equivalence.
+"""
+
+from copy import deepcopy
+from contextlib import redirect_stdout
+from datetime import datetime
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import hierarchical
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL = Path(__file__).with_name("fixtures") / "dc_model.tcl"
+sys.path.insert(0, str(ROOT / "src/val/lib"))
+from mosaic_uvm.process import run_logged
+
+
+@unittest.skipUnless(shutil.which("make") and shutil.which("tclsh"), "make and Tcl required")
+class HierarchicalTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.build = self.directory / "build"
+        self.events = self.directory / "events.txt"
+        self.rtl = self.directory / "cluster.sv"
+        self.rtl.write_text("module cluster(input i_clk, output o_result); endmodule\n")
+        self.tech = self.directory / "libraries.tcl"
+        self.tech.write_text("set target_library {test.db}\nset link_library {}\nset search_path {}\n")
+        self.executable = self.directory / "dc_shell"
+        self.executable.write_text(f"#!{sys.executable}\nimport os, sys\n"
+            f"os.execvp('tclsh', ['tclsh', {str(MODEL)!r}, *sys.argv[1:]])\n")
+        self.executable.chmod(0o755)
+
+    def command(self, *arguments):
+        return ["make", "--no-print-directory", "synth", "SYNTH_MODE=bottom-up",
+            f"PYTHON_BIN={sys.executable}", f"DC_SHELL={self.executable}",
+            f"TECH_SETUP_TCL={self.tech}", f"SYNTH_BUILD={self.build}",
+            "COCOTB_TOPLEVEL=cluster", f"VERILOG_SOURCES={self.rtl}",
+            "SYNTH_CLOCK_PERIOD=10", "SYNTH_CPUS=1", *arguments]
+
+    def synth(self, *arguments, environment=None):
+        return subprocess.run(self.command(*arguments), cwd=ROOT,
+            env=os.environ | dict(TEST_DC_EVENTS=str(self.events)) | (environment or {}),
+            text=True, capture_output=True, timeout=30)
+
+    def assert_success(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads((self.build / "hierarchical/synthesis.json").read_text())
+
+    def test_parameterized_references_are_mapped_once_in_separate_processes(self):
+        record = self.assert_success(self.synth("SYNTH_COMPILE_ARGS=-no_autoungroup"))
+        parts = record["plan"]["partitions"]
+        self.assertEqual(len(parts), 5)
+        self.assertEqual(sum(len(p["instances"]) for p in parts), 6)
+        refs = {part["reference"]: part for part in parts}
+        self.assertEqual(refs["local_switch_WIDTH128"]["instances"], ["router_0", "router_1"])
+        self.assertIn("bct_WIDTH128_ID0", refs)
+        self.assertIn("bct_WIDTH128_ID1", refs)
+        jobs = list((self.build / "hierarchical").glob("*/status.json"))
+        statuses = [json.loads(path.read_text()) for path in jobs]
+        self.assertEqual(len(statuses), 7)  # plan + five references + integration
+        self.assertEqual(len({r["pid"] for r in statuses}), 7)
+        self.assertTrue(all(r["state"] == "EXITED" and r["returncode"] == 0 for r in statuses))
+        ordered = sorted(statuses, key=lambda item: item["started_at"])
+        for before, after in zip(ordered, ordered[1:]):
+            self.assertLessEqual(datetime.fromisoformat(before["finished_at"]),
+                                 datetime.fromisoformat(after["started_at"]))
+        self.assertEqual(len(record["output_sha256"]), 4)
+        self.assertTrue(all(Path(path).is_file() for path in record["mapped_sha256"]))
+        events = self.events.read_text().splitlines()
+        compiles = [line for line in events if " compile_ultra " in line]
+        self.assertEqual(len(compiles), 6)
+        for line in compiles:
+            self.assertIn("-no_boundary_optimization", line)
+            self.assertEqual(line.count("-no_autoungroup"), 1)
+            self.assertNotIn("-retime", line)
+        self.assertEqual(sum(" analyze " in line for line in events), 1)
+        self.assertFalse(any(" plan uniquify" in line for line in events))
+        # The native Tcl fixture rejects colliding internal design names and
+        # recompilation of a partition that was not protected before mapping.
+        for part in parts:
+            mapped = (self.build / "hierarchical" / part["id"] / "db/mapped.ddc").read_text()
+            self.assertIn(part["id"] + "_", mapped)
+
+    def test_worker_constraints_and_top_constraints_are_distinct(self):
+        top = self.directory / "top.sdc"
+        top.write_text("puts {TOP CONSTRAINTS ONLY}\n")
+        block = self.directory / "block.sdc"
+        block.write_text('puts "BLOCK CONSTRAINTS $BLOCK_REFERENCE $CLOCK_PERIOD"\n')
+        result = self.synth(f"SYNTH_CONSTRAINTS={top}", f"SYNTH_BLOCK_CONSTRAINTS={block}")
+        record = self.assert_success(result)
+        self.assertEqual(result.stdout.count("TOP CONSTRAINTS ONLY"), 1)
+        self.assertEqual(result.stdout.count("BLOCK CONSTRAINTS "), 5)
+        self.assertIn("10", result.stdout)
+        self.assertIn(str(block), record["request"]["input_sha256"])
+        events = self.events.read_text().splitlines()
+        self.assertEqual(sum(" block reset_design" in line for line in events), 5)
+        self.assertEqual(sum(" assemble reset_design" in line for line in events), 0)
+
+    def test_default_synchronous_and_virtual_clock_budgets(self):
+        result = self.synth(environment=dict(TEST_CLOCKLESS="1"))
+        record = self.assert_success(result)
+        plan = {p["reference"]: p for p in record["plan"]["partitions"]}
+        self.assertEqual(plan["bct_WIDTH128_ID0"]["clock_ports"], ["i_cfg_clk", "i_clk"])
+        self.assertEqual(plan["clock_gate"]["clock_ports"], [])
+        events = self.events.read_text()
+        self.assertIn("create_clock -name BLOCK_CLK -period 10 {i_cfg_clk i_clk}", events)
+        self.assertIn("create_clock -name BLOCK_CLK -period 10\n", events)
+
+    def test_failure_in_a_partition_stops_before_integration_and_handoff(self):
+        result = self.synth(environment=dict(TEST_FAIL="block:compile"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("block 1/5", result.stderr)
+        self.assertIn("Bottom-up compile_ultra failed", result.stderr)
+        self.assertNotIn(" assemble compile_ultra", self.events.read_text())
+        self.assertFalse((self.build / "netlist/cluster_syn.v").exists())
+        self.assertFalse((self.build / "hierarchical/synthesis.json").exists())
+        statuses = list((self.build / "hierarchical").glob("*/status.json"))
+        self.assertEqual(len(statuses), 2)
+
+    def test_failed_checks_unmapped_logic_and_missing_outputs_cannot_pass(self):
+        for environment in (dict(TEST_FAIL="plan:link"), dict(TEST_FAIL="block:check"),
+                            dict(TEST_UNMAPPED="block"), dict(TEST_FAIL="assemble:compile"),
+                            dict(TEST_UNMAPPED="assemble"), dict(TEST_DROP="*/netlist/*.sdf"),
+                            dict(TEST_DROP="*/db/mapped.ddc")):
+            with self.subTest(environment=environment):
+                result = self.synth(environment=environment)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse((self.build / "hierarchical/synthesis.json").exists())
+                self.assertFalse((self.build / "netlist/cluster_syn.v").exists())
+
+    def test_changed_partition_interfaces_and_instances_are_rejected(self):
+        for variable, diagnostic in (("TEST_CHANGE_INTERFACE", "interface changed"),
+                                     ("TEST_CHANGE_INSTANCE", "instance changed or missing")):
+            with self.subTest(variable=variable):
+                result = self.synth(environment={variable: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertFalse((self.build / "hierarchical/synthesis.json").exists())
+
+    def test_new_invocation_rebuilds_without_accepting_stale_partitions(self):
+        self.assert_success(self.synth())
+        result = self.synth(environment=dict(TEST_FAIL="block:compile"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.build / "netlist/cluster_syn.v").exists())
+        self.assertFalse((self.build / "hierarchical/synthesis.json").exists())
+
+    def test_top_down_mode_keeps_the_original_two_pass_flow(self):
+        result = self.synth("SYNTH_MODE=top-down")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        events = self.events.read_text().splitlines()
+        compiles = [line for line in events if " compile_ultra " in line]
+        self.assertEqual(len(compiles), 2)
+        self.assertTrue(all("-retime" in line for line in compiles))
+        self.assertFalse((self.build / "hierarchical").exists())
+        self.assertTrue((self.build / "netlist/cluster_syn.v").is_file())
+
+    def test_changed_inputs_invalidate_an_otherwise_successful_handoff(self):
+        for variable in ("TEST_MUTATE_SOURCE", "TEST_MUTATE_MAPPED"):
+            with self.subTest(variable=variable):
+                result = self.synth(environment={variable: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("input changed during compilation", result.stderr)
+                self.assertFalse((self.build / "hierarchical/synthesis.json").exists())
+                self.assertFalse((self.build / "netlist/cluster_syn.v").exists())
+
+    @unittest.skipUnless(Path("/proc/self/stat").is_file(), "Linux process groups required")
+    def test_outer_runner_timeout_terminates_the_active_dc_partition(self):
+        pidfile = self.directory / "active.pid"
+        with redirect_stdout(io.StringIO()), self.assertRaises(subprocess.TimeoutExpired):
+            run_logged(self.command(), self.directory / "outer.log", stage="bottom-up test",
+                cwd=ROOT, timeout=2, stream=False, interval=0.2,
+                env=os.environ | dict(TEST_DC_EVENTS=str(self.events), TEST_SLEEP_PID=str(pidfile)))
+        self.assertTrue(pidfile.exists(), "The timeout must cover an active DC worker")
+        stat = Path(f"/proc/{int(pidfile.read_text())}/stat")
+        if stat.exists():
+            self.assertEqual(stat.read_text().split()[2], "Z", "A DC worker escaped cleanup")
+        self.assertFalse((self.build / "hierarchical/synthesis.json").exists())
+
+    def test_flat_top_still_maps_and_exports(self):
+        record = self.assert_success(self.synth(environment=dict(TEST_FLAT="1")))
+        self.assertEqual(record["plan"]["partitions"], [])
+        self.assertEqual(record["mapped_sha256"], {})
+
+    def test_unsupported_compile_options_fail_before_mapping(self):
+        result = self.synth("SYNTH_COMPILE_ARGS=-retime")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unsupported bottom-up compile option: -retime", result.stderr)
+        self.assertNotIn(" compile_ultra ", self.events.read_text())
+
+    def test_invalid_mode_does_not_delete_existing_outputs(self):
+        path = self.build / "netlist/cluster_syn.v"
+        path.parent.mkdir(parents=True)
+        path.write_text("Previous valid netlist")
+        result = self.synth("SYNTH_MODE=typo")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SYNTH_MODE must be", result.stderr)
+        self.assertEqual(path.read_text(), "Previous valid netlist")
+
+    def test_tcl_values_are_data_even_with_metacharacters(self):
+        value = 'spaces $env(HOME) [error boom] {braces} "quotes" \\ path\nnext'
+        script = (f"set value {hierarchical.tcl_value(value)}\n"
+                  "puts -nonewline $value\n")
+        result = subprocess.run(["tclsh"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, value)
+
+    def test_planner_json_round_trips_special_names(self):
+        value = 'a "quoted" name\\with\nnewline\t$[brackets]'
+        functions = Path(hierarchical.HERE / "hierarchical.tcl").read_text().split("if {[catch {", 1)[0]
+        result = subprocess.run(["tclsh"], input=functions +
+            f"\nputs [mosaic_json_string {hierarchical.tcl_value(value)}]\n",
+            text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), value)
+
+    def test_corrupted_partition_plan_cannot_select_other_files(self):
+        record = self.assert_success(self.synth())
+        plan = record["plan"]
+        directory = self.build / "hierarchical/plan"
+        for mutation in (lambda p: p["partitions"].append(p["partitions"][0]),
+                         lambda p: p["partitions"][0].update(id="../escape"),
+                         lambda p: p["partitions"][0].update(input_ddc="/elsewhere/input.ddc"),
+                         lambda p: p["partitions"][1].update(instances=p["partitions"][0]["instances"]),
+                         lambda p: p.update(sources=["/elsewhere/source.sv"])):
+            changed = deepcopy(plan)
+            mutation(changed)
+            with self.assertRaises(ValueError):
+                hierarchical.validate_plan(changed, directory, [self.rtl])
+
+
+if __name__ == "__main__":
+    unittest.main()

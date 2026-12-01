@@ -76,6 +76,78 @@ clock period, and DC executable. A mismatch is marked `stale` and rerun. Use
 filtered campaign should use a separate output directory so its plan does not
 replace the complete plan.
 
+## Bottom-up synthesis on memory-limited hosts
+
+Use `SYNTH_MODE=bottom-up` with `make synth`, `make synth-campaign`, or
+`make thesis-power`. The default remains `top-down` for existing workflows.
+
+```sh
+make thesis-power \
+  SYNTH_MODE=bottom-up SYNTH_CPUS=1 \
+  THESIS_TOOL_TIMEOUT=300 \
+  THESIS_ARGS='--experiment E3 --variant M --case axpy_8'
+```
+
+Retain the usual technology setup, cell models and thesis power configuration.
+The architecture, tile parameters and RTL sources are unchanged by this option.
+The flow follows the bottom-up strategy described in the
+[Synopsys Design Compiler user guide](https://studylib.net/doc/27956669/design-compiler%C2%AE-user-guide-version-v-2023.12--december-2023).
+
+The planner analyzes/elaborates the original top once, without mapping it or
+uniquifying the entire cluster. It exports each distinct direct hierarchical
+reference with its elaborated parameter values and descendant designs. A second
+DDC contains just the top and its connections, without generic subdesigns.
+
+Each reference is mapped sequentially in a fresh DC process. Repeated instances
+of the same elaborated reference share that mapped implementation; different
+parameter specializations remain separate. Internal design names receive a
+partition prefix, including synthesized helper designs, to prevent collisions
+between independent DDCs. The integration process loads only the top-only DDC
+and mapped partitions, protects their instances/references, and maps the glue.
+Link, design, interface-preservation and unmapped-cell checks guard the handoff.
+
+This profile uses one compile pass with clock gating, preserved hierarchy and
+disabled boundary optimization. It omits retiming and the separate incremental
+pass. `SYNTH_COMPILE_ARGS=-no_autoungroup` remains accepted; options that contradict
+the partition contract (`-retime`, `-incremental`, `-top`, `-check_only`,
+`-ungroup_all`) fail explicitly. This changes the optimization strategy, so area
+and timing can differ from the top-down flow. Compare variants under the same
+strategy and options. The synthesis campaign's resume identity and thesis
+operating-point records include the selected profile.
+
+`flows/synth/block_constraints.tcl` gives each generated synchronous block a
+standalone budget at `SYNTH_CLOCK_PERIOD`. Clock inputs named `clk`/`clock`,
+including names such as `i_clk` and `i_cfg_clk`, are treated as sources of the
+same cluster clock; clockless blocks use a virtual clock. These are initial
+interface budgets, not a promise of top-level timing closure. For different
+clock relationships or refined interface budgets, supply
+`SYNTH_BLOCK_CONSTRAINTS=/server/constraints/blocks.tcl`. That file receives
+`BLOCK_REFERENCE`, `BLOCK_INSTANCES`, `BLOCK_CLOCK_PORTS` and `CLOCK_PERIOD`.
+Block clocks/budgets are removed from the mapped handoff after saving their
+constrained reports/DDC; integration applies `SYNTH_CONSTRAINTS` in the actual
+top environment. Gate verification and PrimeTime timing checks remain required.
+
+The build contains `hierarchical/plan/plan.json`, generic partition DDCs,
+`hierarchical/pNNNN/` logs, constraints and mapped DDCs, and an integration log
+under `hierarchical/assemble/`. Each stage records its actual DC PID, command,
+exit status and elapsed time. `hierarchical/synthesis.json` is written only
+after every stage succeeds and the RTL, flow/setup scripts and mapped-DDC
+hashes remain unchanged.
+The usual `netlist/<top>_syn.v`, `.sdc`, `.sdf` and `db/<top>.ddc` files remain
+the downstream handoff. A failed new invocation cannot reuse stale outputs.
+Partition reuse is limited to identical references within that invocation;
+standalone retries rebuild them so changed inputs cannot be silently reused.
+
+This reduces the scope of each mapping optimization, but planning still needs
+to elaborate the CGRA and integration still loads its mapped netlist. A single
+large partition can also exceed available memory. DC is not available locally;
+the checks below use a process-based Tcl fixture and do not establish memory
+use, PPA or gate equivalence on the licensed server:
+
+```sh
+make synth-bottom-up-test
+```
+
 ## Outputs
 
 The default output root is `build/synth/campaign`:

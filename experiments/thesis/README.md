@@ -408,3 +408,49 @@ strict commit accounting. See the
 If the single-core run still fails, measure DC's peak memory and check job limits
 before requesting a larger memory allocation. A later host snapshot alone does
 not establish the peak memory demand at the time of failure.
+
+### Compile the CGRA in independent DC partitions
+
+For failures that persist with one core and `-no_autoungroup`, select the
+bottom-up flow while keeping the original 4×4 descriptor and RTL bundle:
+
+```sh
+make thesis-power \
+  SYNTH_MODE=bottom-up \
+  SYNTH_CPUS=1 \
+  THESIS_TOOL_TIMEOUT=300 \
+  THESIS_ARGS='--experiment E3 --variant M --case axpy_8'
+```
+
+Use the same site power configuration, library setup and cell models as before.
+`top-down` remains the default. `--synth-mode bottom-up` is the equivalent direct
+power CLI setting. The planner exports exact elaborated references, each worker
+maps one reference in a separate DC process, and integration loads the mapped
+DDCs with protected partition boundaries. Both clock gating and the existing
+gate/SAIF/PrimeTime verification path remain active. Retiming and the separate
+incremental optimization pass are omitted in this profile.
+
+The controller prints `block N/total`, the reference, actual DC PID and log path.
+Per-block logs and reports live under the attempt's `synth/hierarchical/pNNNN/`;
+the final integration log is `synth/hierarchical/assemble/dc.log`. An error names
+the failing block and retains the native root diagnostic, including `OPT-1603`
+even if a long stack trace follows. Dependent cases report an unavailable
+synthesis instead of describing a cached failure as a reusable mapped result.
+
+The default block SDC assumes the generated flavor's synchronous cluster clock.
+For refined interface budgets, use `SYNTH_BLOCK_CONSTRAINTS=/server/blocks.tcl`
+(CLI: `--synth-block-constraints`). Top integration uses `SYNTH_CONSTRAINTS`.
+The [synthesis flow documentation](../../flows/synth/README.md) describes clock
+handling, partition namespacing, outputs and license-free checks.
+
+The synthesis manifest and flow scripts are included in gate evidence. The
+operating-point record includes the synthesis mode, compile options and block
+constraint fingerprint, so comparisons reject different synthesis profiles.
+External physical handoffs are identified separately. Apply the same mode and
+settings to H, M and candidate variants being compared.
+
+This strategy still needs enough memory for elaboration, the largest individual
+partition and final mapped-netlist integration. It must be validated on the
+licensed server; local process/Tcl fixtures do not prove that it fits 62 GiB or
+closes timing. Energy remains blocked if synthesis, gate verification, SAIF
+annotation or timing checks fail.

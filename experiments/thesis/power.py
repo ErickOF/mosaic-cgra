@@ -121,8 +121,9 @@ def settings(args):
     finite(point["voltage_v"], "voltage", positive=True)
     if point["clock_period_ns"] != campaign()["clock_period_ns"]:
         raise ValueError("The thesis driver and operating point require a 10 ns clock")
-    for name in ("tech_setup", "dc_setup", "power_tech_setup", "power_tool_setup"):
-        value = getattr(args, name)
+    for name in ("tech_setup", "dc_setup", "power_tech_setup", "power_tool_setup",
+                 "synth_block_constraints"):
+        value = getattr(args, name, "")
         if value:
             setattr(args, name, readable(value))
     args.power_tech_setup = args.power_tech_setup or args.tech_setup
@@ -204,12 +205,18 @@ def design_inputs(args, config, row, directory):
         DC_SETUP_TCL=args.dc_setup, DC_SHELL=args.dc_shell, DC_ARGS=args.dc_args,
         SYNTH_CLOCK_PORT="i_clk", SYNTH_CLOCK_PERIOD=10, SYNTH_CPUS=args.synth_cpus,
         SYNTH_CONSTRAINTS=args.synth_constraints, SYNTH_COMPILE_ARGS=args.synth_compile_args,
+        SYNTH_MODE=getattr(args, "synth_mode", "top-down"),
+        SYNTH_BLOCK_CONSTRAINTS=getattr(args, "synth_block_constraints", ""),
         VERILOG_SOURCES=" ".join(str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines()))
     print(f"Synthesizing {row['variant']} / {row['build_id'][:12]} | "
-          f"CPUs={args.synth_cpus} | compile_args={args.synth_compile_args or '(default)'}", flush=True)
+          f"mode={variables['SYNTH_MODE']} | CPUs={args.synth_cpus} | "
+          f"compile_args={args.synth_compile_args or '(default)'}", flush=True)
     make(args, "synth", variables, directory / "make.log")
-    return {name: readable(directory / "netlist" / filename) for name, filename in (
+    inputs = {name: readable(directory / "netlist" / filename) for name, filename in (
         ("netlist", "cluster_syn.v"), ("sdc", "cluster.sdc"), ("sdf", "cluster.sdf"))}
+    if variables["SYNTH_MODE"] == "bottom-up":
+        inputs["synthesis_manifest"] = readable(directory / "hierarchical/synthesis.json")
+    return inputs
 
 
 def captures(gate):
@@ -339,8 +346,9 @@ def measure(args, row, job, inputs, point, directory):
     common["verification"] = directory / "verification.json"
     if (directory / "tools.json").exists():
         common["tools"] = directory / "tools.json"
-    for name in ("tech_setup", "dc_setup", "power_tech_setup", "power_tool_setup"):
-        if getattr(args, name):
+    for name in ("tech_setup", "dc_setup", "power_tech_setup", "power_tool_setup",
+                 "synth_block_constraints"):
+        if getattr(args, name, ""):
             common[name] = getattr(args, name)
     for name, path in (("synth_script", "flows/synth/run.tcl"),
                        ("power_script", "flows/power/run.tcl"),
@@ -348,6 +356,9 @@ def measure(args, row, job, inputs, point, directory):
                        ("process_runner", "src/val/lib/mosaic_uvm/process.py"),
                        ("simulation_runner", "src/val/lib/mosaic_uvm/regression.py")):
         common[name] = ROOT / path
+    for path in (ROOT / "flows/synth").iterdir():
+        if path.name in ("hierarchical.py", "hierarchical.tcl", "block_constraints.tcl"):
+            common[path.name] = path
     for index, model in enumerate(args.cell_models):
         common[f"cell_model_{index}"] = model
     proofs = {}
@@ -402,6 +413,17 @@ def invalidate(row):
         row.get("artifact_sha256", {}).pop(name, None)
 
 
+def synthesis_profile(args, config, row):
+    """Prevent energy comparisons across different mapping strategies/options."""
+    if row["build_id"] in config.get("netlists", {}):
+        return dict(mode="external_handoff")
+    mode = getattr(args, "synth_mode", "top-down")
+    constraints = getattr(args, "synth_block_constraints", "") if mode == "bottom-up" else ""
+    return dict(mode=mode, compile_args=args.synth_compile_args, dc_args=args.dc_args,
+                cpus=args.synth_cpus,
+                block_constraints_sha256=file_digest(constraints) if constraints else None)
+
+
 def run(args):
     finite(getattr(args, "progress_interval", 30), "progress interval", positive=True)
     started = time.monotonic()
@@ -443,21 +465,24 @@ def run(args):
             save(path, row)
             watched = artifacts({f"model_{i}": p for i, p in enumerate(args.cell_models)} |
                 {name: getattr(args, name) for name in ("tech_setup", "dc_setup", "power_tech_setup",
-                    "power_tool_setup", "config") if getattr(args, name)})
+                    "power_tool_setup", "config", "synth_block_constraints")
+                    if getattr(args, name, "")})
             if row["build_id"] not in designs:
                 try:
                     designs[row["build_id"]] = design_inputs(args, config, row, directory / "synth")
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                     designs[row["build_id"]] = error
-            else:
-                print(f"Reusing synthesis result for build {row['build_id'][:12]}", flush=True)
             inputs = designs[row["build_id"]]
             if isinstance(inputs, Exception):
+                print(f"Synthesis unavailable for build {row['build_id'][:12]}; "
+                      "dependent cases retain the original failure", flush=True)
                 raise inputs
+            print(f"Mapped design ready: {inputs['netlist']}", flush=True)
             watched.update(artifacts(inputs))
             job = json.loads(Path(row["artifacts"]["functional"]).read_text())["job"]
             print(f"Measuring {label}: gate markers, replay, phase power", flush=True)
-            proofs = measure(args, row, job, inputs, point, directory)
+            measured_point = point | dict(synthesis_profile=synthesis_profile(args, config, row))
+            proofs = measure(args, row, job, inputs, measured_point, directory)
             print(f"Validating source hashes, timing and phase evidence: {label}", flush=True)
             for name, record in watched.items():
                 if file_digest(record["path"]) != record["sha256"]:
@@ -496,7 +521,7 @@ def main():
     parser.add_argument("--make", default="make")
     for flag in ("compile-args", "sim-args", "cell-models", "tech-setup", "dc-setup",
                  "power-tech-setup", "power-tool-setup", "dc-args", "power-args",
-                 "synth-constraints", "synth-compile-args"):
+                 "synth-constraints", "synth-compile-args", "synth-block-constraints"):
         parser.add_argument("--" + flag, default="")
     parser.add_argument("--dc-shell", default="dc_shell")
     parser.add_argument("--power-shell", default="pt_shell")
@@ -507,6 +532,7 @@ def main():
     parser.add_argument("--quiet-tools", action="store_true",
                         help="Keep native tool output in logs; still print stages and heartbeats")
     parser.add_argument("--synth-cpus", type=int, default=4)
+    parser.add_argument("--synth-mode", choices=("top-down", "bottom-up"), default="top-down")
     for flag in ("experiment", "variant", "case"):
         parser.add_argument("--" + flag, action="append")
     args = parser.parse_args()

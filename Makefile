@@ -575,6 +575,9 @@ SYNTH_CLOCK_PERIOD ?= 4.0
 SYNTH_CPUS ?= 4
 SYNTH_PARAMETERS ?=
 SYNTH_COMPILE_ARGS ?=
+# bottom-up maps elaborated partitions in separate DC processes.
+SYNTH_MODE ?= top-down
+SYNTH_BLOCK_CONSTRAINTS ?=
 SYNTH_CAMPAIGN_BUILD ?= $(PROJECT_ROOT)/build/synth/campaign
 SYNTH_CAMPAIGN_JOBS ?= 1
 SYNTH_CAMPAIGN_ARGS ?=
@@ -1900,15 +1903,25 @@ synth: export MOSAIC_SYNTH_CLOCK_PERIOD = $(SYNTH_CLOCK_PERIOD)
 synth: export MOSAIC_SYNTH_CPUS = $(SYNTH_CPUS)
 synth: export MOSAIC_SYNTH_PARAMETERS = $(SYNTH_PARAMETERS)
 synth: export MOSAIC_SYNTH_COMPILE_ARGS = $(SYNTH_COMPILE_ARGS)
+synth: export MOSAIC_SYNTH_BLOCK_CONSTRAINTS = $(if $(strip $(SYNTH_BLOCK_CONSTRAINTS)),$(abspath $(SYNTH_BLOCK_CONSTRAINTS)))
 synth:
+	@test "$(SYNTH_MODE)" = top-down || test "$(SYNTH_MODE)" = bottom-up || { \
+		echo 'SYNTH_MODE must be top-down or bottom-up.' >&2; exit 2; }
 	@test -n "$(TECH_SETUP_TCL)" && test -r "$(TECH_SETUP_TCL)" || { \
 		echo 'Set TECH_SETUP_TCL to a readable technology/library setup script.' >&2; exit 2; }
 	@command -v "$(DC_SHELL)" >/dev/null || { \
 		echo 'Design Compiler missing. Set DC_SHELL or add dc_shell to PATH.' >&2; exit 2; }
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/synth/prepare_build.py" \
 		--build "$(abspath $(SYNTH_BUILD))"
+ifeq ($(SYNTH_MODE),bottom-up)
+	@set -o pipefail; "$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/synth/hierarchical.py" \
+		--dc-shell="$(DC_SHELL)" --dc-args="$(DC_ARGS)" \
+		$(foreach source,$(VERILOG_SOURCES),--rtl "$(abspath $(source))") \
+		| tee "$(abspath $(SYNTH_BUILD))/dc.log"
+else
 	@set -o pipefail; cd "$(abspath $(SYNTH_BUILD))" && \
 		"$(DC_SHELL)" $(DC_ARGS) -f "$(SYNTH_SCRIPT)" | tee dc.log
+endif
 	@for output in "$(abspath $(SYNTH_NETLIST))" "$(abspath $(SYNTH_SDF))" \
 		"$(abspath $(SYNTH_BUILD))/netlist/$(COCOTB_TOPLEVEL).sdc" \
 		"$(abspath $(SYNTH_BUILD))/db/$(COCOTB_TOPLEVEL).ddc"; do \
@@ -1963,6 +1976,9 @@ synth-campaign:
 		$(if $(strip $(DC_SETUP_TCL)),--dc-setup "$(DC_SETUP_TCL)") \
 		--constraints "$(SYNTH_CONSTRAINTS)" --dc-shell "$(DC_SHELL)" \
 		--clock-period "$(SYNTH_CLOCK_PERIOD)" --synth-cpus "$(SYNTH_CPUS)" \
+		--dc-args="$(DC_ARGS)" --synth-mode="$(SYNTH_MODE)" \
+		--synth-compile-args="$(SYNTH_COMPILE_ARGS)" \
+		$(if $(strip $(SYNTH_BLOCK_CONSTRAINTS)),--synth-block-constraints "$(SYNTH_BLOCK_CONSTRAINTS)") \
 		--jobs "$(SYNTH_CAMPAIGN_JOBS)" $(SYNTH_CAMPAIGN_ARGS)
 
 synth-campaign-collect:
@@ -2086,6 +2102,7 @@ help:
 		'make synth-campaign TECH_SETUP_TCL=path.tcl  Run and collect the campaign' \
 		'make synth-campaign-collect  Reparse timing, power, and area reports' \
 		'make synth-campaign-test  Test planning, report parsing, and orchestration' \
+		'make synth-bottom-up-test  Test DC partitioning and mapped integration without licenses' \
 		'make app             Open the local CGRA flavor editor at 127.0.0.1:8765' \
 		'make app-test        Check flavor documents, exports, HTTP and queued jobs' \
 		'make app-browser-check  Check the editor in Chromium (optional Playwright)' \
@@ -2196,7 +2213,7 @@ help:
 		'Synthesis: DC_SHELL, DC_ARGS, TECH_SETUP_TCL, DC_SETUP_TCL,' \
 		'           SYNTH_BUILD, SYNTH_CONSTRAINTS, SYNTH_CLOCK_PORT,' \
 		'           SYNTH_CLOCK_PERIOD, SYNTH_CPUS, SYNTH_PARAMETERS,' \
-		'           SYNTH_COMPILE_ARGS' \
+		'           SYNTH_COMPILE_ARGS, SYNTH_MODE, SYNTH_BLOCK_CONSTRAINTS' \
 		'Gate sim:  NETLIST_FILE, CELL_MODELS, SDF_FILE, SDF_SCOPE, SDF_CORNER,' \
 		'           GATE_SIM_BUILD, GATE_RESULTS_FILE, GATE_SAIF_FILE,' \
 		'           GATE_SETTLE_NS, TEST_CLOCK_PERIOD_NS' \
@@ -2531,6 +2548,7 @@ thesis-power:
 		--dc-setup="$(DC_SETUP_TCL)" --dc-shell="$(DC_SHELL)" --dc-args="$(DC_ARGS)" \
 		--synth-constraints="$(SYNTH_CONSTRAINTS)" --synth-cpus="$(SYNTH_CPUS)" \
 		--synth-compile-args="$(SYNTH_COMPILE_ARGS)" \
+		--synth-mode="$(SYNTH_MODE)" --synth-block-constraints="$(SYNTH_BLOCK_CONSTRAINTS)" \
 		--power-tech-setup="$(POWER_TECH_SETUP_TCL)" \
 		--power-tool-setup="$(POWER_TOOL_SETUP_TCL)" \
 		--power-shell="$(POWER_SHELL)" --power-args="$(POWER_ARGS)" $(THESIS_ARGS)
@@ -2538,3 +2556,7 @@ thesis-report:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" report --output "$(THESIS_BUILD)"
 thesis-test:
 	@"$(PYTHON_BIN)" -m unittest discover -s "$(PROJECT_ROOT)/experiments/thesis/checks" -v
+
+.PHONY: synth-bottom-up-test
+synth-bottom-up-test:
+	@cd "$(PROJECT_ROOT)/flows/synth" && "$(PYTHON_BIN)" -m unittest -v test_hierarchical.py
