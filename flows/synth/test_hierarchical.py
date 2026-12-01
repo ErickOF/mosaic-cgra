@@ -35,8 +35,11 @@ class HierarchicalTests(unittest.TestCase):
         self.events = self.directory / "events.txt"
         self.rtl = self.directory / "cluster.sv"
         self.rtl.write_text("module cluster(input i_clk, output o_result); endmodule\n")
+        self.library = self.directory / "test.db"
+        self.library.write_text("Synthetic library for orchestration tests only\n")
         self.tech = self.directory / "libraries.tcl"
-        self.tech.write_text("set target_library {test.db}\nset link_library {}\nset search_path {}\n")
+        self.tech.write_text("set target_library {test.db}\nset link_library {}\n"
+                             f"set search_path [list {hierarchical.tcl_value(str(self.directory))}]\n")
         self.executable = self.directory / "dc_shell"
         self.executable.write_text(f"#!{sys.executable}\nimport os, sys\n"
             f"os.execvp('tclsh', ['tclsh', {str(MODEL)!r}, *sys.argv[1:]])\n")
@@ -139,6 +142,68 @@ class HierarchicalTests(unittest.TestCase):
         events = self.events.read_text().splitlines()
         self.assertEqual(sum(" block reset_design" in line for line in events), 5)
         self.assertEqual(sum(" assemble reset_design" in line for line in events), 0)
+
+    def test_missing_target_libraries_stop_before_rtl_analysis(self):
+        self.library.unlink()
+        result = self.synth()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Target library not readable: test.db", result.stderr)
+        self.assertIn("search_path", result.stdout)
+        self.assertIn(str(self.tech), result.stdout)
+        events = self.events.read_text() if self.events.exists() else ""
+        self.assertNotIn(" analyze ", events)
+        self.assertNotIn(" compile_ultra ", events)
+        self.assertFalse((self.build / "hierarchical/plan/plan.json").exists())
+        self.assertFalse((self.build / "hierarchical/synthesis.json").exists())
+
+    def test_unloadable_target_libraries_stop_before_rtl_analysis(self):
+        result = self.synth(environment=dict(TEST_FAIL="plan:read_db"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DC could not load target library", result.stderr)
+        self.assertIn(str(self.library), result.stderr)
+        events = self.events.read_text()
+        self.assertIn(" read_db ", events)
+        self.assertNotIn(" analyze ", events)
+        self.assertNotIn(" compile_ultra ", events)
+
+    def test_relative_setup_paths_use_the_common_build_directory_in_every_stage(self):
+        libraries = self.build / "site libraries"
+        libraries.mkdir(parents=True)
+        library = libraries / "test.db"
+        library.write_text(self.library.read_text())
+        self.library.unlink()
+        self.tech.write_text("set target_library {test.db}\nset link_library {* test.db}\n"
+                             "set search_path {{site libraries}}\n")
+        dc = self.directory / "dc_setup.tcl"
+        dc.write_text("source ./site_extension.tcl\n")
+        (self.build / "site_extension.tcl").write_text("puts {COMMON SITE SETUP}\n")
+        result = self.synth(f"DC_SETUP_TCL={dc}")
+        self.assert_success(result)
+        self.assertEqual(result.stdout.count("COMMON SITE SETUP"), 7)
+        events = self.events.read_text().splitlines()
+        reads = [line for line in events if " read_db " in line]
+        self.assertEqual(len(reads), 7)
+        self.assertTrue(all(str(library) in line for line in reads))
+        self.assertIn("plan", reads[0])
+        self.assertIn("assemble", reads[-1])
+        self.assertEqual(result.stdout.count(f"target_library = {{{library}}}"), 7)
+        self.assertEqual(result.stdout.count(f"link_library = * {{{library}}}"), 7)
+
+    def test_site_template_can_use_the_legacy_project_variables(self):
+        self.tech.write_text(
+            'puts "SITE PROJECT $PROJECT_HOME $PROJECT_HOME_SYN $DESIGN_NAME $TOP_MODULE"\n'
+            'set TARGET_LIBRARY_FILES {test.db}\n'
+            f'set ADDITIONAL_SEARCH_PATH [list {hierarchical.tcl_value(str(self.directory))}]\n')
+        dc = self.directory / "dc_setup.tcl"
+        dc.write_text('set search_path "$PROJECT_HOME_SYN"\n'
+            'set search_path [concat $search_path $ADDITIONAL_SEARCH_PATH]\n'
+            'set target_library $TARGET_LIBRARY_FILES\n'
+            'set link_library [concat [list *] $target_library]\n'
+            'puts "SITE RTL $RTL_FILES"\n')
+        result = self.synth(f"DC_SETUP_TCL={dc}")
+        self.assert_success(result)
+        self.assertEqual(result.stdout.count(f"SITE PROJECT {ROOT} {self.build} cluster cluster"), 7)
+        self.assertEqual(result.stdout.count(f"SITE RTL {{{self.rtl}}}"), 7)
 
     def test_default_synchronous_and_virtual_clock_budgets(self):
         result = self.synth(environment=dict(TEST_CLOCKLESS="1"))
@@ -250,7 +315,8 @@ class HierarchicalTests(unittest.TestCase):
 
     def test_planner_json_round_trips_special_names(self):
         value = 'a "quoted" name\\with\nnewline\t$[brackets]'
-        functions = Path(hierarchical.HERE / "hierarchical.tcl").read_text().split("if {[catch {", 1)[0]
+        functions = Path(hierarchical.HERE / "hierarchical.tcl").read_text().split(
+            "\nif {[catch {", 1)[0]
         result = subprocess.run(["tclsh"], input=functions +
             f"\nputs [mosaic_json_string {hierarchical.tcl_value(value)}]\n",
             text=True, capture_output=True)

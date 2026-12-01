@@ -112,6 +112,38 @@ while preserving symbolic links. It must invoke the `dc_shell` entry point:
 calling a shared vendor dispatcher by its resolved filename can fail before DC
 starts, with an error such as `The script is not supported.`
 
+Technology setup runs from the common `SYNTH_BUILD` directory, matching the
+top-down flow's working-directory contract. Site scripts receive the same
+`PROJECT_HOME` (repository), `PROJECT_HOME_SYN` (common build), `DESIGN_NAME`,
+`TOP_MODULE` and `RTL_FILES` variables as `run.tcl`, including templates that
+construct `search_path` from `$PROJECT_HOME_SYN` and `$ADDITIONAL_SEARCH_PATH`.
+Pass `DC_SETUP_TCL` explicitly when that template applies the technology file's
+`TARGET_LIBRARY_FILES` / `ADDITIONAL_SEARCH_PATH` variables; it is optional and
+is not discovered from a filename. The log prints both configured setup paths.
+The controller retains separate
+stage working directories for DC's generated files. Before leaving the common
+directory, each stage makes `search_path` entries absolute, resolves every
+target library through DC's ordered search, updates matching `link_library`
+entries and loads the target `.db` files with `read_db`. Missing, unreadable or
+rejected target libraries stop the planner before RTL analysis/elaboration.
+The stage's `dc.log` records the setup files, directory, search path, resolved
+targets and library-loading results.
+
+Errors such as `Could not read ... target libraries` / `OPT-1312` require the
+configured private `.db` files to be accessible on the licensed server. Keep
+their paths in the site's setup; the repository does not need their contents.
+Prefer absolute library filenames or add their absolute directory to the
+existing `search_path`, without changing the selected libraries/corner:
+
+```tcl
+# In the private TECH_SETUP_TCL or DC_SETUP_TCL; replace with the actual directory.
+set_app_var search_path [concat [list /absolute/private/library/db] $search_path]
+```
+
+DC's `which library_name.db` command checks where a configured filename is
+found. A file that is found but rejected by `read_db` needs a valid, readable
+DC-compatible database; changing the search path alone cannot repair it.
+
 This profile uses one compile pass with clock gating, preserved hierarchy and
 disabled boundary optimization. It omits retiming and the separate incremental
 pass. `SYNTH_COMPILE_ARGS=-no_autoungroup` remains accepted; options that contradict

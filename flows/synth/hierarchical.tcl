@@ -20,6 +20,50 @@ proc mosaic_json_object {fields} {
     return "\{[join $encoded ,]\}"
 }
 
+proc mosaic_libraries {} {
+    global target_library link_library search_path
+    # All stages configure libraries from the common SYNTH_BUILD directory.
+    # Freeze relative search paths before returning to the stage directory.
+    set absolute_search {}
+    foreach directory [concat $search_path $::env(MOSAIC_SYNTH_INCLUDES)] {
+        lappend absolute_search [file normalize $directory]
+    }
+    set_app_var search_path $absolute_search
+    puts "LIBRARY SETUP: cwd=[pwd] | tech=$::env(MOSAIC_SYNTH_TECH_SETUP)"
+    puts "DC_SETUP_TCL = $::env(MOSAIC_SYNTH_DC_SETUP)"
+    puts "search_path = $search_path"
+    puts "requested target_library = $target_library"
+    set resolved [dict create]
+    foreach library $target_library {
+        # Use DC's own ordered search. A target may be specified by basename,
+        # relative path or absolute path; retain the selected library/corner.
+        set matches [which $library]
+        set path $matches
+        if {![file isfile $path]} { set path [lindex $matches 0] }
+        if {![file isfile $path] || ![file readable $path]} {
+            error "Target library not readable: $library. Configure absolute .db paths in TECH_SETUP_TCL or their directories in search_path; see LIBRARY SETUP in this log."
+        }
+        dict set resolved $library [file normalize $path]
+    }
+    set_app_var target_library [dict values $resolved]
+    set links {}
+    foreach library $link_library {
+        if {[dict exists $resolved $library]} { set library [dict get $resolved $library] }
+        lappend links $library
+    }
+    set_app_var link_library $links
+    puts "target_library = $target_library"
+    puts "link_library = $link_library"
+    # Finding a file is not enough: ask DC to load every target now, before
+    # potentially expensive RTL analysis/elaboration or any partition mapping.
+    foreach library $target_library {
+        if {[catch {read_db $library} loaded] || [string trim $loaded] in {{} 0}} {
+            error "DC could not load target library: $library ($loaded)"
+        }
+        puts "TARGET LIBRARY LOADED: $library | $loaded"
+    }
+}
+
 proc mosaic_check {label mapped} {
     global JOB_BUILD
     redirect -file "$JOB_BUILD/reports/${label}_check_design.rpt" {
@@ -212,6 +256,21 @@ proc mosaic_assemble {} {
 if {[catch {
     set SCRIPT_DIR [file dirname [file normalize [info script]]]
     source -encoding utf-8 $::env(MOSAIC_SYNTH_JOB)
+    set STAGE_DIRECTORY [pwd]
+    # Site setup templates use the same project/design variables as run.tcl.
+    # Keep PROJECT_HOME_SYN common to every stage; JOB_BUILD selects the
+    # separate generated work/reports/DDC directory for the current stage.
+    set PROJECT_HOME [file normalize "$SCRIPT_DIR/../.."]
+    set PROJECT_HOME_SYN $::env(MOSAIC_SYNTH_BUILD)
+    set DESIGN_NAME $::env(MOSAIC_SYNTH_TOP)
+    set TOP_MODULE $::env(MOSAIC_SYNTH_TOP)
+    set RTL_FILES $::env(MOSAIC_SYNTH_RTL)
+    # Preserve the top-down setup's working-directory contract. Relative paths
+    # in site Tcl must not acquire different meanings in plan/pNNNN/assemble.
+    cd $PROJECT_HOME_SYN
+    puts "BOTTOM-UP SETUP: stage=$JOB_STAGE | PROJECT_HOME_SYN=$PROJECT_HOME_SYN"
+    puts "TECH_SETUP_TCL = $::env(MOSAIC_SYNTH_TECH_SETUP)"
+    puts "DC_SETUP_TCL = $::env(MOSAIC_SYNTH_DC_SETUP)"
     source $::env(MOSAIC_SYNTH_TECH_SETUP)
     if {$::env(MOSAIC_SYNTH_DC_SETUP) ne ""} { source $::env(MOSAIC_SYNTH_DC_SETUP) }
     if {![info exists target_library] || [llength $target_library] == 0} {
@@ -220,7 +279,8 @@ if {[catch {
     if {![info exists link_library] || [llength $link_library] == 0} {
         set_app_var link_library [concat [list *] $target_library]
     }
-    set_app_var search_path [concat $search_path $::env(MOSAIC_SYNTH_INCLUDES)]
+    mosaic_libraries
+    cd $STAGE_DIRECTORY
     foreach name {reports work db netlist} { file mkdir "$JOB_BUILD/$name" }
     define_design_lib WORK -path "$JOB_BUILD/work"
     set_svf "$JOB_BUILD/db/guidance.svf"
