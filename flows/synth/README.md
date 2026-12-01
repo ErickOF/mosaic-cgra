@@ -106,6 +106,12 @@ between independent DDCs. The integration process loads only the top-only DDC
 and mapped partitions, protects their instances/references, and maps the glue.
 Link, design, interface-preservation and unmapped-cell checks guard the handoff.
 
+`DC_SHELL` selects the installed launcher, either by name on `PATH` or by path.
+The controller makes that path absolute for the separate working directories,
+while preserving symbolic links. It must invoke the `dc_shell` entry point:
+calling a shared vendor dispatcher by its resolved filename can fail before DC
+starts, with an error such as `The script is not supported.`
+
 This profile uses one compile pass with clock gating, preserved hierarchy and
 disabled boundary optimization. It omits retiming and the separate incremental
 pass. `SYNTH_COMPILE_ARGS=-no_autoungroup` remains accepted; options that contradict

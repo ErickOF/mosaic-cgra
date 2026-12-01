@@ -157,7 +157,10 @@ def run(args):
     executable = shutil.which(args.dc_shell)
     if not executable:
         raise ValueError(f"Design Compiler missing: {args.dc_shell}")
-    command = [str(Path(executable).resolve()), *shlex.split(args.dc_args),
+    # Workers change directory, so use an absolute path without dereferencing
+    # symlinks. Vendor launchers may dispatch by their invocation name/path;
+    # calling the shared dispatcher directly can reject dc_shell's arguments.
+    command = [str(Path(executable).absolute()), *shlex.split(args.dc_args),
                "-f", str(HERE / "hierarchical.tcl")]
     sources = [readable(path) for path in args.rtl]
     if not sources:
