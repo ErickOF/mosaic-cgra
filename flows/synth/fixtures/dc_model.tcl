@@ -5,6 +5,12 @@ set db [dict create]
 set selected ""
 set touched {}
 set JOB_STAGE legacy
+set libraries [dict create]
+set native_errors 0
+if {[info exists ::env(TEST_PRELOAD_LIBRARY)]} {
+    set file [file normalize $::env(TEST_PRELOAD_LIBRARY)]
+    dict set libraries "${file}:internal_corner" $file
+}
 
 proc event {command args} {
     global JOB_STAGE
@@ -45,14 +51,37 @@ proc which {name} {
 }
 
 proc read_db {path} {
-    global JOB_STAGE
+    global JOB_STAGE libraries native_errors
     event read_db $path
-    if {[info exists ::env(TEST_FAIL)] && $::env(TEST_FAIL) eq "${JOB_STAGE}:read_db"} {
+    if {([info exists ::env(TEST_FAIL)] && $::env(TEST_FAIL) eq "${JOB_STAGE}:read_db") ||
+        ([info exists ::env(TEST_FAIL_DB)] && $path eq $::env(TEST_FAIL_DB))} {
+        incr native_errors
         return {}
     }
     if {![file readable $path]} { error "Unreadable synthetic library: $path" }
-    # DC returns a library/design name, not necessarily a Boolean success code.
-    return synthetic_library
+    set path [file normalize $path]
+    set name "${path}:internal_corner"
+    if {[dict exists $libraries $name]} { puts "Warning: Overwriting design file '$path'." }
+    dict set libraries $name $path
+    if {[info exists ::env(TEST_NATIVE_DB_ERROR)]} { incr native_errors }
+    # Reading a technology library need not return any RTL design names.
+    # Reproduce the native output/empty return, including an already loaded DB.
+    puts "Loaded 0 designs."
+    return {}
+}
+
+proc get_message_info {option} {
+    if {$option ne "-error_count"} { error "Unexpected diagnostic query: $option" }
+    return $::native_errors
+}
+
+proc get_libs {args} {
+    set result {}
+    foreach pattern [lindex $args end] {
+        foreach name [dict keys $::libraries $pattern] { lappend result $name }
+    }
+    event get_libs {*}$args
+    return $result
 }
 
 proc analyze {args} {

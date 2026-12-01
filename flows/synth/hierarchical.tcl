@@ -57,10 +57,20 @@ proc mosaic_libraries {} {
     # Finding a file is not enough: ask DC to load every target now, before
     # potentially expensive RTL analysis/elaboration or any partition mapping.
     foreach library $target_library {
-        if {[catch {read_db $library} loaded] || [string trim $loaded] in {{} 0}} {
-            error "DC could not load target library: $library ($loaded)"
+        set errors_before [get_message_info -error_count]
+        if {[catch {read_db $library} detail]} {
+            error "DC could not load target library: $library ($detail)"
         }
-        puts "TARGET LIBRARY LOADED: $library | $loaded"
+        # read_db can return no design names and print "Loaded 0 designs" for
+        # a valid technology library. Query the loaded library collection using
+        # its file-qualified name; the logical library name need not match the
+        # DB basename. Accept an already loaded library without a count delta.
+        set loaded [get_libs -quiet [list "${library}:*"]]
+        if {[get_message_info -error_count] > $errors_before ||
+            [sizeof_collection $loaded] == 0} {
+            error "DC could not load target library: $library; no matching library or native load errors."
+        }
+        puts "TARGET LIBRARY LOADED: $library | [get_object_name $loaded]"
     }
 }
 

@@ -166,6 +166,38 @@ class HierarchicalTests(unittest.TestCase):
         self.assertNotIn(" analyze ", events)
         self.assertNotIn(" compile_ultra ", events)
 
+    def test_library_only_db_is_valid_with_zero_designs_and_an_empty_return(self):
+        result = self.synth()
+        self.assert_success(result)
+        self.assertEqual(result.stdout.count("Loaded 0 designs."), 7)
+        self.assertEqual(result.stdout.count("TARGET LIBRARY LOADED:"), 7)
+        self.assertIn("internal_corner", result.stdout)
+        self.assertIn(" get_libs ", self.events.read_text())
+
+    def test_already_loaded_library_does_not_require_new_objects_or_designs(self):
+        result = self.synth(environment=dict(TEST_PRELOAD_LIBRARY=str(self.library)))
+        self.assert_success(result)
+        self.assertEqual(result.stdout.count("Warning: Overwriting design file"), 7)
+        self.assertEqual(result.stdout.count("Loaded 0 designs."), 7)
+
+    def test_another_loaded_library_cannot_hide_a_failed_target_db(self):
+        invalid = self.directory / "invalid.db"
+        invalid.write_text("Invalid synthetic DB\n")
+        with self.tech.open("a") as stream:
+            stream.write("lappend target_library invalid.db\n")
+        result = self.synth(environment=dict(TEST_FAIL_DB=str(invalid)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DC could not load target library", result.stderr)
+        self.assertIn(str(invalid), result.stderr)
+        self.assertIn("TARGET LIBRARY LOADED:", result.stdout)
+        self.assertNotIn(" analyze ", self.events.read_text())
+
+    def test_native_db_errors_cannot_be_hidden_by_a_loaded_library(self):
+        result = self.synth(environment=dict(TEST_NATIVE_DB_ERROR="1"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DC could not load target library", result.stderr)
+        self.assertNotIn(" analyze ", self.events.read_text())
+
     def test_relative_setup_paths_use_the_common_build_directory_in_every_stage(self):
         libraries = self.build / "site libraries"
         libraries.mkdir(parents=True)

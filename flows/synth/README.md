@@ -129,6 +129,13 @@ rejected target libraries stop the planner before RTL analysis/elaboration.
 The stage's `dc.log` records the setup files, directory, search path, resolved
 targets and library-loading results.
 
+Loading a technology library can print `Loaded 0 designs` and return an empty
+design list. The preflight checks DC's loaded library collection with the
+file-qualified `get_libs` query and checks the native error count instead of
+interpreting that design list as a Boolean. An already loaded library is valid;
+its logical name need not match its `.db` filename. A different loaded library
+cannot substitute for the requested file, and native load errors remain fatal.
+
 Errors such as `Could not read ... target libraries` / `OPT-1312` require the
 configured private `.db` files to be accessible on the licensed server. Keep
 their paths in the site's setup; the repository does not need their contents.
