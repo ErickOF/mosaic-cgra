@@ -70,6 +70,10 @@ class ThesisExecutor(uvm_component):
         d = self.driver
         d.trace, d.pending_outputs, d.peer_history = [], {}, {}
         d.phase = "reset"
+        # The fixed reset/warm-up interval clocks the mapped design before any
+        # automatic output sampling. Timing, stimulus and phase markers remain
+        # identical in the marker run and the SAIF replay.
+        d.reset_active = True
         d.cycles = 0
         self.time_origin_ns = float(get_sim_time(unit="ns"))
         self.packet_index = 0
@@ -93,6 +97,7 @@ class ThesisExecutor(uvm_component):
             await d.cycle(values | dict(i_rstb=0))
         for _ in range(40):
             await d.cycle(dict(i_rstb=1))
+        d.reset_active = False
 
     async def idle(self, count=1, **values):
         for _ in range(count):

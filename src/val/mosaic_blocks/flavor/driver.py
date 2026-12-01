@@ -11,6 +11,32 @@ class FabricDriver(uvm_component):
         self.cycles = 0
         self.physical_peers = []
 
+    def read_port(self, name, mask=None):
+        """Read meaningful bits strictly, including when a global X resolver is set.
+
+        A zero mask represents protocol-invalid data. It affects only the
+        sampled transaction; no DUT signal or switching activity is modified.
+        """
+        if mask == 0:
+            return 0
+        value = getattr(self.dut, name).value
+        if value.is_resolvable:
+            result = int(value)
+            return result if mask is None else result & mask
+        result = 0
+        for bit, symbol in enumerate(reversed(str(value))):
+            if mask is not None and not (mask >> bit & 1):
+                continue
+            if symbol not in "01LH":
+                raise AssertionError(f"Unresolved signal {name}[{bit}]={symbol} at "
+                    f"cycle {self.cycles}, phase={getattr(self, 'phase', 'unspecified')}")
+            result |= int(symbol in "1H") << bit
+        return result
+
+    def sample_outputs(self, names):
+        """Default sampler requires every requested bit to be known."""
+        return {name: self.read_port(name) for name in names}
+
     async def cycle(self, values=None, sample=()):
         self.dut.i_clk.value = 0
         for name, value in (values or {}).items():
@@ -19,7 +45,7 @@ class FabricDriver(uvm_component):
             value = getattr(self.dut, request).value
             getattr(self.dut, acknowledgement).value = int(value) if value.is_resolvable else 0
         await Timer(5, unit="ns")
-        observed = {name: int(getattr(self.dut, name).value) for name in sample}
+        observed = self.sample_outputs(sample)
         self.dut.i_clk.value = 1
         await Timer(5, unit="ns")
         self.cycles += 1
