@@ -39,7 +39,7 @@ module banked_scratchpad_power #(
     power_control_t n;
     wire bad;
     wire run = i_reset_n === 1'b1;
-    wire target_known = ^i_target !== 1'bx;
+    wire target_known = (^i_target === 1'b0 || ^i_target === 1'b1);
     assign o_cmd_ready = run && SUPPORT_GATING == 1 && !bad &&
         q.phase == POWER_STABLE && i_quiescent && target_known &&
         (i_target != BANK_POWER_RETENTION || SUPPORT_RETENTION == 1) &&

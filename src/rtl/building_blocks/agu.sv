@@ -166,10 +166,13 @@ module agu #(
             if (config_accept) begin
                 case (i_mode)
                     AGU_LINEAR_1D, AGU_STRIDED_1D, AGU_STRIDED_2D: begin
-                        if ((^{i_base_address, i_inner_count, i_outer_count, i_element_size_log2,
-                            input_metadata} === 1'bx) ||
-                            ((i_mode != AGU_LINEAR_1D) && (^i_inner_stride === 1'bx)) ||
-                            ((i_mode == AGU_STRIDED_2D) && (^i_outer_stride === 1'bx)))
+                        if ((!(^{i_base_address, i_inner_count, i_outer_count, i_element_size_log2,
+                            input_metadata} === 1'b0 || ^{i_base_address, i_inner_count,
+                            i_outer_count, i_element_size_log2, input_metadata} === 1'b1)) ||
+                            ((i_mode != AGU_LINEAR_1D) && (!(^i_inner_stride === 1'b0 ||
+                                ^i_inner_stride === 1'b1))) ||
+                            ((i_mode == AGU_STRIDED_2D) && (!(^i_outer_stride === 1'b0 ||
+                                ^i_outer_stride === 1'b1))))
                             descriptor_error = AGU_ERR_UNKNOWN_FIELD;
                         else if (i_inner_count == '0) descriptor_error = AGU_ERR_INNER_COUNT;
                         else if (i_outer_count == '0) descriptor_error = AGU_ERR_OUTER_COUNT;

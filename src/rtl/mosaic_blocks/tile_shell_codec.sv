@@ -41,7 +41,8 @@ module tile_shell_codec #(
             );
         end
 
-        assign o_bad = ((|bad) !== 1'b0) || $countones(corrected) > 1 || (^ o_data === 1'bx);
+        assign o_bad = ((|bad) !== 1'b0) || $countones(corrected) > 1 || (!(^ o_data === 1'b0 ||
+            ^ o_data === 1'b1));
         assign o_corrected = !o_bad && (|corrected);
     end else if (PROTECTION == 1) begin : g_parity
         wire generated;
@@ -67,6 +68,6 @@ module tile_shell_codec #(
         assign o_code = i_data;
         assign o_data = i_code;
         assign o_corrected = 1'b0;
-        assign o_bad = ^ i_code === 1'bx;
+        assign o_bad = !(^ i_code === 1'b0 || ^ i_code === 1'b1);
     end
 endmodule

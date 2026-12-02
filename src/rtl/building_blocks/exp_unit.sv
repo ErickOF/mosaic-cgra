@@ -217,11 +217,14 @@ module exp_unit #(
         localparam logic [31:0] QUALITY_ID = format_id();
 
         wire state_rstb = i_rstb !== 1'b0;
-        wire controls_known = ( ^ {i_rstb, i_drain, i_flush, i_error_clear,
-            i_request_valid, i_result_ready} !== 1'bx);
-        wire fields_known = ( ^ {i_request_operand, i_request_base, i_request_output_signed,
-            i_request_interpolate, i_request_round_mode, i_request_predicate,
-            i_request_context_id, i_request_tag} !== 1'bx);
+        wire controls_known = ( (^ {i_rstb, i_drain, i_flush, i_error_clear, i_request_valid,
+            i_result_ready} === 1'b0 || ^ {i_rstb, i_drain, i_flush, i_error_clear, i_request_valid,
+            i_result_ready} === 1'b1));
+        wire fields_known = ( (^ {i_request_operand, i_request_base, i_request_output_signed,
+            i_request_interpolate, i_request_round_mode, i_request_predicate, i_request_context_id,
+            i_request_tag} === 1'b0 || ^ {i_request_operand, i_request_base,
+            i_request_output_signed, i_request_interpolate, i_request_round_mode,
+            i_request_predicate, i_request_context_id, i_request_tag} === 1'b1));
         wire unsupported_base = i_request_base == EXP_BASE_E ?
             SUPPORT_EXP_E == 0 : SUPPORT_EXP2 == 0;
         wire unsupported_interpolation = i_request_interpolate && SUPPORT_INTERPOLATION == 0;

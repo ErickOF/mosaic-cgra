@@ -146,7 +146,8 @@ module vector_lane #(
                 endcase
 
                 if (execute) begin
-                    illegal = ( ^ {i_opcode, i_signed, i_saturate} === 1'bx) ||
+                    illegal = (!(^ {i_opcode, i_signed, i_saturate} === 1'b0 || ^ {i_opcode,
+                        i_signed, i_saturate} === 1'b1)) ||
                         i_opcode > VLANE_MAC ||
                         ((i_opcode == VLANE_MIN || i_opcode == VLANE_MAX) && SUPPORT_MINMAX == 0) ||
                         (i_opcode < VLANE_MUL &&!ENABLE_ALU) ||

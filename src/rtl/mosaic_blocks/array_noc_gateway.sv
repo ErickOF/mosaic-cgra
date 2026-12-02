@@ -54,7 +54,8 @@ module array_noc_gateway #(
     end
 
     wire [15:0] sequence_id;
-    wire tx_known = ^{i_cluster_data, i_cluster_metadata} !== 1'bx;
+    wire tx_known = (^{i_cluster_data, i_cluster_metadata} === 1'b0 || ^{i_cluster_data,
+        i_cluster_metadata} === 1'b1);
     wire tx_identity = tx_known && i_cluster_metadata[320+:16] == i_owner &&
         i_cluster_metadata[24+:16] == i_kernel &&
         i_cluster_metadata[336+:32] == i_source_package &&
@@ -69,7 +70,8 @@ module array_noc_gateway #(
         received_identity[96+:2] == i_context[1:0] &&
         received_identity[114+:16] == i_destination_generation &&
         received_identity[130+:4] == i_destination_mst_epoch;
-    wire rx_known = ^{i_rx_data, i_rx_keep, i_rx_error, i_rx_source} !== 1'bx;
+    wire rx_known = (^{i_rx_data, i_rx_keep, i_rx_error, i_rx_source} === 1'b0 || ^{i_rx_data,
+        i_rx_keep, i_rx_error, i_rx_source} === 1'b1);
     wire rx_identity = rx_known && i_rx_data[639:544] == 0 &&
         i_rx_keep == {80{1'b1}} && i_rx_error == 0 &&
         i_rx_source == 8'(DESTINATION_NODE) &&

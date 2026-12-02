@@ -300,7 +300,7 @@ module sft_body #(
     function automatic logic legal(input logic [IM-1:0] image, input logic [CI-1:0] context_id);
         context_t c;
         c = decode(image);
-        return (^image !== 1'bx) && image[7:0] == 1 && image[191:184] == 0 &&
+        return ((^image === 1'b0 || ^image === 1'b1)) && image[7:0] == 1 && image[191:184] == 0 &&
             image[511:416] == 0 && (image >> IMAGE_BITS) == 0 && c.operation <= 9 &&
             c.datatype <= 2 && (c.datatype != 0 || c.signed_data) &&
             (c.datatype != 1 ||!c.signed_data) && c.predicate_mode <= 2 &&
@@ -668,18 +668,22 @@ module sft_body #(
             if (required[p]) begin
                 offered_metadata = input_data[p*(D+M)+D+:M];
 
-                if (^input_data[p*(D+M)+D+:M] === 1'bx) operands_known = 1'b0;
+                if (!(^input_data[p*(D+M)+D+:M] === 1'b0 ||
+                    ^input_data[p*(D+M)+D+:M] === 1'b1)) operands_known = 1'b0;
 
                 if (ctx.operation == SFT_REDUCE) begin
                     for (int lane = 0; lane < NL; lane++)
                         if (active_mask[lane] &&
-                            ^input_data[p*(D+M)+lane*EW+:EW] === 1'bx)
+                            !(^input_data[p*(D+M)+lane*EW+:EW] === 1'b0 ||
+                                ^input_data[p*(D+M)+lane*EW+:EW] === 1'b1))
                             operands_known = 1'b0;
-                end else if (^input_data[p*(D+M)+:D] === 1'bx) operands_known = 1'b0;
+                end else if (!(^input_data[p*(D+M)+:D] === 1'b0 ||
+                    ^input_data[p*(D+M)+:D] === 1'b1)) operands_known = 1'b0;
             end
         end
 
-        if (ctx.predicate_mode == 1 && ^predicate_data === 1'bx) operands_known = 1'b0;
+        if (ctx.predicate_mode == 1 && !(^predicate_data === 1'b0 ||
+            ^predicate_data === 1'b1)) operands_known = 1'b0;
 
         if (ctx.operation == SFT_REDUCE) begin
             for (int p = 0; p < NI; p++) begin

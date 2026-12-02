@@ -76,6 +76,27 @@ clock period, and DC executable. A mismatch is marked `stale` and rerun. Use
 filtered campaign should use a separate output directory so its plan does not
 replace the complete plan.
 
+## Four-state guards and PRESTO
+
+PRESTO reports `ELAB-310` for comparisons such as `^signals !== 1'bx`.
+Those comparisons can be folded to false during elaboration, changing functional
+logic such as reset qualification, metadata admission and sticky error reporting.
+The runtime guards instead use `(^signals === 1'b0 || ^signals === 1'b1)`.
+For binary inputs this is true; if any input contains X/Z it is false, preserving
+four-state simulation diagnostics. Unknown values are still errors in PyUVM.
+
+`make rtl-presto-unknown-check` audits the RTL tree and checked-in generated RTL.
+`make synth` also audits its selected source files before clearing the previous
+handoff or starting DC, so
+an old exported bundle fails promptly. `make rtl-presto-unknown-test` includes an
+exhaustive 256-vector check of the replacement's four-state behavior with Icarus.
+These checks do not replace gate equivalence or licensed DC/VCS verification.
+
+Thesis bundles are immutable. After fixing RTL, rerun `make thesis-run` for the
+selected scenarios to export and verify a new bundle, then run `make thesis-power`
+with the same filters. An old bundle or mapped netlist still contains the original
+guards and needs new synthesis; rerunning only PyUVM cannot repair that logic.
+
 ## Bottom-up synthesis on memory-limited hosts
 
 Use `SYNTH_MODE=bottom-up` with `make synth`, `make synth-campaign`, or

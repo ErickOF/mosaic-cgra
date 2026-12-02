@@ -162,13 +162,17 @@ module array_control #(
         logic integrity_failed;
         wire run = !integrity_failed && i_rstb === 1'b1 && !bad;
         wire [23:0] timer;
-        wire request_known = ^{i_runtime_command, i_runtime_owner_id,
-            i_runtime_kernel_id, i_runtime_array_package_id, i_runtime_manifest_hash,
-            i_runtime_cluster_mask,
+        wire request_known = (^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id,
+            i_runtime_array_package_id, i_runtime_manifest_hash, i_runtime_cluster_mask,
             i_runtime_allocation_generation, i_runtime_execution_epoch, i_runtime_context_id,
             i_runtime_local_package_ids, i_runtime_context_versions, i_runtime_mapping_variant,
             i_runtime_qos_profile, i_runtime_power_profile, i_runtime_flags,
-            i_runtime_tag} !== 1'bx;
+            i_runtime_tag} === 1'b0 || ^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id,
+            i_runtime_array_package_id, i_runtime_manifest_hash, i_runtime_cluster_mask,
+            i_runtime_allocation_generation, i_runtime_execution_epoch, i_runtime_context_id,
+            i_runtime_local_package_ids, i_runtime_context_versions, i_runtime_mapping_variant,
+            i_runtime_qos_profile, i_runtime_power_profile, i_runtime_flags,
+            i_runtime_tag} === 1'b1);
         wire target_safe = ((stored_fatal | i_cluster_error) & stored_target) === {N{1'b0}} &&
             i_event_error === 1'b0 && i_network_error === 1'b0;
         wire fire = i_runtime_valid === 1'b1 && o_runtime_ready;

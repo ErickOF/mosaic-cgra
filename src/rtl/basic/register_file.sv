@@ -83,7 +83,7 @@ module register_file #(
                 case (i_read_enable[r])
                     1'b0: begin end
                     1'b1: begin
-                        if (^address === 1'bx)
+                        if (!(^address === 1'b0 || ^address === 1'b1))
                             o_read_data[r*WORD_WIDTH+:WORD_WIDTH] = 'x;
                         else if ({1'b0, address} < (ADDR_WIDTH+1)'(STORAGE_DEPTH))
                             o_read_data[r*WORD_WIDTH+:WORD_WIDTH] = registers[address];

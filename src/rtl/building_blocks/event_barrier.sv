@@ -210,10 +210,13 @@ module event_barrier #(
         wire state_fault = policy_corrupt || (|count_corrupt) || (|wait_corrupt) ||
             (|barrier_corrupt) || (|generation_corrupt) || result_corrupt ||
             release_corrupt || (|arbiter_corrupt);
-        wire valids_known = ( ^ {i_config_valid, i_post_valid, i_ack_valid, i_wait_valid,
-            i_wait_cancel_valid, i_barrier_config_valid, i_barrier_arrival_valid} !== 1'bx);
-        wire controls_known = valids_known && ( ^ {i_flush, i_error_clear,
-            i_wait_result_ready, i_barrier_release_ready} !== 1'bx);
+        wire valids_known = ( (^ {i_config_valid, i_post_valid, i_ack_valid, i_wait_valid,
+            i_wait_cancel_valid, i_barrier_config_valid, i_barrier_arrival_valid} === 1'b0 ||
+            ^ {i_config_valid, i_post_valid, i_ack_valid, i_wait_valid, i_wait_cancel_valid,
+            i_barrier_config_valid, i_barrier_arrival_valid} === 1'b1));
+        wire controls_known = valids_known && ( (^ {i_flush, i_error_clear, i_wait_result_ready,
+            i_barrier_release_ready} === 1'b0 || ^ {i_flush, i_error_clear, i_wait_result_ready,
+            i_barrier_release_ready} === 1'b1));
         wire healthy = (i_rstb === 1'b1) &&!o_fatal_error &&!state_fault;
         wire run = healthy && controls_known && (i_flush === 1'b0);
         wire flush = healthy && (i_flush === 1'b1);
@@ -226,7 +229,8 @@ module event_barrier #(
         assign o_quiescent = run && idle_state &&!other_inputs &&!i_config_valid;
         assign o_config_ready = run && idle_state &&!other_inputs;
         wire config_fire = o_config_ready && i_config_valid;
-        wire config_legal = ( ^ {i_config_context_id, i_config_event_enable} !== 1'bx);
+        wire config_legal = ( (^ {i_config_context_id, i_config_event_enable} === 1'b0 ||
+            ^ {i_config_context_id, i_config_event_enable} === 1'b1));
         wire operate = run &&!config_fire;
 
         event_barrier_state #(.WIDTH(1 + C + E), .PROTECTED(PROTECT_STATE != 0),
@@ -268,13 +272,15 @@ module event_barrier #(
             post_space = 1'b0;
 
             if (post_id_valid && o_policy_valid &&
-                ( ^ i_post_context_id !== 1'bx) && i_post_context_id == o_active_context_id) begin
+                ( (^ i_post_context_id === 1'b0 || ^ i_post_context_id === 1'b1)) &&
+                    i_post_context_id == o_active_context_id) begin
                 post_legal = event_enable[i_post_event_id] === 1'b1;
                 post_space = counts[i_post_event_id] != {K{1'b1}};
             end
 
             if (ack_id_valid && o_policy_valid &&
-                ( ^ {i_ack_mode, i_ack_context_id} !== 1'bx) &&
+                ( (^ {i_ack_mode, i_ack_context_id} === 1'b0 || ^ {i_ack_mode,
+                    i_ack_context_id} === 1'b1)) &&
                 i_ack_context_id == o_active_context_id &&
                 (i_ack_mode == EVENT_ACK_ONE || i_ack_mode == EVENT_CLEAR_ALL))
                 ack_legal = event_enable[i_ack_event_id] && counts[i_ack_event_id] != '0;
@@ -312,14 +318,16 @@ module event_barrier #(
             wait_addressable = 1'b1;
             wait_legal = 1'b0;
             cancel_match = 1'b0;
-            cancel_known = ( ^ {i_wait_cancel_slot, i_wait_cancel_context_id,
-                i_wait_cancel_tag} !== 1'bx);
+            cancel_known = ( (^ {i_wait_cancel_slot, i_wait_cancel_context_id,
+                i_wait_cancel_tag} === 1'b0 || ^ {i_wait_cancel_slot, i_wait_cancel_context_id,
+                i_wait_cancel_tag} === 1'b1));
 
-            if (( ^ i_wait_slot !== 1'bx) && 32'(i_wait_slot) < W) begin
+            if (( (^ i_wait_slot === 1'b0 || ^ i_wait_slot === 1'b1)) && 32'(i_wait_slot) < W) begin
                 wait_addressable = !wait_active[i_wait_slot];
 
-                if (( ^ {i_wait_mode, i_wait_event_mask, i_wait_consume,
-                    i_wait_context_id, i_wait_tag} !== 1'bx))
+                if (( (^ {i_wait_mode, i_wait_event_mask, i_wait_consume, i_wait_context_id,
+                    i_wait_tag} === 1'b0 || ^ {i_wait_mode, i_wait_event_mask, i_wait_consume,
+                    i_wait_context_id, i_wait_tag} === 1'b1)))
                     wait_legal = o_policy_valid && wait_addressable &&
                         i_wait_context_id == o_active_context_id && i_wait_event_mask != '0 &&
                         (i_wait_event_mask & ~ event_enable) == '0 &&
@@ -427,7 +435,8 @@ module event_barrier #(
             barrier_config_available = 1'b1;
             barrier_config_legal = 1'b0;
 
-            if (( ^ i_barrier_config_id !== 1'bx) && 32'(i_barrier_config_id) < B) begin
+            if (( (^ i_barrier_config_id === 1'b0 || ^ i_barrier_config_id === 1'b1)) &&
+                32'(i_barrier_config_id) < B) begin
                 barrier_config_available = arrived[i_barrier_config_id] == '0;
 
                 for (int r = 0; r < RD; r++) begin
@@ -438,9 +447,11 @@ module event_barrier #(
                         generations[i_barrier_config_id]) barrier_config_available = 1'b0;
                 end
 
-                if (( ^ {i_barrier_config_enable, i_barrier_expected_mask, i_barrier_context_id,
+                if (( (^ {i_barrier_config_enable, i_barrier_expected_mask, i_barrier_context_id,
                     i_barrier_tag, i_barrier_release_event_enable,
-                    i_barrier_release_event_id} !== 1'bx)) begin
+                    i_barrier_release_event_id} === 1'b0 || ^ {i_barrier_config_enable,
+                    i_barrier_expected_mask, i_barrier_context_id, i_barrier_tag,
+                    i_barrier_release_event_enable, i_barrier_release_event_id} === 1'b1))) begin
                     barrier_config_legal = o_policy_valid &&
                         i_barrier_context_id == o_active_context_id &&
                         (!i_barrier_config_enable || i_barrier_expected_mask != '0) &&
@@ -467,8 +478,10 @@ module event_barrier #(
             arrival_event_space = 1'b0;
             next_arrived = '0;
 
-            if (( ^ {i_barrier_arrival_id, i_barrier_participant_id,
-                i_barrier_arrival_generation, i_barrier_arrival_context_id} !== 1'bx) &&
+            if (( (^ {i_barrier_arrival_id, i_barrier_participant_id, i_barrier_arrival_generation,
+                i_barrier_arrival_context_id} === 1'b0 || ^ {i_barrier_arrival_id,
+                i_barrier_participant_id, i_barrier_arrival_generation,
+                i_barrier_arrival_context_id} === 1'b1)) &&
                 operate && i_barrier_arrival_valid &&
                 32'(i_barrier_arrival_id) < B && participant_valid) begin
                 next_arrived = arrived[i_barrier_arrival_id] | participant_select;
@@ -650,10 +663,10 @@ module event_barrier #(
                     .o_q(stored_parity)
                 );
 
-                assign count_corrupt[e] = ( ^ counts[e] === 1'bx) ||
+                assign count_corrupt[e] = (!(^ counts[e] === 1'b0 || ^ counts[e] === 1'b1)) ||
                     ( ^ counts[e] !== stored_parity);
             end else begin : g_unprotected
-                assign count_corrupt[e] = ^ counts[e] === 1'bx;
+                assign count_corrupt[e] = !(^ counts[e] === 1'b0 || ^ counts[e] === 1'b1);
             end
             assign o_event_count[e*K+:K] = counts[e];
             assign o_event_pending[e] = counts[e] != '0;
@@ -688,7 +701,8 @@ module event_barrier #(
                 .o_corrupt(bank_corrupt)
             );
 
-            assign barrier_corrupt[b] = bank_corrupt || ( ^ arrived[b] === 1'bx) ||
+            assign barrier_corrupt[b] = bank_corrupt || (!(^ arrived[b] === 1'b0 ||
+                ^ arrived[b] === 1'b1)) ||
                 ((arrived[b] & ~ expected[b]) !== {P{1'b0}});
             wire unused_overflow;
             wire unused_underflow;
@@ -719,10 +733,12 @@ module event_barrier #(
                     .o_q(stored_parity)
                 );
 
-                assign generation_corrupt[b] = ( ^ generations[b] === 1'bx) ||
+                assign generation_corrupt[b] = (!(^ generations[b] === 1'b0 ||
+                    ^ generations[b] === 1'b1)) ||
                     ( ^ generations[b] !== stored_parity);
             end else begin : g_unprotected
-                assign generation_corrupt[b] = ^ generations[b] === 1'bx;
+                assign generation_corrupt[b] = !(^ generations[b] === 1'b0 ||
+                    ^ generations[b] === 1'b1);
             end
 
             assign o_barrier_arrived[b*P+:P] = arrived[b];

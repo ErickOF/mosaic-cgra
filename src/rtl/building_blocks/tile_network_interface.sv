@@ -289,7 +289,8 @@ module tile_network_interface #(
         wire run = i_rstb === 1'b1;
         wire reset_b = i_rstb !== 1'b0;
         wire flush = run && i_flush === 1'b1;
-        wire global_known = ^{i_drain, i_flush, i_config_valid, i_error_clear} !== 1'bx;
+        wire global_known = (^{i_drain, i_flush, i_config_valid, i_error_clear} === 1'b0 ||
+            ^{i_drain, i_flush, i_config_valid, i_error_clear} === 1'b1);
         wire active = run && i_flush === 1'b0 && global_known;
         wire [CONFIG_BITS-1:0] configuration_bits;
         configuration_t configuration;
@@ -297,8 +298,9 @@ module tile_network_interface #(
         wire [TX-1:0] enabled_tx = configuration.tx_enable;
         wire [RX-1:0] enabled_rx = configuration.rx_enable;
         wire configuration_accept = o_config_ready && i_config_valid === 1'b1;
-        wire configuration_known = ^{i_config_tx_enable, i_config_rx_enable,
-            i_config_context_check, i_config_context_id} !== 1'bx;
+        wire configuration_known = (^{i_config_tx_enable, i_config_rx_enable,
+            i_config_context_check, i_config_context_id} === 1'b0 || ^{i_config_tx_enable,
+            i_config_rx_enable, i_config_context_check, i_config_context_id} === 1'b1);
         wire configuration_good = configuration_accept && configuration_known;
         wire configuration_bad = configuration_accept && !configuration_known;
         configuration_t configuration_next;
@@ -469,7 +471,8 @@ module tile_network_interface #(
 
                 beat.data = data;
 
-                if (^{beat.keep, beat.metadata} === 1'bx) error = NI_ERR_UNKNOWN;
+                if (!(^{beat.keep, beat.metadata} === 1'b0 || ^{beat.keep,
+                    beat.metadata} === 1'b1)) error = NI_ERR_UNKNOWN;
                 else if (!enabled_tx[c]) error = NI_ERR_DISABLED;
                 else if (beat.keep == '0) error = NI_ERR_KEEP;
                 else if (32'(beat.metadata.traffic_class) >= CLASSES) error = NI_ERR_CLASS;
@@ -608,7 +611,8 @@ module tile_network_interface #(
 
             if (active && configured && NOC_FLOW_CONTROL == FLOW_CREDIT) begin
                 if (i_noc_tx_credit_valid === 1'b1) begin
-                    if (^{i_noc_tx_credit_vc, i_noc_tx_credit_epoch} === 1'bx)
+                    if (!(^{i_noc_tx_credit_vc, i_noc_tx_credit_epoch} === 1'b0 ||
+                        ^{i_noc_tx_credit_vc, i_noc_tx_credit_epoch} === 1'b1))
                         credit_error = NI_ERR_UNKNOWN;
                     else if (32'(i_noc_tx_credit_vc) >= V) credit_error = NI_ERR_VC;
                     else if (i_noc_tx_credit_epoch != epoch) credit_error = NI_ERR_EPOCH;
@@ -669,9 +673,11 @@ module tile_network_interface #(
             incoming.metadata.user_metadata = i_noc_rx_user_metadata;
             incoming.metadata.error = i_noc_rx_error;
             incoming.metadata.epoch = i_noc_rx_epoch;
-            incoming_known = ^{incoming.keep, incoming.head, incoming.tail,
-                incoming.fragment_index, incoming.metadata} !== 1'bx;
-            incoming_vc_valid = ^i_noc_rx_vc !== 1'bx && 32'(i_noc_rx_vc) < V;
+            incoming_known = (^{incoming.keep, incoming.head, incoming.tail,
+                incoming.fragment_index, incoming.metadata} === 1'b0 || ^{incoming.keep,
+                incoming.head, incoming.tail, incoming.fragment_index, incoming.metadata} === 1'b1);
+            incoming_vc_valid = (^i_noc_rx_vc === 1'b0 || ^i_noc_rx_vc === 1'b1) &&
+                32'(i_noc_rx_vc) < V;
             incoming_stale = incoming_known && incoming.metadata.epoch != epoch;
             vc_push = '0;
             o_noc_rx_ready = 1'b0;
@@ -1139,7 +1145,8 @@ module tile_network_interface #(
 
                 if (operate && ((NOC_FLOW_CONTROL == FLOW_VALID_READY && o_noc_tx_valid &&
                     i_noc_tx_ready !== 1'b0 && i_noc_tx_ready !== 1'b1) ||
-                    ((^i_tile_rx_ready === 1'bx) && (|o_tile_rx_valid))) &&
+                    ((!(^i_tile_rx_ready === 1'b0 || ^i_tile_rx_ready === 1'b1)) &&
+                        (|o_tile_rx_valid))) &&
                     detected_error == NI_ERR_NONE) detected_error = NI_ERR_UNKNOWN;
             end
         end

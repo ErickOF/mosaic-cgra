@@ -990,7 +990,8 @@ module mst_body #(
     assign o_buffer_response_error = buffer_response.error;
     assign o_buffer_response_code = buffer_response.code;
     assign o_cancel_ready = run && SUPPORT_CANCELLATION == 1 &&!control.flushing &&
-        (^i_cancel_identity !== 1'bx) && cancel_identity.owner == i_owner &&
+        ((^i_cancel_identity === 1'b0 || ^i_cancel_identity === 1'b1)) &&
+            cancel_identity.owner == i_owner &&
         cancel_identity.kernel == i_kernel && cancel_identity.package_id ==
             context_snapshot.package_id &&
         cancel_identity.allocation == context_snapshot.allocation &&
@@ -2080,7 +2081,7 @@ module mst_body #(
 
                 if (h < H) a = active_records[h];
 
-                if (^tag === 1'bx ||!(h < NL) ||!a.live ||!a.launched ||
+                if (!(^tag === 1'b0 || ^tag === 1'b1) ||!(h < NL) ||!a.live ||!a.launched ||
                     a.descriptor.source.channel != CH'(p) || response_valid[h])
                     response_route_error = 1'b1;
                 else begin
@@ -2103,7 +2104,8 @@ module mst_body #(
 
                 if (h < H) a = active_records[h];
 
-                if (^tag === 1'bx ||!(h >= NL && h < H) ||!a.live ||!a.launched ||
+                if (!(^tag === 1'b0 || ^tag === 1'b1) ||!(h >= NL &&
+                    h < H) ||!a.live ||!a.launched ||
                     a.descriptor.destination.channel != CH'(p) || response_valid[h])
                     response_route_error = 1'b1;
                 else begin
@@ -2305,7 +2307,8 @@ module mst_body #(
             validation_next.valid = 1'b1;
             validation_next.context_id = o_body_validate_context_id;
             validation_next.version = o_body_validate_context_version;
-            validation_next.legal = (^o_body_validate_context_image !== 1'bx) &&
+            validation_next.legal = ((^o_body_validate_context_image === 1'b0 ||
+                ^o_body_validate_context_image === 1'b1)) &&
                 validation_context.schema == 1 && validation_context.loads != 0 &&
                 validation_context.stores != 0 &&
                 (!validation_context.automatic_command || incoming_code == MST_OK) &&
@@ -2370,7 +2373,8 @@ module mst_body #(
             logic legal;
             r = i_region_record;
             old = regions[i_region_index*RGW+:RGW];
-            legal = (^{i_region_index, i_region_record} !== 1'bx) &&
+            legal = ((^{i_region_index, i_region_record} === 1'b0 || ^{i_region_index,
+                i_region_record} === 1'b1)) &&
                 int'(i_region_index) < NR && r.space == MST_SPACE_SCRATCHPAD &&
                 r.base < r.limit && r.limit <= ((A + 1)'(1) << A) &&
                 r.base % MY == 0 && r.limit % MY == 0 && r.owner == i_owner &&
@@ -2401,7 +2405,8 @@ module mst_body #(
             old = buffers[i_buffer_index*BUW+:BUW];
             r = regions[b.region_id*RGW+:RGW];
             legal = SUPPORT_DOUBLE_BUFFER == 1 &&
-                (^{i_buffer_index, i_buffer_record} !== 1'bx) &&
+                ((^{i_buffer_index, i_buffer_record} === 1'b0 || ^{i_buffer_index,
+                    i_buffer_record} === 1'b1)) &&
                 int'(i_buffer_index) < NB && int'(b.region_id) < NR && r.valid &&
                 b.space == r.space && b.base >= r.base && b.limit <= r.limit &&
                 b.base < b.limit && b.owner == i_owner && b.kernel == r.kernel &&
@@ -2421,7 +2426,8 @@ module mst_body #(
             else begin
                 pulses[1] = 1'b1;
                 rejection_next.valid = 1'b1;
-                rejection_next.identity = (^incoming.identity === 1'bx) ? '0 : incoming.identity;
+                rejection_next.identity = (!(^incoming.identity === 1'b0 ||
+                    ^incoming.identity === 1'b1)) ? '0 : incoming.identity;
                 rejection_next.code = admission_code;
                 if (control.code == 0) control_next.code = admission_code;
             end
@@ -2439,7 +2445,8 @@ module mst_body #(
                 logic legal;
                 ev = o_body_event_in_payload[port_index*E+:EVENT_BITS];
                 state = event_next[ev.id];
-                legal = (^o_body_event_in_payload[port_index*E+:E] !== 1'bx) &&
+                legal = ((^o_body_event_in_payload[port_index*E+:E] === 1'b0 ||
+                    ^o_body_event_in_payload[port_index*E+:E] === 1'b1)) &&
                     ev.kind == tile_shell_pkg::EVENT_BODY && int'(ev.id) < NE &&
                     ev.context_id == o_body_context_id && ev.kernel == i_kernel &&
                     ev.identity.owner == i_owner && ev.identity.kernel == i_kernel &&

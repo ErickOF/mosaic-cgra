@@ -1911,6 +1911,8 @@ synth:
 		echo 'Set TECH_SETUP_TCL to a readable technology/library setup script.' >&2; exit 2; }
 	@command -v "$(DC_SHELL)" >/dev/null || { \
 		echo 'Design Compiler missing. Set DC_SHELL or add dc_shell to PATH.' >&2; exit 2; }
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/lint/presto_unknown_comparisons.py" \
+		$(foreach source,$(VERILOG_SOURCES),--source "$(abspath $(source))")
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/synth/prepare_build.py" \
 		--build "$(abspath $(SYNTH_BUILD))"
 ifeq ($(SYNTH_MODE),bottom-up)
@@ -1932,6 +1934,7 @@ endif
 .PHONY: rtl-forward-reference-check rtl-forward-reference-test \
 	rtl-presto-parameter-check rtl-presto-parameter-test \
 	rtl-presto-async-reset-check rtl-presto-async-reset-test \
+	rtl-presto-unknown-check rtl-presto-unknown-test \
 	rtl-presto-declaration-check rtl-presto-declaration-test rtl-presto-check rtl-presto-test
 rtl-forward-reference-check:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/lint/forward_references.py"
@@ -1957,11 +1960,17 @@ rtl-presto-declaration-check:
 rtl-presto-declaration-test:
 	@cd "$(PROJECT_ROOT)/flows/lint" && "$(PYTHON_BIN)" -m unittest -v test_presto_declarations.py
 
+rtl-presto-unknown-check:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/lint/presto_unknown_comparisons.py"
+
+rtl-presto-unknown-test:
+	@cd "$(PROJECT_ROOT)/flows/lint" && "$(PYTHON_BIN)" -m unittest -v test_presto_unknown_comparisons.py
+
 rtl-presto-check: rtl-presto-parameter-check rtl-presto-async-reset-check \
-	rtl-presto-declaration-check
+	rtl-presto-declaration-check rtl-presto-unknown-check
 
 rtl-presto-test: rtl-presto-parameter-test rtl-presto-async-reset-test \
-	rtl-presto-declaration-test
+	rtl-presto-declaration-test rtl-presto-unknown-test
 
 .PHONY: synth-campaign-plan synth-campaign synth-campaign-collect synth-campaign-test
 synth-campaign-plan:
@@ -2098,6 +2107,8 @@ help:
 		'make rtl-presto-async-reset-test  Test the PRESTO asynchronous-reset checker' \
 		'make rtl-presto-declaration-check  Reject PRESTO declaration-order and genvar collisions' \
 		'make rtl-presto-declaration-test  Test the PRESTO declaration checker' \
+		'make rtl-presto-unknown-check  Reject literal X/Z comparisons (ELAB-310)' \
+		'make rtl-presto-unknown-test  Check unknown comparisons and four-state guards' \
 		'make synth-campaign-plan  Write and validate the complete PPA campaign' \
 		'make synth-campaign TECH_SETUP_TCL=path.tcl  Run and collect the campaign' \
 		'make synth-campaign-collect  Reparse timing, power, and area reports' \

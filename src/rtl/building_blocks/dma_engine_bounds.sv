@@ -57,9 +57,10 @@ module dma_engine_bounds #(
         o_limit = '0;
 
         if (i_enable) begin
-            if (( ^ {i_mode, i_base, i_inner_count, i_outer_count, i_size} === 1'bx) ||
-                ((i_mode != 0) && ( ^ i_inner_stride === 1'bx)) ||
-                ((i_mode == 2) && ( ^ i_outer_stride === 1'bx)))
+            if ((!(^ {i_mode, i_base, i_inner_count, i_outer_count, i_size} === 1'b0 || ^ {i_mode,
+                i_base, i_inner_count, i_outer_count, i_size} === 1'b1)) ||
+                ((i_mode != 0) && (!(^ i_inner_stride === 1'b0 || ^ i_inner_stride === 1'b1))) ||
+                ((i_mode == 2) && (!(^ i_outer_stride === 1'b0 || ^ i_outer_stride === 1'b1))))
                 o_error = DMA_ERR_UNKNOWN;
             else if (i_mode == 3 || i_inner_count == 0 || i_outer_count == 0 ||
                      (i_mode != 2 && i_outer_count != 1) || unsupported_size)

@@ -212,9 +212,11 @@ module predicate_network_control #(
     wire integrity_bad = control_bad || candidate_bad || shadow_bad || active_bad ||
         graph_bad || i_integrity_bad;
     wire run = i_reset_n === 1'b1;
-    wire known_control = (^{i_enable, i_drain, i_flush, i_error_clear, i_cfg_prepare_valid,
-        i_cfg_commit_valid, i_cfg_abort, i_link_fault_valid, i_boundary_isolate,
-        i_test_enable, i_scan_enable, i_schedule_pause} !== 1'bx);
+    wire known_control = ((^{i_enable, i_drain, i_flush, i_error_clear, i_cfg_prepare_valid,
+        i_cfg_commit_valid, i_cfg_abort, i_link_fault_valid, i_boundary_isolate, i_test_enable,
+        i_scan_enable, i_schedule_pause} === 1'b0 || ^{i_enable, i_drain, i_flush, i_error_clear,
+        i_cfg_prepare_valid, i_cfg_commit_valid, i_cfg_abort, i_link_fault_valid,
+        i_boundary_isolate, i_test_enable, i_scan_enable, i_schedule_pause} === 1'b1));
     wire operating = q.phase == PRED_PHASE_READY || q.phase == PRED_PHASE_CHECK ||
         q.phase == PRED_PHASE_DEPTH;
     wire empty = i_all_idle && q.phase == PRED_PHASE_READY &&!q.flush_pending;
@@ -223,9 +225,11 @@ module predicate_network_control #(
     wire prepare_fire = i_cfg_prepare_valid === 1'b1 && o_cfg_prepare_ready;
     wire commit_fire = i_cfg_commit_valid === 1'b1 && o_cfg_commit_ready;
     wire fault_fire = i_link_fault_valid === 1'b1 && o_link_fault_ready;
-    wire known_image = (^{i_cfg_route_image, i_cfg_schedule_enable, i_cfg_schedule_period,
+    wire known_image = ((^{i_cfg_route_image, i_cfg_schedule_enable, i_cfg_schedule_period,
         i_cfg_schedule_slot_image, i_cfg_context_id, i_cfg_context_version, i_cfg_kernel_id,
-        i_cfg_epoch, i_cfg_route_proof_id} !== 1'bx);
+        i_cfg_epoch, i_cfg_route_proof_id} === 1'b0 || ^{i_cfg_route_image, i_cfg_schedule_enable,
+        i_cfg_schedule_period, i_cfg_schedule_slot_image, i_cfg_context_id, i_cfg_context_version,
+        i_cfg_kernel_id, i_cfg_epoch, i_cfg_route_proof_id} === 1'b1));
     logic [7:0] candidate_error;
     logic [RES-1:0] resolved;
     logic [RES*TW-1:0] resolved_counts;
@@ -513,7 +517,8 @@ module predicate_network_control #(
     assign o_link_fault_ready = SUPPORT_LINK_EXCLUSION && run && known_control &&
         q.phase == PRED_PHASE_READY &&!integrity_bad &&!q.flush_pending && i_flush === 1'b0 &&
         i_cfg_abort === 1'b0 && i_cfg_prepare_valid === 1'b0 && i_cfg_commit_valid === 1'b0 &&
-        (^i_link_fault_mask !== 1'bx) && (i_link_fault_mask & ~i_link_present) == 0 &&
+        ((^i_link_fault_mask === 1'b0 || ^i_link_fault_mask === 1'b1)) &&
+            (i_link_fault_mask & ~i_link_present) == 0 &&
         (i_all_idle || (faults & ~i_link_fault_mask) == 0);
     assign o_install = run && known_control && q.phase == PRED_PHASE_INSTALL &&
         !integrity_bad && i_flush === 1'b0 &&!q.flush_pending;

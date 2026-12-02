@@ -356,8 +356,8 @@ def build(d, g):
         low = p * 512
         wire(f"boundary_ok_{p}")
         m = f"i_boundary_metadata[{low}+:512]"
-        w.assign(f"boundary_ok_{p}", f"(^{m} !== 1'bx) && "
-            f"(^{m} !== 1'bx) && i_boundary_metadata[{low}+:8] == context_id && "
+        w.assign(f"boundary_ok_{p}", f"(^{m} === 1'b0 || ^{m} === 1'b1) && "
+            f"i_boundary_metadata[{low}+:8] == context_id && "
             f"i_boundary_metadata[{low+8}+:16] == mesh_o_active_context_version && "
             f"i_boundary_metadata[{low+24}+:16] == kernel && "
             f"i_boundary_metadata[{low+40}+:4] == epoch && "

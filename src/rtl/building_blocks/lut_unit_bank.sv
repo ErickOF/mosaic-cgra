@@ -88,7 +88,7 @@ module lut_unit_bank #(
             assign o_bad[port_index] = i_read[port_index] &&
                 (((|errors[port_index]) !== 1'b0) ||
                 ($countones(corrections[port_index]) > 1) ||
-                ( ^ decoded[port_index] === 1'bx));
+                (!(^ decoded[port_index] === 1'b0 || ^ decoded[port_index] === 1'b1)));
         end
     end else if (PROTECTION == 1) begin : g_parity
         wire unused_encoded;
@@ -129,7 +129,7 @@ module lut_unit_bank #(
             assign decoded[port_index] = received[port_index];
             assign o_corrected[port_index] = 1'b0;
             assign o_bad[port_index] = i_read[port_index] &&
-                ( ^ received[port_index] === 1'bx);
+                (!(^ received[port_index] === 1'b0 || ^ received[port_index] === 1'b1));
         end
     end
 endmodule

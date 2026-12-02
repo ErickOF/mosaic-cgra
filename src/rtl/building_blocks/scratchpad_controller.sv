@@ -333,11 +333,14 @@ module scratchpad_controller #(
                 local_error[c] = MEM_ERR_NONE;
 
                 if (i_client_req_valid[c] === 1'b1) begin
-                    if ((^{i_client_req_write[c],
+                    if ((!(^{i_client_req_write[c],
                         i_client_req_address[c*GLOBAL_ADDR_WIDTH+:GLOBAL_ADDR_WIDTH],
                         i_client_req_size_log2[c*SIZE_WIDTH+:SIZE_WIDTH],
-                        i_client_req_tag[c*T+:T]} === 1'bx) ||
-                        (i_client_req_write[c] === 1'b1 && ^strobe === 1'bx))
+                        i_client_req_tag[c*T+:T]} === 1'b0 || ^{i_client_req_write[c],
+                        i_client_req_address[c*GLOBAL_ADDR_WIDTH+:GLOBAL_ADDR_WIDTH],
+                        i_client_req_size_log2[c*SIZE_WIDTH+:SIZE_WIDTH],
+                        i_client_req_tag[c*T+:T]} === 1'b1)) ||
+                        (i_client_req_write[c] === 1'b1 && !(^strobe === 1'b0 || ^strobe === 1'b1)))
                         local_error[c] = MEM_ERR_UNKNOWN_CONTROL;
                     else if (address >= TOTAL_CAPACITY_BYTES)
                         local_error[c] = MEM_ERR_ADDRESS_RANGE;
@@ -472,7 +475,7 @@ module scratchpad_controller #(
                 response_slot[b] = '0;
 
                 if (i_bank_rsp_valid[b] === 1'b1) begin
-                    if (^tag === 1'bx) response_error[b] = CTRL_ERR_UNKNOWN_TAG;
+                    if (!(^tag === 1'b0 || ^tag === 1'b1)) response_error[b] = CTRL_ERR_UNKNOWN_TAG;
                     else begin
                         response_client[b] = tag[BANK_TAG_WIDTH-1:CLIENT_SLOT_WIDTH];
                         response_slot[b] = tag[CLIENT_SLOT_WIDTH-1:0];
@@ -491,8 +494,10 @@ module scratchpad_controller #(
                                 response_error[b] = CTRL_ERR_BANK;
                             else if (i_bank_rsp_write[b] !== saved.write)
                                 response_error[b] = CTRL_ERR_OPERATION;
-                            else if ((^{i_bank_rsp_error[b], code, i_bank_rsp_corrected[b],
-                                i_bank_rsp_uncorrectable[b]} === 1'bx) ||
+                            else if ((!(^{i_bank_rsp_error[b], code, i_bank_rsp_corrected[b],
+                                i_bank_rsp_uncorrectable[b]} === 1'b0 || ^{i_bank_rsp_error[b],
+                                code, i_bank_rsp_corrected[b],
+                                i_bank_rsp_uncorrectable[b]} === 1'b1)) ||
                                 code > scratchpad_bank_pkg::BANK_ERR_INTERNAL_PROTOCOL ||
                                 (i_bank_rsp_corrected[b] && i_bank_rsp_uncorrectable[b]) ||
                                 (i_bank_rsp_error[b] != (code != 0)) ||
@@ -625,7 +630,8 @@ module scratchpad_controller #(
                 run ? occupancy[c] : {CLIENT_OCCUPANCY_WIDTH{1'b0}};
 
             always_comb begin
-                allocation_metadata.tag = ^i_client_req_tag[c*T+:T] === 1'bx ?
+                allocation_metadata.tag = !(^i_client_req_tag[c*T+:T] === 1'b0 ||
+                    ^i_client_req_tag[c*T+:T] === 1'b1) ?
                     '0 : i_client_req_tag[c*T+:T];
                 allocation_metadata.write = i_client_req_write[c] === 1'b1;
                 allocation_metadata.bank = mapped_bank[c];

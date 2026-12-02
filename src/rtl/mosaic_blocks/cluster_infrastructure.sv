@@ -209,8 +209,9 @@ module cluster_infrastructure #(
     always @* begin
         code = SHELL_OK;
 
-        if (^{i_cfg_request_command, i_cfg_request_context_id, i_cfg_request_owner_id,
-            i_cfg_request_tag} === 1'bx) code = SHELL_ERR_UNKNOWN;
+        if (!(^{i_cfg_request_command, i_cfg_request_context_id, i_cfg_request_owner_id,
+            i_cfg_request_tag} === 1'b0 || ^{i_cfg_request_command, i_cfg_request_context_id,
+            i_cfg_request_owner_id, i_cfg_request_tag} === 1'b1)) code = SHELL_ERR_UNKNOWN;
         else if (!valid_index) code = SHELL_ERR_CONTEXT;
         else if (image_bad[selected]) code = SHELL_ERR_CRC;
         else if (i_cfg_request_owner_id != i_owner_id) code = SHELL_ERR_OWNER;
@@ -220,7 +221,8 @@ module cluster_infrastructure #(
         else if (i_cfg_request_command == CFG_WRITE || i_cfg_request_command == CFG_READ) begin
             if (int'(i_cfg_request_word_index) >= N) code = SHELL_ERR_WORD;
             else if (i_cfg_request_command == CFG_WRITE &&
-                ^{i_cfg_request_write_data, i_cfg_request_write_strobe} === 1'bx)
+                !(^{i_cfg_request_write_data, i_cfg_request_write_strobe} === 1'b0 ||
+                    ^{i_cfg_request_write_data, i_cfg_request_write_strobe} === 1'b1))
                 code = SHELL_ERR_UNKNOWN;
             else if (i_cfg_request_command == CFG_WRITE && &version) code = SHELL_ERR_VERSION;
         end else if (i_cfg_request_command == CFG_VALIDATE) begin

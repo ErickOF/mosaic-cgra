@@ -126,7 +126,7 @@ module context_memory #(
                 o_read_data[port_index*CONTEXT_WIDTH+:CONTEXT_WIDTH] = '0;
                 o_read_valid[port_index] = 1'b0;
                 if (i_read_enable[port_index] === 1'b1) begin
-                    if (^address === 1'bx) begin
+                    if (!(^address === 1'b0 || ^address === 1'b1)) begin
                         o_read_data[port_index*CONTEXT_WIDTH+:CONTEXT_WIDTH] = 'x;
                         o_read_valid[port_index] = 1'bx;
                     end else if (int'(address) < CONTEXT_DEPTH) begin

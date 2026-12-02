@@ -366,8 +366,9 @@ module vct #(
     wire body_debug_error;
     wire body_debug_accept = i_debug_request_valid === 1'b1 && body_debug_select &&
         !body_debug_valid &&!shell_debug_response && i_rstb === 1'b1;
-    wire body_debug_authorized = (^ {i_debug_request_owner_id, i_debug_request_privileged,
-        i_debug_request_write} !== 1'bx) && i_debug_request_write === 1'b0 &&
+    wire body_debug_authorized = ((^ {i_debug_request_owner_id, i_debug_request_privileged,
+        i_debug_request_write} === 1'b0 || ^ {i_debug_request_owner_id, i_debug_request_privileged,
+        i_debug_request_write} === 1'b1)) && i_debug_request_write === 1'b0 &&
         (i_debug_request_privileged === 1'b1 ||
         i_debug_request_owner_id == o_status_owner_id);
     wire body_debug_consume = i_rstb === 1'b1 && body_debug_valid &&

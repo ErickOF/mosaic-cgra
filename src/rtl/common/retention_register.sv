@@ -56,7 +56,7 @@ module retention_register #(
                 end else begin
                     // Unknown power-management controls invalidate the
                     // portable context instead of silently choosing hold.
-                    if (^{i_save, i_restore} === 1'bx) begin
+                    if (!(^{i_save, i_restore} === 1'b0 || ^{i_save, i_restore} === 1'b1)) begin
                         o_q <= 'x;
                         retained_image <= 'x;
                     end else if (i_restore) begin
@@ -82,7 +82,7 @@ module retention_register #(
                         retained_image <= RESET_VALUE;
                     end
                     1'b1: begin
-                        if (^{i_save, i_restore} === 1'bx) begin
+                        if (!(^{i_save, i_restore} === 1'b0 || ^{i_save, i_restore} === 1'b1)) begin
                             o_q <= 'x;
                             retained_image <= 'x;
                         end else if (i_restore) begin

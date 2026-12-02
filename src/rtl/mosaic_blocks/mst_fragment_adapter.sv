@@ -390,7 +390,8 @@ module mst_fragment_adapter #(
             window_data = x.window_data;
             active_unknown = 1'b0;
 
-            if ((^{i_response_tag, i_response_identity, i_response_error} === 1'bx) ||
+            if ((!(^{i_response_tag, i_response_identity, i_response_error} === 1'b0 ||
+                ^{i_response_tag, i_response_identity, i_response_error} === 1'b1)) ||
                 s >= N || f >= int'(p.count) ||!x.allocated ||
                 i_response_tag[FI+SI+:SG] != x.generation ||
                 i_response_tag[FI+SI+SG+:EP] != i_epoch || i_response_identity != i_identity ||
@@ -400,7 +401,7 @@ module mst_fragment_adapter #(
                 x.returned = x.returned | (F'(1) << f);
 
                 if (WRITE == 1) begin
-                    if (^i_response_committed === 1'bx ||
+                    if (!(^i_response_committed === 1'b0 || ^i_response_committed === 1'b1) ||
                         int'(i_response_committed) > int'(p.useful) ||
                         (!i_response_error && int'(i_response_committed) != int'(p.useful)))
                         n.error = MST_ERR_TAG;
@@ -410,7 +411,8 @@ module mst_fragment_adapter #(
                         if (128'(p.address) + 128'(b) >= 128'(x.address) &&
                             128'(p.address) + 128'(b) < 128'(x.address) + (128'd1 << x.size)) begin
 
-                            if (^i_response_data[b*8+:8] === 1'bx) active_unknown = 1'b1;
+                            if (!(^i_response_data[b*8+:8] === 1'b0 ||
+                                ^i_response_data[b*8+:8] === 1'b1)) active_unknown = 1'b1;
                             else begin
                                 int byte_offset;
                                 byte_offset = int'(128'(p.address) - 128'(x.address) / Y * Y);

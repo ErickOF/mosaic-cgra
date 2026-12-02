@@ -333,8 +333,10 @@ module polynomial_unit #(
         logic [14:0] next_events;
         wire reset_b = i_rstb !== 1'b0;
         wire clock_enabled = i_rstb === 1'b1;
-        wire controls_known = ( ^ {i_flush, i_drain, i_error_clear, i_request_valid,
-            i_result_ready, i_program_valid, i_program_response_ready} !== 1'bx);
+        wire controls_known = ( (^ {i_flush, i_drain, i_error_clear, i_request_valid,
+            i_result_ready, i_program_valid, i_program_response_ready} === 1'b0 || ^ {i_flush,
+            i_drain, i_error_clear, i_request_valid, i_result_ready, i_program_valid,
+            i_program_response_ready} === 1'b1));
         wire running = clock_enabled && controls_known && (i_flush === 1'b0);
         wire flushing = clock_enabled && (i_flush === 1'b1);
         wire raw_corrupt = (|bank_corrupt) || (|ownership_bad) || (|pipe_corrupt) ||
@@ -359,9 +361,9 @@ module polynomial_unit #(
             i_program_command == POLY_PROGRAM_INVALIDATE;
         wire program_candidate = running && healthy && program_ready && program_known &&
             ((i_drain === 1'b0) || evaluation_empty);
-        wire request_bank_known = ( ^ i_request_bank !== 1'bx) &&
+        wire request_bank_known = ( (^ i_request_bank === 1'b0 || ^ i_request_bank === 1'b1)) &&
             (32'(i_request_bank) < B);
-        wire program_bank_known = ( ^ i_program_bank !== 1'bx) &&
+        wire program_bank_known = ( (^ i_program_bank === 1'b0 || ^ i_program_bank === 1'b1)) &&
             (32'(i_program_bank) < B);
 
         // Global diagnostics do not reset or rewrite coefficient payloads.
@@ -865,8 +867,9 @@ module polynomial_unit #(
         end
 
         always_comb begin : request_policy
-            request_known = ( ^ {i_request_x, i_request_bank, i_request_predicate,
-                i_request_context_id, i_request_tag} !== 1'bx);
+            request_known = ( (^ {i_request_x, i_request_bank, i_request_predicate,
+                i_request_context_id, i_request_tag} === 1'b0 || ^ {i_request_x, i_request_bank,
+                i_request_predicate, i_request_context_id, i_request_tag} === 1'b1));
             request_bank = request_bank_known ? bank_records[i_request_bank] : '0;
             request_packet = '0;
             request_packet.bank = i_request_bank;
@@ -919,10 +922,14 @@ module polynomial_unit #(
 
         always_comb begin : program_policy
             logic covered;
-            program_known = ( ^ {i_program_command, i_program_bank,
-                i_program_coefficient_index, i_program_coefficient_data, i_program_degree,
-                i_program_x_min, i_program_x_max, i_program_range_policy, i_program_round_mode,
-                i_program_result_shift, i_program_polynomial_id, i_program_quality_id} !== 1'bx);
+            program_known = ( (^ {i_program_command, i_program_bank, i_program_coefficient_index,
+                i_program_coefficient_data, i_program_degree, i_program_x_min, i_program_x_max,
+                i_program_range_policy, i_program_round_mode, i_program_result_shift,
+                i_program_polynomial_id, i_program_quality_id} === 1'b0 || ^ {i_program_command,
+                i_program_bank, i_program_coefficient_index, i_program_coefficient_data,
+                i_program_degree, i_program_x_min, i_program_x_max, i_program_range_policy,
+                i_program_round_mode, i_program_result_shift, i_program_polynomial_id,
+                i_program_quality_id} === 1'b1));
             program_bank = program_bank_known ? bank_records[i_program_bank] : '0;
             covered = 1'b1;
 
@@ -1086,8 +1093,10 @@ module polynomial_unit #(
                     detected = POLY_ERR_COEFFICIENT;
             end
 
-            if ( ^ {i_rstb, i_flush, i_drain, i_error_clear, i_request_valid, i_result_ready,
-                i_program_valid, i_program_response_ready} === 1'bx ||
+            if (!(^ {i_rstb, i_flush, i_drain, i_error_clear, i_request_valid, i_result_ready,
+                i_program_valid, i_program_response_ready} === 1'b0 || ^ {i_rstb, i_flush, i_drain,
+                i_error_clear, i_request_valid, i_result_ready, i_program_valid,
+                i_program_response_ready} === 1'b1) ||
                 ((i_request_valid === 1'b1) && !request_known) ||
                 ((i_program_valid === 1'b1) && !program_known))
                 detected = POLY_ERR_UNKNOWN;

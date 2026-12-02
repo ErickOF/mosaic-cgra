@@ -98,8 +98,9 @@ module mst_element_converter #(
 
     assign o_ready = |(ready & selected);
     assign o_valid = |valid;
-    assign o_error = (|bad) || (i_valid && (^ {i_source_log2, i_destination_log2,
-        i_lane_log2, i_signed, i_saturate, i_reverse} === 1'bx));
+    assign o_error = (|bad) || (i_valid && (!(^ {i_source_log2, i_destination_log2, i_lane_log2,
+        i_signed, i_saturate, i_reverse} === 1'b0 || ^ {i_source_log2, i_destination_log2,
+        i_lane_log2, i_signed, i_saturate, i_reverse} === 1'b1)));
 
     always @* begin
         o_data = '0;

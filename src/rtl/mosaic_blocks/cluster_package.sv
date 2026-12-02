@@ -84,7 +84,7 @@ module cluster_package #(
     );
 
     assign o_package_ready = i_rstb === 1'b1 && i_enable &&!bad &&!q.response &&!q.locked &&
-        (^i_package_tag !== 1'bx);
+        ((^i_package_tag === 1'b0 || ^i_package_tag === 1'b1));
     assign o_package_response_valid = i_rstb === 1'b1 &&!bad && q.response;
     assign o_package_response_error_code = q.code;
     assign o_package_response_tag = q.tag;
@@ -100,11 +100,16 @@ module cluster_package #(
     always @* begin
         code = CLUSTER_OK;
 
-        if (^{i_package_owner_id, i_package_kernel_id, i_package_id, i_package_context_id,
+        if (!(^{i_package_owner_id, i_package_kernel_id, i_package_id, i_package_context_id,
             i_package_allocation_generation, i_package_architecture_hash, i_package_topology_id,
             i_package_contract_version, i_package_requirements, i_package_resource_mask,
             i_package_endpoint_mask, i_package_context_versions, i_package_image_crcs,
-            i_package_epoch, i_package_suspend_safe, i_package_tag} === 1'bx)
+            i_package_epoch, i_package_suspend_safe, i_package_tag} === 1'b0 ||
+            ^{i_package_owner_id, i_package_kernel_id, i_package_id, i_package_context_id,
+            i_package_allocation_generation, i_package_architecture_hash, i_package_topology_id,
+            i_package_contract_version, i_package_requirements, i_package_resource_mask,
+            i_package_endpoint_mask, i_package_context_versions, i_package_image_crcs,
+            i_package_epoch, i_package_suspend_safe, i_package_tag} === 1'b1))
             code = CLUSTER_ERR_UNKNOWN;
         else if (i_package_owner_id != i_owner_id || i_package_kernel_id != i_kernel_id ||
             i_package_allocation_generation != i_allocation_generation) code = CLUSTER_ERR_OWNER;

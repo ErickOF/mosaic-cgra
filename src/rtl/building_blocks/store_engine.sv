@@ -250,9 +250,12 @@ module store_engine #(
             if (config_accept) begin
                 alignment = W'(({{W{1'b0}}, 1'b1} << i_element_size_log2) - 1'b1);
 
-                if ( ^ {i_mode, i_base_address, i_inner_count, i_outer_count,
-                    i_inner_stride, i_outer_stride, i_element_size_log2, i_address_space,
-                    i_channel_id, i_context_id, i_expect_end_of_stream} === 1'bx)
+                if (!(^ {i_mode, i_base_address, i_inner_count, i_outer_count, i_inner_stride,
+                    i_outer_stride, i_element_size_log2, i_address_space, i_channel_id,
+                    i_context_id, i_expect_end_of_stream} === 1'b0 || ^ {i_mode, i_base_address,
+                    i_inner_count, i_outer_count, i_inner_stride, i_outer_stride,
+                    i_element_size_log2, i_address_space, i_channel_id, i_context_id,
+                    i_expect_end_of_stream} === 1'b1))
                     descriptor_error = STORE_ERR_DESCRIPTOR_UNKNOWN;
                 else if (i_mode == 2'b11) descriptor_error = STORE_ERR_MODE;
                 else if (i_inner_count == '0) descriptor_error = STORE_ERR_INNER_COUNT;
@@ -339,9 +342,11 @@ module store_engine #(
             stream_error = STORE_ERR_NONE;
 
             if (presented) begin
-                if (^{i_stream_keep, i_stream_first, i_stream_last, i_stream_row_first,
-                    i_stream_row_last, i_stream_end_of_stream, i_stream_error,
-                    i_stream_channel_id, i_stream_context_id} === 1'bx)
+                if (!(^{i_stream_keep, i_stream_first, i_stream_last, i_stream_row_first,
+                    i_stream_row_last, i_stream_end_of_stream, i_stream_error, i_stream_channel_id,
+                    i_stream_context_id} === 1'b0 || ^{i_stream_keep, i_stream_first, i_stream_last,
+                    i_stream_row_first, i_stream_row_last, i_stream_end_of_stream, i_stream_error,
+                    i_stream_channel_id, i_stream_context_id} === 1'b1))
                     stream_error = STORE_ERR_STREAM_UNKNOWN;
                 else if (i_stream_error) stream_error = STORE_ERR_STREAM_UPSTREAM;
                 else if (i_stream_context_id != agu_context)
@@ -380,7 +385,8 @@ module store_engine #(
             response_error = STORE_ERR_NONE;
 
             if (response_accept) begin
-                if (^{i_mem_rsp_tag, i_mem_rsp_error} === 1'bx)
+                if (!(^{i_mem_rsp_tag, i_mem_rsp_error} === 1'b0 || ^{i_mem_rsp_tag,
+                    i_mem_rsp_error} === 1'b1))
                     response_error = STORE_ERR_RESPONSE_UNKNOWN;
                 else if (!response_tag_valid) response_error = STORE_ERR_TAG_RANGE;
                 else if (!allocated[i_mem_rsp_tag]) response_error = STORE_ERR_TAG_UNALLOCATED;

@@ -59,7 +59,7 @@ module sram_wrapper #(
         wire [TAG_BITS-1:0] read_tag [LATENCY+1];
         wire [DATA_BITS-1:0] backend_rdata;
         wire backend_enable = accepted && (!i_req_write ||
-            ((^i_req_wmask !== 1'bx) && ((|i_req_wmask) === 1'b1)));
+            (((^i_req_wmask === 1'b0 || ^i_req_wmask === 1'b1)) && ((|i_req_wmask) === 1'b1)));
         wire backend_write = backend_enable && i_req_write;
         wire [ADDR_WIDTH-1:0] backend_addr;
         wire [DATA_BITS-1:0] backend_wdata;

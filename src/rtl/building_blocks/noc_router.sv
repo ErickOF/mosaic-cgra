@@ -820,8 +820,9 @@ module noc_router #(
             /* verilator lint_off UNUSEDSIGNAL */
             port_state_t other;
             /* verilator lint_on UNUSEDSIGNAL */
-            configuration_legal = ( ^ {i_config_port_enable,
-                i_config_fault_port_mask} !== 1'bx) && i_config_port_enable[0] &&
+            configuration_legal = ( (^ {i_config_port_enable, i_config_fault_port_mask} === 1'b0 ||
+                ^ {i_config_port_enable, i_config_fault_port_mask} === 1'b1)) &&
+                i_config_port_enable[0] &&
                 !i_config_fault_port_mask[0];
             live_fatal = configuration_corrupt || errors_corrupt || (|port_corrupt) ||
                 (|frame_corrupt) || (|discard_corrupt) || (|queue_ownership_bad) ||
@@ -831,8 +832,9 @@ module noc_router #(
             for (int k = 0; k < COUNT; k++) begin
                 fs = frame[k];
 
-                if (( ^ frame[k] === 1'bx) ||
-                    (queue_valid[k] && ( ^ queue_head[k] === 1'bx))) live_fatal = 1'b1;
+                if ((!(^ frame[k] === 1'b0 || ^ frame[k] === 1'b1)) ||
+                    (queue_valid[k] && (!(^ queue_head[k] === 1'b0 ||
+                        ^ queue_head[k] === 1'b1)))) live_fatal = 1'b1;
 
                 if (FLOW_CONTROL == 32'(FLOW_CREDIT) && credit_out_of_range({1'b0, credits[k]}))
                     live_fatal = 1'b1;
@@ -1203,7 +1205,7 @@ module noc_router #(
             for (int p = 0; p < 5; p++) begin
                 f = incoming[p];
                 v = int'(f.vc);
-                known_flit = ( ^ incoming[p] !== 1'bx);
+                known_flit = ( (^ incoming[p] === 1'b0 || ^ incoming[p] === 1'b1));
                 accepted = 1'b0;
 
                 if (running && usable[p] && (i_in_valid[p] === 1'b1)) begin
@@ -1419,7 +1421,8 @@ module noc_router #(
 
                 if (running && FLOW_CONTROL == 32'(FLOW_CREDIT) && usable[p] &&
                     (i_out_credit_valid[p] === 1'b1) &&
-                    ( ^ {i_out_credit_vc[p*VW+:VW], i_out_credit_epoch[p*E+:E]} !== 1'bx) &&
+                    ( (^ {i_out_credit_vc[p*VW+:VW], i_out_credit_epoch[p*E+:E]} === 1'b0 ||
+                        ^ {i_out_credit_vc[p*VW+:VW], i_out_credit_epoch[p*E+:E]} === 1'b1)) &&
                     vc < V && i_out_credit_epoch[p*E+:E] == o_link_epoch[p*E+:E] &&
                     (32'(credits[p*V+vc]) < CREDITS || credit_launch[p*V+vc]))
                     credit_return[p*V+vc] = 1'b1;
@@ -1431,12 +1434,15 @@ module noc_router #(
             flit_t f;
             /* verilator lint_on UNUSEDSIGNAL */
             int vc;
-            unknown_control = ( ^ {i_rstb, i_flush, i_drain, i_error_clear,
-                i_config_valid, i_in_valid} === 1'bx);
+            unknown_control = (!(^ {i_rstb, i_flush, i_drain, i_error_clear, i_config_valid,
+                i_in_valid} === 1'b0 || ^ {i_rstb, i_flush, i_drain, i_error_clear, i_config_valid,
+                i_in_valid} === 1'b1));
 
             if (FLOW_CONTROL == 32'(FLOW_CREDIT))
-                unknown_control = unknown_control || ( ^ i_out_credit_valid === 1'bx);
-            else unknown_control = unknown_control || ( ^ i_out_ready === 1'bx);
+                unknown_control = unknown_control || (!(^ i_out_credit_valid === 1'b0 ||
+                    ^ i_out_credit_valid === 1'b1));
+            else unknown_control = unknown_control || (!(^ i_out_ready === 1'b0 ||
+                ^ i_out_ready === 1'b1));
 
             fault_event = live_fatal;
             detected_error = live_fatal ? ROUTER_ERR_OWNERSHIP : ROUTER_ERR_NONE;
@@ -1457,7 +1463,7 @@ module noc_router #(
                 end
 
                 if (running && usable[p] && (i_in_valid[p] === 1'b1)) begin
-                    if ( ^ incoming[p] === 1'bx) unknown_control = 1'b1;
+                    if (!(^ incoming[p] === 1'b0 || ^ incoming[p] === 1'b1)) unknown_control = 1'b1;
                     else if (vc >= V || sink_input[p]) begin
                         fault_event = 1'b1;
 
@@ -1475,7 +1481,8 @@ module noc_router #(
                     (i_out_credit_valid[p] === 1'b1)) begin
                     vc = int'(i_out_credit_vc[p*VW+:VW]);
 
-                    if ( ^ {i_out_credit_vc[p*VW+:VW], i_out_credit_epoch[p*E+:E]} === 1'bx)
+                    if (!(^ {i_out_credit_vc[p*VW+:VW], i_out_credit_epoch[p*E+:E]} === 1'b0 ||
+                        ^ {i_out_credit_vc[p*VW+:VW], i_out_credit_epoch[p*E+:E]} === 1'b1))
                         unknown_control = 1'b1;
                     else if (!usable[p] || vc >= V || !credit_return[p*V+vc]) begin
                         fault_event = 1'b1;

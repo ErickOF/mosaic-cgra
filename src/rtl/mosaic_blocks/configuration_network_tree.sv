@@ -154,7 +154,8 @@ module configuration_network_tree #(
             for (genvar k = 0; k < BRANCH; k++) begin : g_child
                 localparam int NODE = child(n, k);
                 localparam logic [ENDPOINTS-1:0] MASK = NODE < TOTAL ? route(NODE) : '0;
-                assign selected[k] = (^fd[n][DESTINATION_OFFSET+:ENDPOINTS] !== 1'bx) &&
+                assign selected[k] = ((^fd[n][DESTINATION_OFFSET+:ENDPOINTS] === 1'b0 ||
+                    ^fd[n][DESTINATION_OFFSET+:ENDPOINTS] === 1'b1)) &&
                     (|(fd[n][DESTINATION_OFFSET+:ENDPOINTS] & MASK));
 
                 if (NODE < TOTAL && MASK != 0) begin : g_present

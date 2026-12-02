@@ -156,7 +156,7 @@ module context_sequencer #(
         end
 
         function automatic bit address_ok(input logic [ADDR_WIDTH-1:0] address);
-            address_ok = (^address !== 1'bx) &&
+            address_ok = ((^address === 1'b0 || ^address === 1'b1)) &&
                          {1'b0, address} < (ADDR_WIDTH + 1)'(STORAGE_DEPTH);
         endfunction
 
@@ -192,7 +192,8 @@ module context_sequencer #(
                     if (HAS_LOOP == 0) transition_error = SEQ_ERR_TRANSITION;
                     else if (loop_active && (loop_owner != active_context || loop_remaining == '0))
                         transition_error = SEQ_ERR_LOOP;
-                    else if (!loop_active && ((^i_loop_count === 1'bx) || i_loop_count == '0))
+                    else if (!loop_active && ((!(^i_loop_count === 1'b0 ||
+                        ^i_loop_count === 1'b1)) || i_loop_count == '0))
                         transition_error = SEQ_ERR_LOOP;
                     else if ((loop_active && remaining_repeat) || (!loop_active && configured_repeat)) begin
                         if (!address_ok(i_transition_target)) transition_error = SEQ_ERR_ADDRESS;
@@ -278,11 +279,16 @@ module context_sequencer #(
                 i_stop_request === 1'b1 || suspend_command === 1'b1 || switch_command === 1'b1;
             detected_error = SEQ_ERR_NONE;
             if (i_rstb !== 1'b0) begin
-                if (i_rstb !== 1'b1 || (^commands === 1'bx) || (^i_step_accepted === 1'bx)) detected_error = SEQ_ERR_PROTOCOL;
+                if (i_rstb !== 1'b1 || (!(^commands === 1'b0 || ^commands === 1'b1)) ||
+                    (!(^i_step_accepted === 1'b0 || ^i_step_accepted === 1'b1))) detected_error =
+                    SEQ_ERR_PROTOCOL;
                 else if ((commands & (commands - 6'd1)) != 0 || !command_legal) detected_error = SEQ_ERR_COMMAND;
-                else if ((o_active_read_enable && (^i_active_context_valid === 1'bx)) ||
-                         (o_candidate_read_enable && (^i_candidate_context_valid === 1'bx)) ||
-                         (safe_required && (^i_safe_point === 1'bx))) detected_error = SEQ_ERR_PROTOCOL;
+                else if ((o_active_read_enable && (!(^i_active_context_valid === 1'b0 ||
+                    ^i_active_context_valid === 1'b1))) ||
+                         (o_candidate_read_enable && (!(^i_candidate_context_valid === 1'b0 ||
+                             ^i_candidate_context_valid === 1'b1))) ||
+                         (safe_required && (!(^i_safe_point === 1'b0 ||
+                             ^i_safe_point === 1'b1)))) detected_error = SEQ_ERR_PROTOCOL;
                 else if (state == ACTIVE && i_active_context_valid === 1'b0) detected_error = SEQ_ERR_ACTIVE_INVALID;
                 else if (i_step_accepted && !o_context_enable) detected_error = SEQ_ERR_PROTOCOL;
                 else if ((i_start_enable && !address_ok(i_start_context)) ||

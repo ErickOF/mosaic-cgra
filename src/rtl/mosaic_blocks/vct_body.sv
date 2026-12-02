@@ -360,7 +360,8 @@ module vct_body #(
         expected = c.result_format;
         slices = lane_width(c.result_format) / WRITE_SLICE_WIDTH;
 
-        if (^image === 1'bx || image >> CW != 0 || c.schema != 1 || c.fu > VCT_PASS)
+        if (!(^image === 1'b0 || ^image === 1'b1) || image >> CW != 0 || c.schema != 1 ||
+            c.fu > VCT_PASS)
             return 1'b0;
 
         if (c.fu >= VCT_DOT && c.opcode != 0) return 1'b0;
@@ -752,7 +753,8 @@ module vct_body #(
         {LN{1'b0}}) ^ {LN{ctx.predicate_invert}};
     wire predicate_ready = mask_ready && (ctx.predicate_mode == VCT_PRED_EXTERNAL ?
         o_body_predicate_in_valid[0] === 1'b1 &&
-        (^(predicate_value & candidate_mask) !== 1'bx) :
+        ((^(predicate_value & candidate_mask) === 1'b0 ||
+            ^(predicate_value & candidate_mask) === 1'b1)) :
         ctx.predicate_mode != VCT_PRED_LOCAL ||
         ((predicate_valid[ctx.predicate_read] & candidate_mask) === candidate_mask));
     wire [LN-1:0] effective_mask;
@@ -1141,7 +1143,7 @@ module vct_body #(
     logic [LN-1:0] checked_lanes;
 
     always @* begin
-        canonical = (^effective_mask !== 1'bx);
+        canonical = ((^effective_mask === 1'b0 || ^effective_mask === 1'b1));
         checked_format = '0;
         checked_source = '0;
         checked_operand = '0;

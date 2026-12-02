@@ -101,10 +101,12 @@ module cluster_events #(
         logic [1:0] severity;
         wire candidate = grant_valid || i_fault_valid === 1'b1 ||
             i_terminal_valid === 1'b1 || i_memory_valid === 1'b1;
-        wire known_controls = ^{i_tile_valid, i_fault_valid, i_terminal_valid,
-            i_memory_valid, i_clear_completion} !== 1'bx;
-        wire input_bad = !known_controls || (candidate && ^incoming === 1'bx) ||
-            (^sequence_id === 1'bx);
+        wire known_controls = (^{i_tile_valid, i_fault_valid, i_terminal_valid, i_memory_valid,
+            i_clear_completion} === 1'b0 || ^{i_tile_valid, i_fault_valid, i_terminal_valid,
+            i_memory_valid, i_clear_completion} === 1'b1);
+        wire input_bad = !known_controls || (candidate && !(^incoming === 1'b0 ||
+            ^incoming === 1'b1)) ||
+            (!(^sequence_id === 1'b0 || ^sequence_id === 1'b1));
         wire live_failure = input_bad || queue_bad || completion_bad || arbiter_bad ||
             sequence_exhausted;
         wire run = i_rstb === 1'b1 && !failed && !live_failure;

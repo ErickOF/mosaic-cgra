@@ -700,11 +700,12 @@ module global_noc #(
             candidate_valid = candidate[0] == SIGNATURE &&
                 candidate[1] == 64'h4e4f430000000001 && candidate_owned;
 
-            if (^{candidate_owner, candidate_kernel, candidate_package} === 1'bx)
+            if (!(^{candidate_owner, candidate_kernel, candidate_package} === 1'b0 ||
+                ^{candidate_owner, candidate_kernel, candidate_package} === 1'b1))
                 candidate_valid = 1'b0;
 
             for (int w = 0; w < WORDS; w++)
-                if (^candidate[w] === 1'bx) candidate_valid = 1'b0;
+                if (!(^candidate[w] === 1'b0 || ^candidate[w] === 1'b1)) candidate_valid = 1'b0;
 
             for (int n = 0; n < NN; n++) begin
                 if ((candidate[2+n] & ~64'(present_ports(n))) != 0)
@@ -761,16 +762,21 @@ module global_noc #(
 
         function automatic bit known_tx(input int c);
             bit legal;
-            legal = (^{i_tile_tx_keep[c*TB+:TB], i_tile_tx_last[c],
-                i_tile_tx_context_id[c*CX+:CX], i_tile_tx_message_type[c*MT+:MT],
+            legal = ((^{i_tile_tx_keep[c*TB+:TB], i_tile_tx_last[c], i_tile_tx_context_id[c*CX+:CX],
+                i_tile_tx_message_type[c*MT+:MT], i_tile_tx_traffic_class[c*TC+:TC],
+                i_tile_tx_packet_id[c*PI+:PI], i_tile_tx_user_metadata[c*U+:U],
+                i_tile_tx_error[c*ER+:ER], i_tile_tx_destination_node[c*N+:N],
+                i_tile_tx_destination_endpoint[c*EP+:EP]} === 1'b0 || ^{i_tile_tx_keep[c*TB+:TB],
+                i_tile_tx_last[c], i_tile_tx_context_id[c*CX+:CX], i_tile_tx_message_type[c*MT+:MT],
                 i_tile_tx_traffic_class[c*TC+:TC], i_tile_tx_packet_id[c*PI+:PI],
                 i_tile_tx_user_metadata[c*U+:U], i_tile_tx_error[c*ER+:ER],
                 i_tile_tx_destination_node[c*N+:N],
-                i_tile_tx_destination_endpoint[c*EP+:EP]} !== 1'bx) &&
+                i_tile_tx_destination_endpoint[c*EP+:EP]} === 1'b1)) &&
                 i_tile_tx_keep[c*TB+:TB] != 0;
 
             for (int b = 0; b < TB; b++)
-                if (i_tile_tx_keep[c*TB+b] && ^i_tile_tx_data[c*TD+b*8+:8] === 1'bx)
+                if (i_tile_tx_keep[c*TB+b] && !(^i_tile_tx_data[c*TD+b*8+:8] === 1'b0 ||
+                    ^i_tile_tx_data[c*TD+b*8+:8] === 1'b1))
                     legal = 1'b0;
 
             return legal;

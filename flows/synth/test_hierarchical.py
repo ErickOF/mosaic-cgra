@@ -61,6 +61,20 @@ class HierarchicalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads((self.build / "hierarchical/synthesis.json").read_text())
 
+    def test_unknown_comparison_fails_before_dc_and_preserves_prior_handoff(self):
+        self.rtl.write_text("module cluster(input i_clk, output o_result);\n"
+                            "assign o_result = ^i_clk !== 1'bx;\nendmodule\n")
+        handoff = self.build / "netlist/cluster_syn.v"
+        handoff.parent.mkdir(parents=True)
+        handoff.write_text("previous mapped handoff\n")
+        for mode in ("bottom-up", "top-down"):
+            with self.subTest(mode=mode):
+                result = self.synth(f"SYNTH_MODE={mode}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ELAB-310", result.stdout)
+                self.assertFalse(self.events.exists())
+                self.assertEqual(handoff.read_text(), "previous mapped handoff\n")
+
     def test_parameterized_references_are_mapped_once_in_separate_processes(self):
         record = self.assert_success(self.synth("SYNTH_COMPILE_ARGS=-no_autoungroup"))
         parts = record["plan"]["partitions"]
