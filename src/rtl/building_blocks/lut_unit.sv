@@ -524,13 +524,19 @@ module lut_unit #(
 
         always_comb begin : request_fields
             lookup_known = (i_lookup_valid !== 1'b1) ||
-                (( ^ {i_lookup_coordinate, i_lookup_bank, i_lookup_index_signed,
-                i_lookup_output_signed, i_lookup_interpolate, i_lookup_predicate,
-                i_lookup_context_id, i_lookup_tag} !== 1'bx) &&
-                ((i_lookup_interpolate === 1'b0) || ( ^ i_lookup_round_mode !== 1'bx)));
+                (( (^ {i_lookup_coordinate, i_lookup_bank, i_lookup_index_signed,
+                    i_lookup_output_signed, i_lookup_interpolate, i_lookup_predicate,
+                    i_lookup_context_id, i_lookup_tag} === 1'b0 || ^ {i_lookup_coordinate,
+                    i_lookup_bank, i_lookup_index_signed, i_lookup_output_signed,
+                    i_lookup_interpolate, i_lookup_predicate, i_lookup_context_id,
+                    i_lookup_tag} === 1'b1)) &&
+                ((i_lookup_interpolate === 1'b0) || ( (^ i_lookup_round_mode === 1'b0 ||
+                    ^ i_lookup_round_mode === 1'b1))));
             program_known = (i_program_valid !== 1'b1) ||
-                ( ^ {i_program_command, i_program_bank, i_program_address,
-                    i_program_write_data, i_program_table_id, i_program_quality_id} !== 1'bx);
+                ( (^ {i_program_command, i_program_bank, i_program_address, i_program_write_data,
+                    i_program_table_id, i_program_quality_id} === 1'b0 || ^ {i_program_command,
+                    i_program_bank, i_program_address, i_program_write_data, i_program_table_id,
+                    i_program_quality_id} === 1'b1));
         end
 
         // Lifecycle and write commands have priority over same-bank lookups.
@@ -772,8 +778,10 @@ module lut_unit #(
                 if (lookup_fault || program_fault)
                     detected = LUT_ERR_UNCORRECTABLE;
 
-                if ( ^ {i_rstb, i_flush, i_drain, i_lookup_valid, i_result_ready,
-                    i_program_valid, i_program_response_ready, i_error_clear} === 1'bx ||
+                if (!(^ {i_rstb, i_flush, i_drain, i_lookup_valid, i_result_ready, i_program_valid,
+                    i_program_response_ready, i_error_clear} === 1'b0 || ^ {i_rstb, i_flush,
+                    i_drain, i_lookup_valid, i_result_ready, i_program_valid,
+                    i_program_response_ready, i_error_clear} === 1'b1) ||
                     !lookup_known ||!program_known)
                     detected = LUT_ERR_UNKNOWN;
 

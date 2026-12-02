@@ -543,8 +543,10 @@ module configuration_network #(
         always @* q = raw_control;
 
         wire run = i_reset_n === 1'b1;
-        wire known_control = (^{i_drain, i_flush, i_resume, i_error_clear, i_test_enable,
-            i_scan_enable, i_execution_release, i_release_safe, i_commit_valid} !== 1'bx);
+        wire known_control = ((^{i_drain, i_flush, i_resume, i_error_clear, i_test_enable,
+            i_scan_enable, i_execution_release, i_release_safe, i_commit_valid} === 1'b0 ||
+            ^{i_drain, i_flush, i_resume, i_error_clear, i_test_enable, i_scan_enable,
+            i_execution_release, i_release_safe, i_commit_valid} === 1'b1));
         wire integrity_latched;
         wire transport = run && known_control && q.bootstrapped &&!q.flushing &&!q.fatal
             &&!state_bad &&
@@ -620,7 +622,7 @@ module configuration_network #(
         wire root_receiver_bad;
         wire [31:0] root_crc;
         response_t root_response;
-        wire root_crc_ok = (^root_packet !== 1'bx) &&
+        wire root_crc_ok = ((^root_packet === 1'b0 || ^root_packet === 1'b1)) &&
             (root_packet[0+:RP-32] >> RB) == 0 && root_packet[RP-32+:32] ==
             (ENABLE_PACKET_CRC ? root_crc : 32'b0);
         wire [31:0] retirement_count;
@@ -749,7 +751,8 @@ module configuration_network #(
                 if ((ingress_command.destination & ~MULTICAST_GROUP_TABLE[g*NE+:NE]) == 0)
                     compatible_group = 1'b1;
 
-            if (^ingress_command === 1'bx || ingress_command.protocol != 1 ||
+            if (!(^ingress_command === 1'b0 || ^ingress_command === 1'b1) ||
+                ingress_command.protocol != 1 ||
                 (ingress_command.flags & 8'hfe) != 0) admission_error = CFG_ERR_UNKNOWN;
             else if (ingress_command.epoch != q.epoch) admission_error = CFG_ERR_EPOCH;
             else if (USE_ALLOCATION_OWNER == 1 && (i_allocation_owner_valid !== 1'b1 ||
@@ -818,7 +821,8 @@ module configuration_network #(
         always @* begin
             o_cfg_request_ready = '0;
 
-            if (ingress_enabled && grant && (^ingress_command !== 1'bx) &&
+            if (ingress_enabled && grant && ((^ingress_command === 1'b0 ||
+                ^ingress_command === 1'b1)) &&
                 (admission_error != CFG_OK || ingress_command.command == 0 ||
                     ingress_command.command >= C'(CFG_DRAIN) || command_count < CQ))
                 o_cfg_request_ready = grant_mask;
@@ -941,7 +945,7 @@ module configuration_network #(
                 wire offered_frame_error = queue_data[CP+ENV];
                 command_packet_t offered;
                 wire [31:0] crc;
-                wire crc_ok = (^offered_packet !== 1'bx) &&
+                wire crc_ok = ((^offered_packet === 1'b0 || ^offered_packet === 1'b1)) &&
                     (offered_packet[0+:CP-32] >> CB) == 0 && offered_packet[CP-32+:32] ==
                         (ENABLE_PACKET_CRC ? crc : 32'b0);
                 wire envelope_ok = offered_envelope == {offered.master, offered.sequence_id,
@@ -959,14 +963,20 @@ module configuration_network #(
                 wire [RP-1:0] response_packet = {
                     ENABLE_PACKET_CRC ? response_crc : 32'b0, response_body};
                 wire enabled = transport &&!state_integrity &&!cancel_mask[e] && i_flush === 1'b0;
-                wire response_known = (^{i_endpoint_response_transaction_id[e*TI+:TI],
-                    i_endpoint_response_sequence_id[e*32+:32],
-                    i_endpoint_response_epoch[e*EP+:EP], i_endpoint_response_status[e*4+:4],
-                    i_endpoint_response_error_code[e*8+:8],
+                wire response_known = ((^{i_endpoint_response_transaction_id[e*TI+:TI],
+                    i_endpoint_response_sequence_id[e*32+:32], i_endpoint_response_epoch[e*EP+:EP],
+                    i_endpoint_response_status[e*4+:4], i_endpoint_response_error_code[e*8+:8],
                     i_endpoint_response_read_data[e*D+:D],
                     i_endpoint_response_context_version[e*V+:V],
                     i_endpoint_response_image_crc[e*32+:32],
-                    i_endpoint_response_prepared[e]} !== 1'bx);
+                    i_endpoint_response_prepared[e]} === 1'b0 ||
+                    ^{i_endpoint_response_transaction_id[e*TI+:TI],
+                    i_endpoint_response_sequence_id[e*32+:32], i_endpoint_response_epoch[e*EP+:EP],
+                    i_endpoint_response_status[e*4+:4], i_endpoint_response_error_code[e*8+:8],
+                    i_endpoint_response_read_data[e*D+:D],
+                    i_endpoint_response_context_version[e*V+:V],
+                    i_endpoint_response_image_crc[e*32+:32],
+                    i_endpoint_response_prepared[e]} === 1'b1));
                 wire response_matches = response_known &&
                     i_endpoint_response_transaction_id[e*TI+:TI] == state.request.transaction &&
                     i_endpoint_response_sequence_id[e*32+:32] == state.request.sequence_id &&
@@ -1077,7 +1087,8 @@ module configuration_network #(
 
                         if (offered_frame_error || !envelope_ok || !crc_ok ||
                             offered.protocol != 1 || !offered.destination[e] ||
-                            offered.epoch != q.epoch || (^offered === 1'bx)) begin
+                            offered.epoch != q.epoch || (!(^offered === 1'b0 ||
+                                ^offered === 1'b1))) begin
                             next_state.result_valid = 1'b1;
                             next_state.response = response_for(offered, e, CFG_REJECTED,
                                 offered_frame_error || !envelope_ok ? CFG_ERR_FRAME :
@@ -1297,7 +1308,7 @@ module configuration_network #(
             prepared_t record;
             armed = '0;
             commit_identity_ok = i_commit_destination_mask != 0 &&
-                (^i_commit_destination_mask !== 1'bx) &&
+                ((^i_commit_destination_mask === 1'b0 || ^i_commit_destination_mask === 1'b1)) &&
                 (i_commit_destination_mask & ~ENDPOINT_PRESENT_MASK) == 0;
 
             for (int e = 0; e < NE; e++) begin
@@ -1315,8 +1326,10 @@ module configuration_network #(
             end
 
             if (armed != i_commit_destination_mask ||
-                (^{i_commit_package_id, i_commit_kernel_id, i_commit_owner_id,
-                    i_commit_epoch, i_commit_context_ids, i_commit_context_versions} === 1'bx))
+                (!(^{i_commit_package_id, i_commit_kernel_id, i_commit_owner_id, i_commit_epoch,
+                    i_commit_context_ids, i_commit_context_versions} === 1'b0 ||
+                    ^{i_commit_package_id, i_commit_kernel_id, i_commit_owner_id, i_commit_epoch,
+                    i_commit_context_ids, i_commit_context_versions} === 1'b1)))
                 commit_identity_ok = 1'b0;
         end
 
@@ -2101,7 +2114,8 @@ module configuration_network #(
             .i_clk(i_clk),
             .i_rstb(i_reset_n),
             .i_enable(1'b1),
-            .i_d({i_counter_read === 1'b1 && (^i_counter_index !== 1'bx), read_value}),
+            .i_d({i_counter_read === 1'b1 && ((^i_counter_index === 1'b0 ||
+                ^i_counter_index === 1'b1)), read_value}),
             .o_q(counter_read)
         );
 

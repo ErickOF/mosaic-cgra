@@ -123,6 +123,6 @@ module exp_unit_rom #(
     assign o_corrected = i_enable && ((corrected[0] === 1'b1) ||
         (i_upper_enable && corrected[1] === 1'b1));
     assign o_uncorrectable = i_enable && ((bad[0] !== 1'b0) ||
-        ( ^ checked[0] === 1'bx) || (i_upper_enable &&
-        ((bad[1] !== 1'b0) || ( ^ checked[1] === 1'bx))));
+        (!(^ checked[0] === 1'b0 || ^ checked[0] === 1'b1)) || (i_upper_enable &&
+        ((bad[1] !== 1'b0) || (!(^ checked[1] === 1'b0 || ^ checked[1] === 1'b1)))));
 endmodule

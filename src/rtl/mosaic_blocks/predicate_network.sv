@@ -657,7 +657,8 @@ module predicate_network #(
             mask = packet[PV+:PV];
             pred_class = int'(meta[CI+V+K+EP+PR+T+:CL]);
 
-            if (^meta === 1'bx || ^mask === 1'bx) return PRED_NET_ERR_UNKNOWN;
+            if (!(^meta === 1'b0 || ^meta === 1'b1) || !(^mask === 1'b0 ||
+                ^mask === 1'b1)) return PRED_NET_ERR_UNKNOWN;
 
             if (CHECK_CONTEXT) begin
                 if (meta[CI+V+K+:EP] != o_active_epoch) return PRED_NET_ERR_EPOCH;
@@ -704,7 +705,8 @@ module predicate_network #(
                 active_route[j/RX*O+j%RX] && i_endpoint_alignment_error[j] !== 1'b0 &&
                 (i_endpoint_alignment_error[j] !== 1'b1 ||
                 expected_tags[j*T+:T] !== observed_tags[j*T+:T] ||
-                ^expected_tags[j*T+:T] === 1'bx || ^observed_tags[j*T+:T] === 1'bx);
+                !(^expected_tags[j*T+:T] === 1'b0 || ^expected_tags[j*T+:T] === 1'b1) ||
+                    !(^observed_tags[j*T+:T] === 1'b0 || ^observed_tags[j*T+:T] === 1'b1));
             assign i_tile_rx_ready[j] = i_pred_rx_ready[j] === 1'b1 &&
                 !quarantine[j] &&!alignment_event[j];
             assign o_pred_rx_value[j*PV+:PV] = o_tile_rx_data[j*D+:PV];
@@ -1310,9 +1312,11 @@ module predicate_network #(
                     runtime_link = LI'(l);
                     runtime_node = NI'(l >= IL && (l - IL) % 2 == 1 ?
                         source_resource(l) / O : destination_resource(l) / I);
-                    runtime_source = (^observed[l][D+CI+V+K+EP+:PR] !== 1'bx) ?
+                    runtime_source = ((^observed[l][D+CI+V+K+EP+:PR] === 1'b0 ||
+                        ^observed[l][D+CI+V+K+EP+:PR] === 1'b1)) ?
                         observed[l][D+CI+V+K+EP+:PR] : '0;
-                    runtime_tag = (^observed[l][D+CI+V+K+EP+PR+:T] !== 1'bx) ?
+                    runtime_tag = ((^observed[l][D+CI+V+K+EP+PR+:T] === 1'b0 ||
+                        ^observed[l][D+CI+V+K+EP+PR+:T] === 1'b1)) ?
                         observed[l][D+CI+V+K+EP+PR+:T] : '0;
                 end
             end
@@ -1323,7 +1327,8 @@ module predicate_network #(
                         i_pred_tx_metadata[j*M+:M], PR'(j));
                     runtime_node = NI'(j / TX);
                     runtime_source = PR'(j);
-                    runtime_tag = (^i_pred_tx_metadata[j*M+CI+V+K+EP+PR+:T] !== 1'bx) ?
+                    runtime_tag = ((^i_pred_tx_metadata[j*M+CI+V+K+EP+PR+:T] === 1'b0 ||
+                        ^i_pred_tx_metadata[j*M+CI+V+K+EP+PR+:T] === 1'b1)) ?
                         i_pred_tx_metadata[j*M+CI+V+K+EP+PR+:T] : '0;
                 end
 
@@ -1338,7 +1343,8 @@ module predicate_network #(
                     runtime_node = NI'(destination_resource(IL + 2 * b) / I);
                     runtime_link = LI'(IL + 2 * b);
                     runtime_source = PR'(N * TX + b);
-                    runtime_tag = (^i_boundary_pred_metadata[b*M+CI+V+K+EP+PR+:T] !== 1'bx) ?
+                    runtime_tag = ((^i_boundary_pred_metadata[b*M+CI+V+K+EP+PR+:T] === 1'b0 ||
+                        ^i_boundary_pred_metadata[b*M+CI+V+K+EP+PR+:T] === 1'b1)) ?
                         i_boundary_pred_metadata[b*M+CI+V+K+EP+PR+:T] : '0;
                 end
 
@@ -1361,8 +1367,10 @@ module predicate_network #(
                     runtime_code = PRED_NET_ERR_ALIGNMENT;
                     runtime_node = NI'(j / RX);
                     runtime_source = output_metadata[(j/RX*O+j%RX)*M+CI+V+K+EP+:PR];
-                    runtime_tag = (^observed_tags[j*T+:T] !== 1'bx) ? observed_tags[j*T+:T] : '0;
-                    runtime_expected_tag = (^expected_tags[j*T+:T] !== 1'bx) ?
+                    runtime_tag = ((^observed_tags[j*T+:T] === 1'b0 ||
+                        ^observed_tags[j*T+:T] === 1'b1)) ? observed_tags[j*T+:T] : '0;
+                    runtime_expected_tag = ((^expected_tags[j*T+:T] === 1'b0 ||
+                        ^expected_tags[j*T+:T] === 1'b1)) ?
                         expected_tags[j*T+:T] : '0;
                 end
             end
@@ -1518,7 +1526,8 @@ module predicate_network #(
             .i_clk(i_clk),
             .i_rstb(i_reset_n),
             .i_enable(1'b1),
-            .i_d({i_counter_read === 1'b1 && (^i_counter_index !== 1'bx) &&
+            .i_d({i_counter_read === 1'b1 && ((^i_counter_index === 1'b0 ||
+                ^i_counter_index === 1'b1)) &&
                 int'(i_counter_index) <= COUNTERS + N, read_value}),
             .o_q(counter_read)
         );

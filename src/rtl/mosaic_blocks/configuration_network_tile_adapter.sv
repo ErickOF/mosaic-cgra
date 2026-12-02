@@ -242,9 +242,12 @@ module configuration_network_tile_adapter #(
             q.request.command == C'(CFG_VALIDATE) ? 3'd2 :
             q.request.command == C'(CFG_INVALIDATE) ? 3'd4 : 3'd5) : 3'd3;
     wire current_active = i_shell_active_valid === 1'b1 && CI'(i_shell_context_id) == context_id;
-    wire known_response = (^{i_shell_response_command, i_shell_response_context_id,
+    wire known_response = ((^{i_shell_response_command, i_shell_response_context_id,
         i_shell_response_read_data, i_shell_response_context_version, i_shell_response_crc,
-        i_shell_response_error, i_shell_response_error_code, i_shell_response_tag} !== 1'bx);
+        i_shell_response_error, i_shell_response_error_code, i_shell_response_tag} === 1'b0 ||
+        ^{i_shell_response_command, i_shell_response_context_id, i_shell_response_read_data,
+        i_shell_response_context_version, i_shell_response_crc, i_shell_response_error,
+        i_shell_response_error_code, i_shell_response_tag} === 1'b1));
     wire response_matches = known_response && i_shell_response_context_id == SC'(context_id) &&
         i_shell_response_tag == q.token && i_shell_response_command ==
             (q.phase == ADAPTER_QUERY_WAIT ? 3'd5 :
@@ -253,9 +256,11 @@ module configuration_network_tile_adapter #(
                     q.request.command == C'(CFG_READ) ? 3'd1 :
                     q.request.command == C'(CFG_VALIDATE) ? 3'd2 :
                     q.request.command == C'(CFG_INVALIDATE) ? 3'd4 : 3'd5);
-    wire commit_identity = (^{i_commit_context_id, i_commit_context_version,
-        i_commit_package_id, i_commit_owner_id, i_commit_kernel_id, i_commit_epoch,
-        i_commit_image_crc} !== 1'bx) && i_commit_context_id == q.prepared_context &&
+    wire commit_identity = ((^{i_commit_context_id, i_commit_context_version, i_commit_package_id,
+        i_commit_owner_id, i_commit_kernel_id, i_commit_epoch, i_commit_image_crc} === 1'b0 ||
+        ^{i_commit_context_id, i_commit_context_version, i_commit_package_id, i_commit_owner_id,
+        i_commit_kernel_id, i_commit_epoch, i_commit_image_crc} === 1'b1)) &&
+        i_commit_context_id == q.prepared_context &&
         i_commit_context_version == q.prepared_version &&
         i_commit_package_id == q.prepared_package && i_commit_owner_id == q.prepared_owner &&
         i_commit_kernel_id == q.prepared_kernel && i_commit_image_crc == q.prepared_crc;
@@ -278,7 +283,7 @@ module configuration_network_tile_adapter #(
     end
     assign o_request_ready = run &&!q.poison && i_cancel === 1'b0 &&
         i_commit_valid === 1'b0 && q.phase == ADAPTER_IDLE &&!q.response &&!q.ack &&
-        (^incoming !== 1'bx);
+        ((^incoming === 1'b0 || ^incoming === 1'b1));
     assign o_response_valid = run && i_cancel === 1'b0 && q.response;
     assign o_response_transaction_id = o_response_valid ? q.request.transaction : '0;
     assign o_response_sequence_id = o_response_valid ? q.request.sequence_id : '0;

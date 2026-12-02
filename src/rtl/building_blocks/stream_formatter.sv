@@ -186,8 +186,10 @@ module stream_formatter #(
             config_error = CONFIG_ERR_NONE;
 
             if (config_accept) begin
-                if (^{i_mode, i_frame_beats, i_row_beats, i_lane_enable, i_datatype,
-                    i_channel_id, i_context_id, i_emit_end_of_stream} === 1'bx)
+                if (!(^{i_mode, i_frame_beats, i_row_beats, i_lane_enable, i_datatype, i_channel_id,
+                    i_context_id, i_emit_end_of_stream} === 1'b0 || ^{i_mode, i_frame_beats,
+                    i_row_beats, i_lane_enable, i_datatype, i_channel_id, i_context_id,
+                    i_emit_end_of_stream} === 1'b1))
                     config_error = CONFIG_ERR_UNKNOWN;
                 else if (i_frame_beats == '0) config_error = CONFIG_ERR_FRAME_ZERO;
                 else if (i_row_beats == '0) config_error = CONFIG_ERR_ROW_ZERO;
@@ -333,7 +335,8 @@ module stream_formatter #(
 
             if (presented) begin
                 detected[FORMAT_ERR_UNKNOWN_CONTROL-1] =
-                    (^{i_lane_mask, i_keep, i_error} === 1'bx) || (^claims === 1'bx);
+                    (!(^{i_lane_mask, i_keep, i_error} === 1'b0 || ^{i_lane_mask, i_keep,
+                        i_error} === 1'b1)) || (!(^claims === 1'b0 || ^claims === 1'b1));
                 detected[FORMAT_ERR_EMPTY_BEAT-1] = known_lanes == '0;
 
                 for (int k = 0; k < L; k++) begin

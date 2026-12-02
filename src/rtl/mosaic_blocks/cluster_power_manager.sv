@@ -602,9 +602,11 @@ module cluster_power_manager #(
         wire [31:0] counter_overflow;
         wire authority = i_array_transition_authorized === 1'b1 &&
             i_system_transition_authorized === 1'b1 && i_fault_excluded === 1'b0;
-        wire identity_known = ^{i_cluster_allocated, i_allocation_owner_id,
+        wire identity_known = (^{i_cluster_allocated, i_allocation_owner_id, i_allocation_kernel_id,
+            i_allocation_package_id, i_allocation_generation, i_execution_epoch,
+            i_system_reset_generation} === 1'b0 || ^{i_cluster_allocated, i_allocation_owner_id,
             i_allocation_kernel_id, i_allocation_package_id, i_allocation_generation,
-            i_execution_epoch, i_system_reset_generation} !== 1'bx;
+            i_execution_epoch, i_system_reset_generation} === 1'b1);
         wire quiet = i_cluster_busy === 1'b0 && i_cluster_quiescent === 1'b1 &&
             i_tile_busy_mask === {T{1'b0}} && i_tile_quiescent_mask === {T{1'b1}} &&
             i_scratchpad_idle === 1'b1 && i_memory_boundary_idle === 1'b1 &&
@@ -1008,7 +1010,7 @@ module cluster_power_manager #(
         endfunction
 
         function automatic logic [7:0] command_error(input command_t value);
-            if (^value === 1'bx) return ERR_UNKNOWN;
+            if (!(^value === 1'b0 || ^value === 1'b1)) return ERR_UNKNOWN;
 
             if (i_command_authorized !== 1'b1) return ERR_AUTHORITY;
 
@@ -1185,15 +1187,22 @@ module cluster_power_manager #(
             begin_wake = 0;
             begin_drain = 0;
             group_index = 0;
-            controls_known = ^{i_array_execution_hold, i_array_transition_authorized,
+            controls_known = (^{i_array_execution_hold, i_array_transition_authorized,
                 i_system_transition_authorized, i_runtime_wakeup_required, i_fault_excluded,
                 i_cluster_busy, i_cluster_quiescent, i_cluster_drain_done, i_tile_busy_mask,
                 i_tile_quiescent_mask, i_tile_drain_done_mask, i_tile_stall_reason, i_stall_reason,
                 i_clock_group_request, i_scratchpad_idle, i_memory_boundary_idle,
-                    i_local_network_idle,
-                i_event_idle, i_configuration_idle, i_counter_snapshot_idle, i_debug_idle,
-                i_global_endpoint_drained, i_boundary_drained, i_test_mode, i_scan_enable,
-                i_mbist_enable, i_test_clock_enable, i_test_authorized} !== 1'bx;
+                i_local_network_idle, i_event_idle, i_configuration_idle, i_counter_snapshot_idle,
+                i_debug_idle, i_global_endpoint_drained, i_boundary_drained, i_test_mode,
+                i_scan_enable, i_mbist_enable, i_test_clock_enable, i_test_authorized} === 1'b0 ||
+                ^{i_array_execution_hold, i_array_transition_authorized,
+                i_system_transition_authorized, i_runtime_wakeup_required, i_fault_excluded,
+                i_cluster_busy, i_cluster_quiescent, i_cluster_drain_done, i_tile_busy_mask,
+                i_tile_quiescent_mask, i_tile_drain_done_mask, i_tile_stall_reason, i_stall_reason,
+                i_clock_group_request, i_scratchpad_idle, i_memory_boundary_idle,
+                i_local_network_idle, i_event_idle, i_configuration_idle, i_counter_snapshot_idle,
+                i_debug_idle, i_global_endpoint_drained, i_boundary_drained, i_test_mode,
+                i_scan_enable, i_mbist_enable, i_test_clock_enable, i_test_authorized} === 1'b1);
             transition_identity_bad = q.phase != PH_NONE && q.state != CPM_RESET &&
                 (live_identity !== q.identity || i_system_reset_generation !== q.boot_generation);
 
@@ -1215,7 +1224,8 @@ module cluster_power_manager #(
                             ((policy.wakes >> w) & 1'b1) != 0) captured[w] = 1;
                 end
 
-                if ((^i_wakeup_event === 1'bx || (|i_wakeup_event)) && captured == 0) begin
+                if ((!(^i_wakeup_event === 1'b0 || ^i_wakeup_event === 1'b1) ||
+                    (|i_wakeup_event)) && captured == 0) begin
                     normal_push = 1;
                     normal_event = make_event(EV_BAD_WAKE, STATUS_REJECTED, ERR_IDENTITY);
                     statistics[29] = 1;
@@ -1239,10 +1249,13 @@ module cluster_power_manager #(
                     normal_push = 1;
                     normal_event = make_event(EV_POLICY, STATUS_OK, ERR_NONE);
 
-                    if (^{i_config_auto_clock_gate, i_config_owner_check, i_config_break_even,
+                    if (!(^{i_config_auto_clock_gate, i_config_owner_check, i_config_break_even,
                         i_config_idle_entry_cycles, i_config_min_gated_residency,
-                        i_config_wake_enable, i_config_allowed_states, i_config_allowed_points}
-                        === 1'bx) config_error = ERR_UNKNOWN;
+                        i_config_wake_enable, i_config_allowed_states,
+                        i_config_allowed_points} === 1'b0 || ^{i_config_auto_clock_gate,
+                        i_config_owner_check, i_config_break_even, i_config_idle_entry_cycles,
+                        i_config_min_gated_residency, i_config_wake_enable, i_config_allowed_states,
+                        i_config_allowed_points} === 1'b1)) config_error = ERR_UNKNOWN;
                     else if ((!AUTO_CLOCK_GATE_ENABLE && i_config_auto_clock_gate) ||
                         !i_config_owner_check || i_config_idle_entry_cycles == 0 ||
                         i_config_min_gated_residency == 0 || !i_config_allowed_points ||
@@ -1874,7 +1887,8 @@ module cluster_power_manager #(
                     if (state_bad || policy_bad || controls_bad) begin
                         d = '0;
                         d.identity = identity_known ? live_identity : '0;
-                        d.boot_generation = ^i_system_reset_generation === 1'bx ?
+                        d.boot_generation = !(^i_system_reset_generation === 1'b0 ||
+                            ^i_system_reset_generation === 1'b1) ?
                             16'b0 : i_system_reset_generation;
                     end
 

@@ -352,8 +352,10 @@ module tile_shell #(
         // together and release independently; stale responses cannot survive.
         wire reset_input = (i_rstb !== 1'b0) &&
             (CONFIG_ASYNC == 0 || i_cfg_rstb !== 1'b0);
-        wire reset_known = (^i_rstb !== 1'bx) &&
-            (CONFIG_ASYNC == 0 || (^i_cfg_rstb !== 1'bx));
+        // Compare parity with binary values: PRESTO folds comparisons with X/Z
+        // (ELAB-310). These predicates still reject unknowns in simulation.
+        wire reset_known = ((^i_rstb === 1'b0 || ^i_rstb === 1'b1)) &&
+            (CONFIG_ASYNC == 0 || ((^i_cfg_rstb === 1'b0 || ^i_cfg_rstb === 1'b1)));
         wire reset_b;
         wire cfg_reset_b;
         wire interface_up = reset_b && reset_known;
@@ -468,7 +470,7 @@ module tile_shell #(
             i_cfg_request_tile_id, i_cfg_request_owner_id, i_cfg_request_context_id,
             i_cfg_request_word_index, i_cfg_request_write_data, i_cfg_request_write_strobe,
             i_cfg_request_expected_crc, i_cfg_request_tag};
-        wire external_cfg_known = ^external_cfg !== 1'bx;
+        wire external_cfg_known = (^external_cfg === 1'b0 || ^external_cfg === 1'b1);
         wire cfg_unknown;
         cfg_response_t cfg_response;
         cfg_response_t cfg_response_next;
@@ -542,7 +544,8 @@ module tile_shell #(
             control.state != tile_shell_pkg::TILE_ACTIVE && control.state !=
                 tile_shell_pkg::TILE_SUSPENDING &&
             control.state != tile_shell_pkg::TILE_DRAINING &&!power_transition;
-        wire body_advance_index_ok = (^i_body_next_context !== 1'bx) &&
+        wire body_advance_index_ok = ((^i_body_next_context === 1'b0 ||
+            ^i_body_next_context === 1'b1)) &&
             {1'b0, i_body_next_context} < (CI + 1)'(C);
         wire body_advance_requested = BODY_CONTEXT_ADVANCE == 1 &&
             i_body_context_advance === 1'b1;
@@ -558,7 +561,8 @@ module tile_shell #(
         wire completion_fault = i_body_completed === 1'b1 &&!control.body_completed &&
             (control.completion || control.completion_event ||
             control.state == tile_shell_pkg::TILE_COMPLETED);
-        wire selected_address_valid = (^selected_context !== 1'bx) &&
+        wire selected_address_valid = ((^selected_context === 1'b0 ||
+            ^selected_context === 1'b1)) &&
             {1'b0, selected_context} < (CI + 1)'(C);
         wire active_context_fault = control.active && (!selected_address_valid ||
             validated[selected_context] !== 1'b1 || committed[selected_context] !== 1'b1);
@@ -570,14 +574,18 @@ module tile_shell #(
                 power_fatal ||
             i_body_fatal_error === 1'b1 ||
             (reset_b && i_body_power_good === 1'b0 && i_body_isolation_ack !== 1'b1);
-        wire operational_controls_known = ^{i_test_enable, i_scan_enable, i_body_power_good,
-            i_body_isolation_ack, i_body_save_done, i_body_restore_done} !== 1'bx;
+        wire operational_controls_known = (^{i_test_enable, i_scan_enable, i_body_power_good,
+            i_body_isolation_ack, i_body_save_done, i_body_restore_done} === 1'b0 ||
+            ^{i_test_enable, i_scan_enable, i_body_power_good, i_body_isolation_ack,
+            i_body_save_done, i_body_restore_done} === 1'b1);
         assign healthy = interface_up && operational_controls_known &&
             !first_error.fatal &&!fatal_live;
         wire cfg_fire = cfg_valid && cfg_ready;
-        wire runtime_known = ^{i_runtime_request_command, i_runtime_request_owner_id,
+        wire runtime_known = (^{i_runtime_request_command, i_runtime_request_owner_id,
             i_runtime_request_kernel_id, i_runtime_request_context_id,
-            i_runtime_request_tag} !== 1'bx;
+            i_runtime_request_tag} === 1'b0 || ^{i_runtime_request_command,
+            i_runtime_request_owner_id, i_runtime_request_kernel_id, i_runtime_request_context_id,
+            i_runtime_request_tag} === 1'b1);
         wire execution_wake = i_runtime_request_valid === 1'b1 && runtime_known &&
             control.allocated && control.active &&
             i_runtime_request_owner_id == control.owner &&
@@ -609,7 +617,7 @@ module tile_shell #(
             physical_power != tile_power_controller_pkg::PWR_STALLED;
         wire [BY-1:0] cfg_strobe = cfg.strobe;
         wire [W-1:0] cfg_write_data = cfg.data;
-        wire config_known = ^cfg !== 1'bx;
+        wire config_known = (^cfg === 1'b0 || ^cfg === 1'b1);
         wire cfg_capacity = !response_valid || cfg_response_ready;
         wire runtime_capacity = !runtime_valid || i_runtime_response_ready === 1'b1;
         wire context_index_ok = {1'b0, cfg.context_id} < (CI + 1)'(C);
@@ -893,7 +901,8 @@ module tile_shell #(
 
         for (genvar port_index = 0; port_index < NI; port_index++) begin : g_data_in
             wire [M-1:0] metadata = i_data_in_metadata[port_index*M+:M];
-            wire metadata_matches = (^ metadata !== 1'bx) && control.active &&
+            wire metadata_matches = ((^ metadata === 1'b0 || ^ metadata === 1'b1)) &&
+                control.active &&
                 metadata[CI-1:0] == selected_context &&
                 metadata[CI+:V] == versions[selected_context];
             wire source_valid = i_data_in_valid[port_index] === 1'b1;
@@ -943,7 +952,8 @@ module tile_shell #(
 
         for (genvar port_index = 0; port_index < NO; port_index++) begin : g_data_out
             wire [M-1:0] metadata = i_body_data_out_metadata[port_index*M+:M];
-            wire metadata_matches = (^ metadata !== 1'bx) && control.active &&
+            wire metadata_matches = ((^ metadata === 1'b0 || ^ metadata === 1'b1)) &&
+                control.active &&
                 metadata[CI-1:0] == selected_context &&
                 metadata[CI+:V] == versions[selected_context];
             wire source_valid = i_body_data_out_valid[port_index] === 1'b1;
@@ -993,7 +1003,8 @@ module tile_shell #(
 
         for (genvar port_index = 0; port_index < PI; port_index++) begin : g_predicate_in
             wire [PM-1:0] metadata = i_predicate_in_metadata[port_index*PM+:PM];
-            wire metadata_matches = (^ metadata !== 1'bx) && control.active &&
+            wire metadata_matches = ((^ metadata === 1'b0 || ^ metadata === 1'b1)) &&
+                control.active &&
                 metadata[CI-1:0] == selected_context;
             wire source_valid = i_predicate_in_valid[port_index] === 1'b1;
             wire admission = running;
@@ -1040,7 +1051,8 @@ module tile_shell #(
 
         for (genvar port_index = 0; port_index < PO; port_index++) begin : g_predicate_out
             wire [PM-1:0] metadata = i_body_predicate_out_metadata[port_index*PM+:PM];
-            wire metadata_matches = (^ metadata !== 1'bx) && control.active &&
+            wire metadata_matches = ((^ metadata === 1'b0 || ^ metadata === 1'b1)) &&
+                control.active &&
                 metadata[CI-1:0] == selected_context;
             wire source_valid = i_body_predicate_out_valid[port_index] === 1'b1;
             wire admission = retiring && body_usable;
@@ -1087,7 +1099,8 @@ module tile_shell #(
 
         for (genvar port_index = 0; port_index < EI; port_index++) begin : g_event_in
             wire [E-1:0] payload = i_event_in_payload[port_index*E+:E];
-            wire metadata_matches = (^ payload !== 1'bx) && control.active &&
+            wire metadata_matches = ((^ payload === 1'b0 || ^ payload === 1'b1)) &&
+                control.active &&
                 payload[3+:CI] == selected_context && payload[3+CI+:K] == control.kernel;
             wire source_valid = i_event_in_valid[port_index] === 1'b1;
             wire admission = healthy && control.active && (running ||
@@ -1137,7 +1150,8 @@ module tile_shell #(
 
         for (genvar event_port = 0; event_port < EO; event_port++) begin : g_event_out
             wire [E-1:0] payload = i_body_event_out_payload[event_port*E+:E];
-            wire metadata_matches = (^ payload !== 1'bx) && control.active &&
+            wire metadata_matches = ((^ payload === 1'b0 || ^ payload === 1'b1)) &&
+                control.active &&
                 payload[3+:CI] == selected_context && payload[3+CI+:K] == control.kernel;
             wire source_valid = i_body_event_out_valid[event_port] === 1'b1;
             wire admission = terminal_event_retiring && body_usable;
@@ -1229,17 +1243,25 @@ module tile_shell #(
             (|predicate_out_schedule_bad) ||
             (|event_in_schedule_bad) ||
             (|event_out_schedule_bad);
-        assign protocol_fault = reset_b && (!reset_known || (^ {i_test_enable, i_scan_enable,
+        assign protocol_fault = reset_b && (!reset_known || (!(^ {i_test_enable, i_scan_enable,
             i_runtime_request_valid, i_runtime_response_ready, i_debug_request_valid,
-            i_debug_response_ready, i_power_request_valid, i_power_response_ready,
-            i_data_in_valid, i_data_out_ready, i_body_data_in_ready, i_body_data_out_valid,
-            i_predicate_in_valid, i_predicate_out_ready, i_body_predicate_in_ready,
-            i_body_predicate_out_valid, i_event_in_valid, i_event_out_ready,
-            i_body_event_in_ready, i_body_event_out_valid, i_body_safe_point,
-            i_body_idle, i_body_busy, i_body_completed, i_body_drain_done,
+            i_debug_response_ready, i_power_request_valid, i_power_response_ready, i_data_in_valid,
+            i_data_out_ready, i_body_data_in_ready, i_body_data_out_valid, i_predicate_in_valid,
+            i_predicate_out_ready, i_body_predicate_in_ready, i_body_predicate_out_valid,
+            i_event_in_valid, i_event_out_ready, i_body_event_in_ready, i_body_event_out_valid,
+            i_body_safe_point, i_body_idle, i_body_busy, i_body_completed, i_body_drain_done,
             i_body_stall_reasons, i_body_error, i_body_fatal_error, i_body_wakeup_required,
-            i_body_power_good, i_body_isolation_ack, i_body_save_done, i_body_restore_done} ===
-                1'bx));
+            i_body_power_good, i_body_isolation_ack, i_body_save_done,
+            i_body_restore_done} === 1'b0 || ^ {i_test_enable, i_scan_enable,
+            i_runtime_request_valid, i_runtime_response_ready, i_debug_request_valid,
+            i_debug_response_ready, i_power_request_valid, i_power_response_ready, i_data_in_valid,
+            i_data_out_ready, i_body_data_in_ready, i_body_data_out_valid, i_predicate_in_valid,
+            i_predicate_out_ready, i_body_predicate_in_ready, i_body_predicate_out_valid,
+            i_event_in_valid, i_event_out_ready, i_body_event_in_ready, i_body_event_out_valid,
+            i_body_safe_point, i_body_idle, i_body_busy, i_body_completed, i_body_drain_done,
+            i_body_stall_reasons, i_body_error, i_body_fatal_error, i_body_wakeup_required,
+            i_body_power_good, i_body_isolation_ack, i_body_save_done,
+            i_body_restore_done} === 1'b1)));
 
         logic event_buffer_pending;
         always @* begin
@@ -1264,9 +1286,11 @@ module tile_shell #(
                 completion_payload : event_out_payload[e*E+:E];
         end
 
-        wire validation_result_known = ^{i_body_validate_context_id,
+        wire validation_result_known = (^{i_body_validate_context_id,
             i_body_validate_context_version, i_body_validate_legal,
-            i_body_validate_error_code} !== 1'bx;
+            i_body_validate_error_code} === 1'b0 || ^{i_body_validate_context_id,
+            i_body_validate_context_version, i_body_validate_legal,
+            i_body_validate_error_code} === 1'b1);
         wire validation_result_fire = i_body_validate_result_valid === 1'b1 &&
             o_body_validate_result_ready;
         assign o_body_validate_valid = healthy && validation.valid &&!validation.sent &&
@@ -1718,7 +1742,7 @@ module tile_shell #(
         logic power_response_error;
         logic [ER-1:0] power_response_code;
         logic [2:0] power_response_state;
-        wire power_known = ^i_power_request_state !== 1'bx;
+        wire power_known = (^i_power_request_state === 1'b0 || ^i_power_request_state === 1'b1);
         wire power_legal = healthy && power_known && i_power_request_state <=
             tile_shell_pkg::POWER_OFF &&
             (i_power_request_state != tile_shell_pkg::POWER_STALLED || (|o_status_stall_reasons)) &&
@@ -1896,9 +1920,11 @@ module tile_shell #(
         logic [W-1:0] debug_data;
         logic debug_error;
         logic [W-1:0] debug_read;
-        wire debug_known = ^{i_debug_request_write, i_debug_request_owner_id,
-            i_debug_request_privileged, i_debug_request_address,
-            i_debug_request_write_data, i_debug_request_write_strobe} !== 1'bx;
+        wire debug_known = (^{i_debug_request_write, i_debug_request_owner_id,
+            i_debug_request_privileged, i_debug_request_address, i_debug_request_write_data,
+            i_debug_request_write_strobe} === 1'b0 || ^{i_debug_request_write,
+            i_debug_request_owner_id, i_debug_request_privileged, i_debug_request_address,
+            i_debug_request_write_data, i_debug_request_write_strobe} === 1'b1);
         assign debug_fire = i_debug_request_valid === 1'b1 && o_debug_request_ready;
         wire debug_authorized = i_debug_request_privileged === 1'b1 ||
             (control.allocated && i_debug_request_owner_id == control.owner);

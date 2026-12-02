@@ -659,12 +659,14 @@ module banked_scratchpad #(
 
                     if (s < N) x = slot_next[c][s];
 
-                    if (^tag === 1'bx || int'(tag[32+SI+:CI]) != c || s >= N ||
+                    if (!(^tag === 1'b0 || ^tag === 1'b1) || int'(tag[32+SI+:CI]) != c || s >= N ||
                         !x.allocated || !x.dispatched || x.complete ||
                         tag[31:0] != x.epoch ||
                         completion_write[c] !== (x.opcode == BSP_REQ_WRITE) ||
-                        (^{completion_error[c], completion_code[c*4+:4],
-                            completion_corrected[c], completion_uncorrectable[c]} === 1'bx))
+                        (!(^{completion_error[c], completion_code[c*4+:4], completion_corrected[c],
+                            completion_uncorrectable[c]} === 1'b0 || ^{completion_error[c],
+                            completion_code[c*4+:4], completion_corrected[c],
+                            completion_uncorrectable[c]} === 1'b1)))
                         new_error = BSP_ERR_COMPLETION;
                     else begin
                         x.complete = 1'b1;
@@ -739,12 +741,15 @@ module banked_scratchpad #(
                     if (&old.epoch) begin
                         x.code = BSP_MEM_PROTOCOL;
                         new_error = BSP_ERR_GENERATION;
-                    end else if ((^{x.opcode, x.tag, x.region_id, x.generation} === 1'bx))
+                    end else if ((!(^{x.opcode, x.tag, x.region_id, x.generation} === 1'b0 ||
+                        ^{x.opcode, x.tag, x.region_id, x.generation} === 1'b1)))
                         x.code = BSP_MEM_UNKNOWN;
                     else if (x.opcode > BSP_REQ_FENCE) x.code = BSP_MEM_OPCODE;
                     else if (x.opcode != BSP_REQ_FENCE) begin
-                        if ((^{x.address, x.size, x.owner, x.kernel} === 1'bx) ||
-                            (x.opcode == BSP_REQ_WRITE && ^x.strobe === 1'bx))
+                        if ((!(^{x.address, x.size, x.owner, x.kernel} === 1'b0 || ^{x.address,
+                            x.size, x.owner, x.kernel} === 1'b1)) ||
+                            (x.opcode == BSP_REQ_WRITE && !(^x.strobe === 1'b0 ||
+                                ^x.strobe === 1'b1)))
                             x.code = BSP_MEM_UNKNOWN;
                         else if (address >= CAPACITY || ending > CAPACITY)
                             x.code = BSP_MEM_RANGE;
@@ -793,7 +798,7 @@ module banked_scratchpad #(
                         payload = x.wdata;
                         for (int byte_index = 0; byte_index < Y; byte_index++)
                             if (64'(byte_index) >= size) payload[byte_index*8+:8] = '0;
-                        if (^payload === 1'bx) x.code = BSP_MEM_UNKNOWN;
+                        if (!(^payload === 1'b0 || ^payload === 1'b1)) x.code = BSP_MEM_UNKNOWN;
                         x.wdata = payload;
                     end
                     // Inactive payloads and rejected unknown controls never enter
@@ -802,14 +807,14 @@ module banked_scratchpad #(
                         x.wdata = '0;
                         x.strobe = '0;
                     end
-                    if (^x.address === 1'bx) x.address = '0;
-                    if (^x.size === 1'bx) x.size = '0;
-                    if (^x.owner === 1'bx) x.owner = '0;
-                    if (^x.kernel === 1'bx) x.kernel = '0;
-                    if (^x.opcode === 1'bx) x.opcode = '0;
-                    if (^x.tag === 1'bx) x.tag = '0;
-                    if (^x.region_id === 1'bx) x.region_id = '0;
-                    if (^x.generation === 1'bx) x.generation = '0;
+                    if (!(^x.address === 1'b0 || ^x.address === 1'b1)) x.address = '0;
+                    if (!(^x.size === 1'b0 || ^x.size === 1'b1)) x.size = '0;
+                    if (!(^x.owner === 1'b0 || ^x.owner === 1'b1)) x.owner = '0;
+                    if (!(^x.kernel === 1'b0 || ^x.kernel === 1'b1)) x.kernel = '0;
+                    if (!(^x.opcode === 1'b0 || ^x.opcode === 1'b1)) x.opcode = '0;
+                    if (!(^x.tag === 1'b0 || ^x.tag === 1'b1)) x.tag = '0;
+                    if (!(^x.region_id === 1'b0 || ^x.region_id === 1'b1)) x.region_id = '0;
+                    if (!(^x.generation === 1'b0 || ^x.generation === 1'b1)) x.generation = '0;
                     if (ENFORCE_REGIONS == 0 || x.opcode == BSP_REQ_FENCE)
                         x.region_counted = 1'b0;
                     if (x.code != 0) begin
@@ -924,13 +929,17 @@ module banked_scratchpad #(
                 manager_next.proposed.write_mask = i_region_write_mask;
                 manager_next.proposed.group_id = i_region_buffer_group;
                 manager_next.proposed.role = i_region_buffer_role;
-                manager_next.unknown_command = (^{i_region_cmd_opcode, i_region_cmd_a,
-                    i_region_cmd_b, i_region_expected_generation_a,
-                    i_region_expected_generation_b, i_region_expected_state_a,
-                    i_region_expected_state_b, i_region_base, i_region_limit,
-                    i_region_owner_id, i_region_kernel_id, i_region_state,
+                manager_next.unknown_command = (!(^{i_region_cmd_opcode, i_region_cmd_a,
+                    i_region_cmd_b, i_region_expected_generation_a, i_region_expected_generation_b,
+                    i_region_expected_state_a, i_region_expected_state_b, i_region_base,
+                    i_region_limit, i_region_owner_id, i_region_kernel_id, i_region_state,
                     i_region_contents_valid, i_region_read_mask, i_region_write_mask,
-                    i_region_buffer_group, i_region_buffer_role} === 1'bx);
+                    i_region_buffer_group, i_region_buffer_role} === 1'b0 || ^{i_region_cmd_opcode,
+                    i_region_cmd_a, i_region_cmd_b, i_region_expected_generation_a,
+                    i_region_expected_generation_b, i_region_expected_state_a,
+                    i_region_expected_state_b, i_region_base, i_region_limit, i_region_owner_id,
+                    i_region_kernel_id, i_region_state, i_region_contents_valid, i_region_read_mask,
+                    i_region_write_mask, i_region_buffer_group, i_region_buffer_role} === 1'b1));
 
                 if (manager_next.unknown_command) begin
                     manager_next.command = 3'd7;

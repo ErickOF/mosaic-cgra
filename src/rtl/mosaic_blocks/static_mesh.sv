@@ -583,7 +583,7 @@ module static_mesh #(
 
             logic legal;
             logic [D/8-1:0] keep;
-            legal = (^data !== 1'bx) && (^meta !== 1'bx);
+            legal = ((^data === 1'b0 || ^data === 1'b1)) && ((^meta === 1'b0 || ^meta === 1'b1));
             keep = meta[CI+V+K+EP+:D/8];
 
             if (CHECK_CONTEXT) begin
@@ -1106,18 +1106,22 @@ module static_mesh #(
             if (run &&!flush_all) begin
                 for (int n = 0; n < N; n++) begin
                     if (NODE_PRESENT_MASK[n] &&
-                        ((^i_tile_tx_valid[n*TX+:TX] === 1'bx) ||
+                        ((!(^i_tile_tx_valid[n*TX+:TX] === 1'b0 ||
+                            ^i_tile_tx_valid[n*TX+:TX] === 1'b1)) ||
                         (|(o_tile_rx_valid[n*RX+:RX]) &&
-                            (^i_tile_rx_ready[n*RX+:RX] === 1'bx))))
+                            (!(^i_tile_rx_ready[n*RX+:RX] === 1'b0 ||
+                                ^i_tile_rx_ready[n*RX+:RX] === 1'b1)))))
                         runtime_code = MESH_ERR_UNKNOWN;
                 end
 
-                if (i_link_fault_valid === 1'b1 && (^i_link_fault_mask === 1'bx))
+                if (i_link_fault_valid === 1'b1 && (!(^i_link_fault_mask === 1'b0 ||
+                    ^i_link_fault_mask === 1'b1)))
                     runtime_code = MESH_ERR_UNKNOWN;
 
                 if (EXPOSE_BOUNDARY_PORTS &&
-                    ((^i_boundary_rx_valid === 1'bx) ||
-                    ((|o_boundary_tx_valid) && (^i_boundary_tx_ready === 1'bx))))
+                    ((!(^i_boundary_rx_valid === 1'b0 || ^i_boundary_rx_valid === 1'b1)) ||
+                    ((|o_boundary_tx_valid) && (!(^i_boundary_tx_ready === 1'b0 ||
+                        ^i_boundary_tx_ready === 1'b1)))))
                     runtime_code = MESH_ERR_UNKNOWN;
             end
 
@@ -1192,7 +1196,8 @@ module static_mesh #(
         logic [N*32+32-1:0] peaks_next;
         wire [N*32+32-1:0] peaks;
         logic [31:0] selected_peak;
-        wire peak_read = i_counter_read === 1'b1 && (^i_counter_index !== 1'bx) &&
+        wire peak_read = i_counter_read === 1'b1 && ((^i_counter_index === 1'b0 ||
+            ^i_counter_index === 1'b1)) &&
             int'(i_counter_index) >= COUNTERS &&
             int'(i_counter_index) <= COUNTERS + N;
         wire [32:0] peak_result;
@@ -1307,7 +1312,8 @@ module static_mesh #(
             .i_clk(i_clk),
             .i_rstb(i_reset_n),
             .i_enable(1'b1),
-            .i_d({i_counter_read === 1'b1 && (^i_counter_index !== 1'bx) &&
+            .i_d({i_counter_read === 1'b1 && ((^i_counter_index === 1'b0 ||
+                ^i_counter_index === 1'b1)) &&
                 int'(i_counter_index) < COUNTERS,
                 int'(i_counter_index) < COUNTERS ?
                     counter_values[i_counter_index] : 32'b0}),

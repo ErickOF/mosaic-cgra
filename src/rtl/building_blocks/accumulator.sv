@@ -90,7 +90,7 @@ module accumulator #(
         end
         assign illegal = !known_command || subtract_illegal || saturation_illegal
             || ((i_signed !== 1'b0) && (i_signed !== 1'b1))
-            || (^i_lane_mask === 1'bx) || (|lane_illegal);
+            || (!(^i_lane_mask === 1'b0 || ^i_lane_mask === 1'b1)) || (|lane_illegal);
 
         lane_mask #(.LANES(LANES)) u_write_selection (
             .i_operation_valid(execute_command),

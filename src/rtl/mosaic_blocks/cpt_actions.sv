@@ -100,10 +100,10 @@ module cpt_actions #(
 
     assign o_issue_error = duplicate || i_request.epoch == 0 ||
         i_request.participants == 0 || i_request.reserved != 0 ||
-        ^i_request === 1'bx;
+        !(^i_request === 1'b0 || ^i_request === 1'b1);
     assign o_issue_ready = i_enable && reset_b && found_free &&!o_issue_error;
     assign o_response_ready = i_enable && reset_b;
-    wire legal_response = response_match && ^i_response !== 1'bx &&
+    wire legal_response = response_match && (^i_response === 1'b0 || ^i_response === 1'b1) &&
         i_response.reserved == 0 &&
         (i_response.kind == CPT_RECORD_SAFE || i_response.kind == CPT_RECORD_RESPONSE);
     assign o_response_error = !legal_response ||!(state[response_slot] == ACTION_SENT

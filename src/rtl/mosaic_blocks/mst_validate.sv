@@ -649,8 +649,10 @@ module mst_validate #(
         o_code = MST_OK;
 
         if (i_enable) begin
-            if (^{i_descriptor, i_owner, i_kernel, i_package, i_allocation, i_context,
-                i_version, i_epoch, i_load_mask, i_store_mask, i_region_mask} === 1'bx)
+            if (!(^{i_descriptor, i_owner, i_kernel, i_package, i_allocation, i_context, i_version,
+                i_epoch, i_load_mask, i_store_mask, i_region_mask} === 1'b0 || ^{i_descriptor,
+                i_owner, i_kernel, i_package, i_allocation, i_context, i_version, i_epoch,
+                i_load_mask, i_store_mask, i_region_mask} === 1'b1))
                 o_code = MST_ERR_UNKNOWN;
             else if (d.identity.owner != i_owner || d.identity.kernel != i_kernel ||
                 d.identity.package_id != i_package || d.identity.allocation != i_allocation ||

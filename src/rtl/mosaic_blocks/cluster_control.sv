@@ -152,9 +152,11 @@ module cluster_control #(
     wire run = i_rstb === 1'b1 &&!bad &&!integrity_fault;
     logic [7:0] request_error;
     logic [N-1:0] active_targets;
-    wire request_known = (^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id,
-        i_runtime_package_id, i_runtime_context_id, i_runtime_resource_mask,
-        i_runtime_flags, i_runtime_tag} !== 1'bx);
+    wire request_known = ((^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id,
+        i_runtime_package_id, i_runtime_context_id, i_runtime_resource_mask, i_runtime_flags,
+        i_runtime_tag} === 1'b0 || ^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id,
+        i_runtime_package_id, i_runtime_context_id, i_runtime_resource_mask, i_runtime_flags,
+        i_runtime_tag} === 1'b1));
     wire request_fire = o_runtime_ready && i_runtime_valid === 1'b1;
     wire running = q.state == CLUSTER_RUNNING_SINGLE || q.state == CLUSTER_PARTIALLY_IDLE;
     wire all_done = &i_completion_mask;
@@ -241,9 +243,11 @@ module cluster_control #(
 
         request_error = CLUSTER_OK;
 
-        if (^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id,
-            i_runtime_package_id, i_runtime_context_id, i_runtime_resource_mask,
-            i_runtime_flags, i_runtime_tag} === 1'bx) request_error = CLUSTER_ERR_UNKNOWN;
+        if (!(^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id, i_runtime_package_id,
+            i_runtime_context_id, i_runtime_resource_mask, i_runtime_flags,
+            i_runtime_tag} === 1'b0 || ^{i_runtime_command, i_runtime_owner_id, i_runtime_kernel_id,
+            i_runtime_package_id, i_runtime_context_id, i_runtime_resource_mask, i_runtime_flags,
+            i_runtime_tag} === 1'b1)) request_error = CLUSTER_ERR_UNKNOWN;
         else if (i_runtime_command > CLUSTER_POWER_REQUEST) request_error = CLUSTER_ERR_COMMAND;
         else if (i_runtime_command == CLUSTER_QUERY) begin end
         else if (i_runtime_flags != 0) request_error = CLUSTER_ERR_UNSUPPORTED;

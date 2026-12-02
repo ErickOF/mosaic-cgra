@@ -282,7 +282,7 @@ module cpt_body #(
     function automatic logic legal_image(input logic [IM-1:0] value);
         logic legal;
         logic [15:0] mask;
-        legal = ^value !== 1'bx && value[15:0] == 16'hc701 &&
+        legal = (^value === 1'b0 || ^value === 1'b1) && value[15:0] == 16'hc701 &&
             value[19:16] <= CPT_CMD_DISPATCH && value[31:20] == 0 &&
             value[79:64] != 0 && value[95:80] != 0 &&
             value[183:176] >= 1 && value[183:176] <= LD && value[191:184] != 0 &&
@@ -396,15 +396,16 @@ module cpt_body #(
     logic pending_event;
     cpt_record_t command_record;
     wire need_external_predicate = o_body_data_in_metadata[54];
-    wire inputs_known = ^{o_body_data_in_metadata[127:0],
-        o_body_data_in_payload[63:0]} !== 1'bx;
+    wire inputs_known = (^{o_body_data_in_metadata[127:0], o_body_data_in_payload[63:0]} === 1'b0 ||
+        ^{o_body_data_in_metadata[127:0], o_body_data_in_payload[63:0]} === 1'b1);
     wire select_predicate = o_body_data_in_metadata[61];
     wire available_predicate = !need_external_predicate ||
         select_predicate >= PI || o_body_predicate_in_valid[select_predicate] === 1'b1;
     wire joined_valid;
     wire [1:0] joined_required = {o_body_data_in_metadata[60], 1'b1};
     wire auxiliary_known = !joined_required[1] ||
-        ^{o_body_data_in_payload[64+:64], o_body_data_in_metadata[128+:128]} !== 1'bx;
+        (^{o_body_data_in_payload[64+:64], o_body_data_in_metadata[128+:128]} === 1'b0 ||
+            ^{o_body_data_in_payload[64+:64], o_body_data_in_metadata[128+:128]} === 1'b1);
 
     stream_join #(.NUM_INPUTS(2), .DATA_WIDTH(1), .HAS_REQUIRED_MASK(1)) u_command_join (
         .i_valid(o_body_data_in_valid),
@@ -420,8 +421,10 @@ module cpt_body #(
             phase == CPT_IDLE && available_predicate &&
         inputs_known && auxiliary_known && (!need_external_predicate ||
         select_predicate >= PI ||
-        ^{o_body_predicate_in_payload[select_predicate*P+:P],
-            o_body_predicate_in_metadata[select_predicate*PM+:PM]} !== 1'bx);
+        (^{o_body_predicate_in_payload[select_predicate*P+:P],
+            o_body_predicate_in_metadata[select_predicate*PM+:PM]} === 1'b0 ||
+            ^{o_body_predicate_in_payload[select_predicate*P+:P],
+            o_body_predicate_in_metadata[select_predicate*PM+:PM]} === 1'b1));
     wire issue = command_admit && joined_valid === 1'b1;
     assign i_body_predicate_in_ready = issue && need_external_predicate &&
         select_predicate < PI ? PI'(1) << select_predicate : '0;
@@ -624,7 +627,7 @@ module cpt_body #(
             (29'(i_kernel) << CI | 29'(active_context)) &&
         (ingress.envelope[2:0] == 7 || ingress.envelope[2:0] == 1 &&
         (ingress.kind == CPT_RECORD_RESPONSE || ingress.kind == CPT_RECORD_SAFE));
-    wire ingress_known = ^ingress !== 1'bx;
+    wire ingress_known = (^ingress === 1'b0 || ^ingress === 1'b1);
     wire ingress_legal = ingress_identity && ingress_known && sequence_ok &&
         (ingress.kind == CPT_RECORD_POST && ingress.event_id < NUM_EVENTS &&
         event_enable[ingress.event_id] && ingress.payload == 0 &&

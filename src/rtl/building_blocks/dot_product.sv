@@ -68,7 +68,8 @@ module dot_product #(
         localparam logic [A-1:0] SIGNED_MIN = {1'b1, {(A - 1) {1'b0}}};
         localparam logic [A-1:0] SIGNED_MAX = ~ SIGNED_MIN;
 
-        wire controls_known = ( ^ {i_term_mask, i_accumulate, i_signed, i_saturate} !== 1'bx);
+        wire controls_known = ( (^ {i_term_mask, i_accumulate, i_signed, i_saturate} === 1'b0 ||
+            ^ {i_term_mask, i_accumulate, i_signed, i_saturate} === 1'b1));
         wire unsupported = (SUPPORT_ACCUMULATE == 0 && i_accumulate === 1'b1) ||
             (SUPPORT_SATURATION == 0 && i_saturate === 1'b1);
         wire request_illegal = (i_valid === 1'b1) && (!controls_known || unsupported);

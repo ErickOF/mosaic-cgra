@@ -77,12 +77,12 @@ module performance_counters #(
             assign monitoring = i_global_enable && i_counter_enable[c];
             // An extra comparison bit prevents power-of-two counts truncating
             // to zero. Unknown active selectors stay unknown instead of aliasing.
-            assign selection_legal = (^selection === 1'bx) ? 1'bx :
+            assign selection_legal = (!(^selection === 1'b0 || ^selection === 1'b1)) ? 1'bx :
                 ({1'b0, selection} < (EVENT_ADDR_WIDTH+1)'(EVENTS));
             if (HAS_THRESHOLD == 1) begin : g_threshold_configuration
                 wire [COUNT_BITS-1:0] threshold = i_threshold_value[c*COUNT_BITS+:COUNT_BITS];
                 assign threshold_legal = !i_threshold_enable[c] ||
-                    ((^threshold === 1'bx) ? 1'bx : (threshold != '0));
+                    ((!(^threshold === 1'b0 || ^threshold === 1'b1)) ? 1'bx : (threshold != '0));
             end else begin : g_no_threshold_configuration
                 assign threshold_legal = 1'b1;
             end
@@ -232,7 +232,7 @@ module performance_counters #(
             case (i_read_enable)
                 1'b0: begin end
                 1'b1: begin
-                    if (^i_read_index === 1'bx) begin
+                    if (!(^i_read_index === 1'b0 || ^i_read_index === 1'b1)) begin
                         o_read_data = 'x;
                         o_read_overflow = 1'bx;
                         o_read_valid = 1'bx;

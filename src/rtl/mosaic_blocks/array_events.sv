@@ -159,7 +159,7 @@ module array_events #(
     always @* begin
         cluster_slot = int'(selected) % N;
         record = i_records[cluster_slot*377+:377];
-        identity_bad = grant_valid && !terminal && (^{record} === 1'bx ||
+        identity_bad = grant_valid && !terminal && (!(^{record} === 1'b0 || ^{record} === 1'b1) ||
             record[345+:32] != expected_sequences[cluster_slot*32+:32] ||
             (record[2:0] == 2 && (!i_allocated[cluster_slot] ||
             record[11+:16] != i_owner_ids[cluster_slot*16+:16] ||

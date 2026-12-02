@@ -396,8 +396,10 @@ module dma_engine #(
         logic event_in_ready;
         logic event_fifo_valid;
         logic event_empty;
-        wire controls_known = ( ^ {i_drain, i_flush, i_error_clear, i_region_valid, i_command_valid,
-            i_cancel_valid, i_completion_ready, i_event_ready} !== 1'bx);
+        wire controls_known = ( (^ {i_drain, i_flush, i_error_clear, i_region_valid,
+            i_command_valid, i_cancel_valid, i_completion_ready, i_event_ready} === 1'b0 ||
+            ^ {i_drain, i_flush, i_error_clear, i_region_valid, i_command_valid, i_cancel_valid,
+            i_completion_ready, i_event_ready} === 1'b1));
         wire run_enable = (i_rstb === 1'b1) && controls_known && (i_flush === 1'b0) &&!flushing;
         wire flush_start = (i_rstb === 1'b1) && (i_flush === 1'b1) &&!flush_seen &&!flushing;
         wire discard = flushing || (i_flush === 1'b1);
@@ -408,9 +410,12 @@ module dma_engine #(
         wire region_accept = o_region_ready && (i_region_valid === 1'b1);
         wire command_accept = o_command_ready && (i_command_valid === 1'b1);
         wire cancel_accept = o_cancel_ready && (i_cancel_valid === 1'b1);
-        wire channel_known = ( ^ i_command_channel !== 1'bx) && (32'(i_command_channel) < N);
-        wire cancel_channel_known = ( ^ i_cancel_channel !== 1'bx) && (32'(i_cancel_channel) < N);
-        wire region_index_known = ( ^ i_region_index !== 1'bx) && (32'(i_region_index) < R);
+        wire channel_known = ( (^ i_command_channel === 1'b0 || ^ i_command_channel === 1'b1)) &&
+            (32'(i_command_channel) < N);
+        wire cancel_channel_known = ( (^ i_cancel_channel === 1'b0 ||
+            ^ i_cancel_channel === 1'b1)) && (32'(i_cancel_channel) < N);
+        wire region_index_known = ( (^ i_region_index === 1'b0 || ^ i_region_index === 1'b1)) &&
+            (32'(i_region_index) < R);
         logic region_legal;
         logic [4:0] validation_error;
         wire uses_source = i_command_mode == DMA_MEMORY_TO_MEMORY || i_command_mode ==
@@ -479,7 +484,8 @@ module dma_engine #(
         assign o_region_ready = run_enable && core_idle && (i_drain === 1'b0) && (i_error_clear ===
             1'b0) &&!fatal_error;
         assign o_cancel_ready = run_enable && (SUPPORT_CANCELLATION == 1) && cancel_channel_known
-            && ( ^ {i_cancel_context_id, i_cancel_command_id} !== 1'bx) &&!fatal_error;
+            && ( (^ {i_cancel_context_id, i_cancel_command_id} === 1'b0 || ^ {i_cancel_context_id,
+                i_cancel_command_id} === 1'b1)) &&!fatal_error;
 
         always_comb begin
             o_command_ready = 1'b0;
@@ -490,9 +496,11 @@ module dma_engine #(
 
             region_legal = 1'b0;
 
-            if (region_index_known && ( ^ {i_region_enable, i_region_space_id, i_region_base,
-                i_region_limit,
-                i_region_context_id, i_region_read_enable, i_region_write_enable} !== 1'bx))
+            if (region_index_known && ( (^ {i_region_enable, i_region_space_id, i_region_base,
+                i_region_limit, i_region_context_id, i_region_read_enable,
+                i_region_write_enable} === 1'b0 || ^ {i_region_enable, i_region_space_id,
+                i_region_base, i_region_limit, i_region_context_id, i_region_read_enable,
+                i_region_write_enable} === 1'b1)))
                 region_legal =!i_region_enable || (i_region_limit > {1'b0, i_region_base} &&
                     i_region_limit <= ({1'b1, {W{1'b0}}}) && (i_region_read_enable ||
                         i_region_write_enable));
@@ -553,7 +561,8 @@ module dma_engine #(
             destination_permission = 1'b0;
             duplicate = 1'b0;
 
-            if (command_accept && ( ^ i_command_source_region !== 1'bx) &&
+            if (command_accept && ( (^ i_command_source_region === 1'b0 ||
+                ^ i_command_source_region === 1'b1)) &&
                 32'(i_command_source_region) < R) begin
                 source_permission = region_enabled[i_command_source_region] &&
                     region_read[i_command_source_region] &&
@@ -563,7 +572,8 @@ module dma_engine #(
                         region_limit[i_command_source_region];
             end
 
-            if (command_accept && ( ^ i_command_destination_region !== 1'bx) &&
+            if (command_accept && ( (^ i_command_destination_region === 1'b0 ||
+                ^ i_command_destination_region === 1'b1)) &&
                 32'(i_command_destination_region) < R) begin
                 destination_permission = region_enabled[i_command_destination_region] &&
                     region_write[i_command_destination_region] &&
@@ -582,26 +592,32 @@ module dma_engine #(
             validation_error = DMA_ERR_NONE;
 
             if (command_accept) begin
-                if (( ^ {i_command_mode, i_command_address_mode, i_command_inner_count,
-                    i_command_outer_count,
-                    i_command_element_size_log2, i_command_stream_id, i_command_context_id,
-                        i_command_id, i_command_priority,
-                    i_command_start_mode, i_command_completion_event_enable,
-                        i_command_max_burst_beats} === 1'bx))
+                if ((!(^ {i_command_mode, i_command_address_mode, i_command_inner_count,
+                    i_command_outer_count, i_command_element_size_log2, i_command_stream_id,
+                    i_command_context_id, i_command_id, i_command_priority, i_command_start_mode,
+                    i_command_completion_event_enable, i_command_max_burst_beats} === 1'b0 ||
+                    ^ {i_command_mode, i_command_address_mode, i_command_inner_count,
+                    i_command_outer_count, i_command_element_size_log2, i_command_stream_id,
+                    i_command_context_id, i_command_id, i_command_priority, i_command_start_mode,
+                    i_command_completion_event_enable, i_command_max_burst_beats} === 1'b1)))
                     validation_error = DMA_ERR_UNKNOWN;
                 else if (i_command_mode == 3 || i_command_address_mode == 3 || i_command_inner_count
                     == 0 || i_command_outer_count == 0 ||
                     (i_command_address_mode != 2 && i_command_outer_count != 1) || unsupported_size)
                     validation_error = DMA_ERR_COMMAND;
-                else if ((i_command_mode != DMA_MEMORY_TO_MEMORY) && ( ^ i_command_stream_last ===
-                    1'bx))
+                else if ((i_command_mode != DMA_MEMORY_TO_MEMORY) &&
+                    (!(^ i_command_stream_last === 1'b0 || ^ i_command_stream_last === 1'b1)))
                     validation_error = DMA_ERR_UNKNOWN;
                 else if (i_command_start_mode == 3 || ((SUPPORT_EVENT_START == 0) &&
                     i_command_start_mode != DMA_START_IMMEDIATE) ||
-                    ((i_command_start_mode != DMA_START_IMMEDIATE) && (( ^
-                        i_command_start_event_mask === 1'bx) || i_command_start_event_mask == 0)) ||
-                    (i_command_completion_event_enable && (( ^ i_command_completion_event_id ===
-                        1'bx) || 32'(i_command_completion_event_id) >= V)))
+                    ((i_command_start_mode != DMA_START_IMMEDIATE) &&
+                        ((!(^ i_command_start_event_mask === 1'b0 ||
+                        ^ i_command_start_event_mask === 1'b1)) ||
+                        i_command_start_event_mask == 0)) ||
+                    (i_command_completion_event_enable &&
+                        ((!(^ i_command_completion_event_id === 1'b0 ||
+                        ^ i_command_completion_event_id === 1'b1)) ||
+                        32'(i_command_completion_event_id) >= V)))
                     validation_error = DMA_ERR_EVENT;
                 else if (i_command_max_burst_beats == 0 || unsupported_burst)
                     validation_error = DMA_ERR_BURST;
@@ -898,7 +914,8 @@ module dma_engine #(
                 BYTE_COUNT_WIDTH'(sink_take)) << owner.size;
             wire [BYTE_COUNT_WIDTH-1:0] committed =
                 i_store_bytes_committed[c*BYTE_COUNT_WIDTH+:BYTE_COUNT_WIDTH];
-            wire committed_legal = ( ^ committed !== 1'bx) && committed <= handed_bytes;
+            wire committed_legal = ( (^ committed === 1'b0 || ^ committed === 1'b1)) &&
+                committed <= handed_bytes;
             wire source_finished = (source_count + (2 * C)'(source_take)) == owner.elements;
             wire destination_finished = (destination_count + (2 * C)'(sink_take)) == owner.elements;
             wire successful = running && source_finished && destination_finished &&
@@ -932,7 +949,8 @@ module dma_engine #(
                 i_command_channel == CHANNEL_WIDTH'(c);
             assign event_satisfied[c] = head.start_mode == DMA_START_IMMEDIATE
                 ||
-                (( ^ i_event_pending !== 1'bx) && ((head.start_mode ==
+                (( (^ i_event_pending === 1'b0 || ^ i_event_pending === 1'b1)) &&
+                    ((head.start_mode ==
                     DMA_START_EVENT_OR && ( | (head.event_mask &
                     i_event_pending))) ||
                     (head.start_mode == DMA_START_EVENT_AND &&
@@ -1081,9 +1099,11 @@ module dma_engine #(
                         source_first = i_stream_first[c];
                         source_last = i_stream_descriptor_last[c];
                         source_error = i_stream_error[c];
-                        source_legal_beat = ( ^ {source_keep, source_first, source_last,
-                            i_stream_last[c], source_error,
-                            i_stream_id[c*I+:I], i_stream_context_id[c*X+:X]} !== 1'bx) &&
+                        source_legal_beat = ( (^ {source_keep, source_first, source_last,
+                            i_stream_last[c], source_error, i_stream_id[c*I+:I],
+                            i_stream_context_id[c*X+:X]} === 1'b0 || ^ {source_keep, source_first,
+                            source_last, i_stream_last[c], source_error, i_stream_id[c*I+:I],
+                            i_stream_context_id[c*X+:X]} === 1'b1)) &&
                             i_stream_id[c*I+:I] === owner.stream_id &&
                                 i_stream_context_id[c*X+:X] === owner.context_id &&
                             i_stream_last[c] === ((source_count == owner.elements - 1'b1) &&
@@ -1096,8 +1116,9 @@ module dma_engine #(
                         source_first = i_load_stream_first[c];
                         source_last = i_load_stream_last[c];
                         source_error = i_load_stream_error[c];
-                        source_legal_beat = ( ^ {source_keep, source_first, source_last,
-                            source_error} !== 1'bx);
+                        source_legal_beat = ( (^ {source_keep, source_first, source_last,
+                            source_error} === 1'b0 || ^ {source_keep, source_first, source_last,
+                            source_error} === 1'b1));
                     end
 
                     source_legal_beat = source_legal_beat && source_count <
@@ -1222,13 +1243,16 @@ module dma_engine #(
             );
 
             always_comb begin
-                protocol_fault = ( ^ {i_load_config_ready[c], i_load_config_rejected[c],
-                    i_load_stream_valid[c],
-                    i_load_done[c], i_load_done_error[c], i_load_cancel_done[c],
-                        i_store_config_ready[c], i_store_config_rejected[c],
+                protocol_fault = (!(^ {i_load_config_ready[c], i_load_config_rejected[c],
+                    i_load_stream_valid[c], i_load_done[c], i_load_done_error[c],
+                    i_load_cancel_done[c], i_store_config_ready[c], i_store_config_rejected[c],
                     i_store_stream_ready[c], i_store_done[c], i_store_done_error[c],
-                        i_store_cancel_done[c],
-                    i_stream_valid[c], i_stream_ready[c]} === 1'bx);
+                    i_store_cancel_done[c], i_stream_valid[c], i_stream_ready[c]} === 1'b0 ||
+                    ^ {i_load_config_ready[c], i_load_config_rejected[c], i_load_stream_valid[c],
+                    i_load_done[c], i_load_done_error[c], i_load_cancel_done[c],
+                    i_store_config_ready[c], i_store_config_rejected[c], i_store_stream_ready[c],
+                    i_store_done[c], i_store_done_error[c], i_store_cancel_done[c],
+                    i_stream_valid[c], i_stream_ready[c]} === 1'b1));
                 backend_fault = (i_load_config_rejected[c] === 1'b1) ||
                     (i_store_config_rejected[c] === 1'b1) ||
                     (matching_load_done &&!i_load_done_error[c] && (!source_finished ||
@@ -1577,7 +1601,8 @@ module dma_engine #(
                 pending_engine_error = validation_error;
             if (region_accept &&!region_legal) pending_engine_error = DMA_ERR_REGION;
             if (i_rstb !== 1'b1 ||!controls_known || unknown_command_channel ||
-                unknown_cancel_channel || ( ^ i_event_pending === 1'bx))
+                unknown_cancel_channel || (!(^ i_event_pending === 1'b0 ||
+                    ^ i_event_pending === 1'b1)))
                 pending_engine_error = DMA_ERR_PROTOCOL;
             if (completion_arb_error || event_arb_error) pending_engine_error = DMA_ERR_OVERFLOW;
         end

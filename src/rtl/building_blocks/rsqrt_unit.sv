@@ -221,15 +221,19 @@ module rsqrt_unit #(
 
         wire running = i_rstb === 1'b1 && reset_released === 1'b1;
         wire flushing = running && i_flush === 1'b1;
-        wire controls_known = ^ {i_rstb, i_flush, i_drain, i_request_valid,
-            i_result_ready, i_error_clear} !== 1'bx;
+        wire controls_known = (^ {i_rstb, i_flush, i_drain, i_request_valid, i_result_ready,
+            i_error_clear} === 1'b0 || ^ {i_rstb, i_flush, i_drain, i_request_valid, i_result_ready,
+            i_error_clear} === 1'b1);
         wire epsilon_used = SUPPORT_EPSILON == 1 && i_request_add_epsilon === 1'b1 &&
             i_request_predicate === 1'b1 && 32'(i_request_iterations) <= M &&
             !(i_request_input_signed === 1'b1 && i_request_operand[I-1] === 1'b1);
-        wire request_known = ^ {i_request_operand, i_request_input_signed,
-            i_request_output_signed, i_request_add_epsilon, i_request_iterations,
-            i_request_round_mode, i_request_predicate, i_request_context_id,
-            i_request_tag} !== 1'bx && (!epsilon_used || ^ i_request_epsilon !== 1'bx);
+        wire request_known = (^ {i_request_operand, i_request_input_signed, i_request_output_signed,
+            i_request_add_epsilon, i_request_iterations, i_request_round_mode, i_request_predicate,
+            i_request_context_id, i_request_tag} === 1'b0 || ^ {i_request_operand,
+            i_request_input_signed, i_request_output_signed, i_request_add_epsilon,
+            i_request_iterations, i_request_round_mode, i_request_predicate, i_request_context_id,
+            i_request_tag} === 1'b1) && (!epsilon_used || (^ i_request_epsilon === 1'b0 ||
+            ^ i_request_epsilon === 1'b1));
         wire fatal;
         wire [3:0] sticky_code;
         wire [LANES-1:0] lane_valid;
@@ -318,7 +322,7 @@ module rsqrt_unit #(
             wire numeric_active;
             assign q = packet[lane];
             assign impossible_state[lane] = lane_valid[lane] &&
-                (( ^ q === 1'bx) || 32'(q.iterations) > M ||
+                ((!(^ q === 1'b0 || ^ q === 1'b1)) || 32'(q.iterations) > M ||
                 (!UNROLLED &&
                 32'(phase[lane]) > 3 + 3 * 32'(q.iterations)) ||
                 (q.approximate && phase[lane] >= 2 &&

@@ -174,9 +174,10 @@ module static_mesh_control #(
 
     localparam int CTX = $bits(context_t);
     wire run = i_reset_n === 1'b1;
-    wire global_known = (^{i_enable, i_drain, i_flush, i_error_clear,
-        i_boundary_isolate, i_test_enable, i_scan_enable, i_cfg_valid,
-        i_cfg_rsp_ready, i_link_fault_valid} !== 1'bx);
+    wire global_known = ((^{i_enable, i_drain, i_flush, i_error_clear, i_boundary_isolate,
+        i_test_enable, i_scan_enable, i_cfg_valid, i_cfg_rsp_ready, i_link_fault_valid} === 1'b0 ||
+        ^{i_enable, i_drain, i_flush, i_error_clear, i_boundary_isolate, i_test_enable,
+        i_scan_enable, i_cfg_valid, i_cfg_rsp_ready, i_link_fault_valid} === 1'b1));
     wire [CTX-1:0] contexts [CD];
     logic [CTX-1:0] context_next [CD];
     wire [CD-1:0] context_bad;
@@ -212,7 +213,8 @@ module static_mesh_control #(
     wire cfg_fire = i_cfg_valid === 1'b1 && o_cfg_ready;
     wire fault_fire = i_link_fault_valid === 1'b1 && o_link_fault_ready;
     wire empty_boundary = i_all_idle && q.phase == MESH_CONTROL_READY &&!response.valid;
-    wire valid_context_index = (^i_cfg_context_id !== 1'bx) && int'(i_cfg_context_id) < CD;
+    wire valid_context_index = ((^i_cfg_context_id === 1'b0 || ^i_cfg_context_id === 1'b1)) &&
+        int'(i_cfg_context_id) < CD;
     wire [PW-1:0] active_period = active_image[40+V+K+P+:PW];
     wire pause_allowed = active_image[HEADER-1];
     wire paused = pause_allowed && i_enable === 1'b0 && i_all_idle;
@@ -415,7 +417,8 @@ module static_mesh_control #(
         q.phase == MESH_CONTROL_READY && (!response.valid || i_cfg_rsp_ready === 1'b1) &&
         i_link_fault_valid === 1'b0 &&!integrity_bad;
     assign o_link_fault_ready = run && global_known && SUPPORT_LINK_EXCLUSION == 1 &&
-        (^i_link_fault_mask !== 1'bx) && i_flush === 1'b0 &&!q.flush_pending &&
+        ((^i_link_fault_mask === 1'b0 || ^i_link_fault_mask === 1'b1)) &&
+            i_flush === 1'b0 &&!q.flush_pending &&
         q.phase == MESH_CONTROL_READY &&!response.valid && i_cfg_valid === 1'b0 &&
         (i_all_idle || (q.fault_mask & ~i_link_fault_mask) == 0) &&
         (i_link_fault_mask & ~i_link_present) == 0;
@@ -432,14 +435,16 @@ module static_mesh_control #(
     always @* begin
         command_code = MESH_OK;
 
-        if ((^{i_cfg_opcode, i_cfg_context_id, i_cfg_context_version,
-            i_cfg_kernel_id} === 1'bx)) command_code = MESH_ERR_UNKNOWN;
+        if ((!(^{i_cfg_opcode, i_cfg_context_id, i_cfg_context_version, i_cfg_kernel_id} === 1'b0 ||
+            ^{i_cfg_opcode, i_cfg_context_id, i_cfg_context_version,
+            i_cfg_kernel_id} === 1'b1))) command_code = MESH_ERR_UNKNOWN;
         else if (!valid_context_index) command_code = MESH_ERR_CONTEXT;
         else if (i_cfg_opcode > MESH_CFG_QUERY) command_code = MESH_ERR_COMMAND;
         else if ((i_cfg_opcode == MESH_CFG_WRITE || i_cfg_opcode == MESH_CFG_INVALIDATE) &&
             q.active && i_cfg_context_id == q.context_id) command_code = MESH_ERR_ACTIVE;
         else if (i_cfg_opcode == MESH_CFG_WRITE) begin
-            if (^{i_cfg_word_index, i_cfg_write_data, i_cfg_write_strobe} === 1'bx)
+            if (!(^{i_cfg_word_index, i_cfg_write_data, i_cfg_write_strobe} === 1'b0 ||
+                ^{i_cfg_word_index, i_cfg_write_data, i_cfg_write_strobe} === 1'b1))
                 command_code = MESH_ERR_UNKNOWN;
             else if (int'(i_cfg_word_index) >= WORDS) command_code = MESH_ERR_WORD;
             else if ((selected.loading && i_cfg_context_version != selected.version) ||
@@ -451,11 +456,13 @@ module static_mesh_control #(
         end else if (i_cfg_context_version != selected.version)
             command_code = MESH_ERR_VERSION;
         else if (i_cfg_opcode == MESH_CFG_READ) begin
-            if (^i_cfg_word_index === 1'bx) command_code = MESH_ERR_UNKNOWN;
+            if (!(^i_cfg_word_index === 1'b0 || ^i_cfg_word_index === 1'b1)) command_code =
+                MESH_ERR_UNKNOWN;
             else if (int'(i_cfg_word_index) >= WORDS) command_code = MESH_ERR_WORD;
             else if (selected.written != 0 && image_bad) command_code = MESH_ERR_INTEGRITY;
         end else if (i_cfg_opcode == MESH_CFG_VALIDATE) begin
-            if (^{i_cfg_checksum, i_cfg_proof_id} === 1'bx) command_code = MESH_ERR_UNKNOWN;
+            if (!(^{i_cfg_checksum, i_cfg_proof_id} === 1'b0 || ^{i_cfg_checksum,
+                i_cfg_proof_id} === 1'b1)) command_code = MESH_ERR_UNKNOWN;
             else command_code = validation_code;
         end else if (i_cfg_opcode == MESH_CFG_ACTIVATE) begin
             if (!selected.valid ||!raw_context_valid) command_code = MESH_ERR_INCOMPLETE;
@@ -509,7 +516,8 @@ module static_mesh_control #(
             if (cfg_fire) begin
                 response_next = '0;
                 response_next.valid = 1'b1;
-                response_next.context_id = (^i_cfg_context_id !== 1'bx) ?
+                response_next.context_id = ((^i_cfg_context_id === 1'b0 ||
+                    ^i_cfg_context_id === 1'b1)) ?
                     i_cfg_context_id : '0;
                 response_next.version = valid_context_index ? selected.version : '0;
                 response_next.code = command_code;

@@ -46,11 +46,13 @@ module cluster_stream_adapter #(
         identity[48+:16] == i_kernel_id && identity[64+:32] == i_package_id &&
         identity[96+:2] == i_context_id[1:0] &&
         identity[114+:16] == i_allocation_generation && identity[130+:4] == i_mst_epoch);
-    wire tx_ok = (^{i_native_tx_metadata, i_native_tx_data} !== 1'bx) &&
+    wire tx_ok = ((^{i_native_tx_metadata, i_native_tx_data} === 1'b0 || ^{i_native_tx_metadata,
+        i_native_tx_data} === 1'b1)) &&
         i_native_tx_metadata[1:0] == i_context_id[1:0] &&
         i_native_tx_metadata[2+:16] == i_native_version &&
         (!IS_MST || (i_native_tx_metadata[255:184] == 0));
-    wire envelope_ok = (^{i_mesh_rx_metadata, i_mesh_rx_data} !== 1'bx) &&
+    wire envelope_ok = ((^{i_mesh_rx_metadata, i_mesh_rx_data} === 1'b0 || ^{i_mesh_rx_metadata,
+        i_mesh_rx_data} === 1'b1)) &&
         i_mesh_rx_metadata[7:0] == i_context_id &&
         i_mesh_rx_metadata[8+:16] == i_route_version &&
         i_mesh_rx_metadata[24+:16] == i_kernel_id &&

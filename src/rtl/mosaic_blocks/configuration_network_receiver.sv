@@ -43,7 +43,8 @@ module configuration_network_receiver #(
     wire start = i_flit[FLIT];
     wire last = i_flit[FLIT+1];
     wire [ENVELOPE-1:0] envelope = i_flit[FLIT+2+IX+:ENVELOPE];
-    wire known_header = (^{index, start, last, envelope} !== 1'bx);
+    wire known_header = ((^{index, start, last, envelope} === 1'b0 || ^{index, start, last,
+        envelope} === 1'b1));
     wire correct = known_header && i_flit[LINK-1] === PACKET_TYPE && index == q.next_index &&
         start == !q.assembling && last == (index == IX'(FLITS - 1)) &&
         (!q.assembling || envelope == q.envelope);

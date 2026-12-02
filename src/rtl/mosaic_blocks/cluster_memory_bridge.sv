@@ -156,8 +156,9 @@ module cluster_memory_bridge #(
             n.data = choose_write ? i_write_data : 64'd0;
             n.strobe = choose_write ? i_write_strobe : 8'd0;
             n.local_error = (n.address >> ADDRESS_WIDTH) != 0 || n.region[3] ||
-                (^{n.address, n.size_log2, n.tag, n.identity, n.region, n.generation,
-                n.data, n.strobe} === 1'bx);
+                (!(^{n.address, n.size_log2, n.tag, n.identity, n.region, n.generation, n.data,
+                    n.strobe} === 1'b0 || ^{n.address, n.size_log2, n.tag, n.identity, n.region,
+                    n.generation, n.data, n.strobe} === 1'b1));
             n.phase = n.local_error ? MEMORY_LOCAL_ERROR : MEMORY_SEND;
         end
 

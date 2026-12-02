@@ -210,8 +210,10 @@ module scratchpad_bank #(
             (backend_req_valid && (backend_req_error !== 1'b0 ||
                 (backend_req_ready !== 1'b0 && backend_req_ready !== 1'b1))) ||
             (backend_accept && !(commit_offer || (request_accept && needs_backend))) ||
-            (^o_outstanding === 1'bx) || $countones(allocated) != 32'(o_outstanding) ||
-            (^allocated === 1'bx) || (^present === 1'bx) || (^awaiting === 1'bx) ||
+            (!(^o_outstanding === 1'b0 || ^o_outstanding === 1'b1)) ||
+                $countones(allocated) != 32'(o_outstanding) ||
+            (!(^allocated === 1'b0 || ^allocated === 1'b1)) || (!(^present === 1'b0 ||
+                ^present === 1'b1)) || (!(^awaiting === 1'b0 || ^awaiting === 1'b1)) ||
             ((issue_pointer < N) !== 1'b1) || ((retire_pointer < N) !== 1'b1) ||
             !(work_state === BANK_WORK_IDLE || work_state === BANK_WORK_WAIT ||
                 work_state === BANK_WORK_COMMIT));
@@ -260,7 +262,8 @@ module scratchpad_bank #(
         assign work_metadata = metadata[work_slot];
         assign head_result = results[retire_pointer];
         assign returned_metadata = return_tag_valid ? metadata[backend_rsp_tag] : '0;
-        assign new_metadata = {(^i_req_tag === 1'bx) ? {T{1'b0}} : i_req_tag, write,
+        assign new_metadata = {(!(^i_req_tag === 1'b0 || ^i_req_tag === 1'b1)) ? {T{1'b0}} :
+            i_req_tag, write,
             request_word, request_offset, i_req_size_log2};
         assign local_result = {{D{1'b0}}, request_error != BANK_ERR_NONE,
             request_error, 1'b0, 1'b0};
@@ -275,8 +278,9 @@ module scratchpad_bank #(
             partial_group = 1'b0;
 
             if (offered) begin
-                if (^{i_req_write, i_req_address, i_req_size_log2, i_req_tag} === 1'bx ||
-                    (write && ^i_req_wstrobe === 1'bx))
+                if (!(^{i_req_write, i_req_address, i_req_size_log2, i_req_tag} === 1'b0 ||
+                    ^{i_req_write, i_req_address, i_req_size_log2, i_req_tag} === 1'b1) ||
+                    (write && !(^i_req_wstrobe === 1'b0 || ^i_req_wstrobe === 1'b1)))
                     request_error = BANK_ERR_UNKNOWN_CONTROL;
                 else if (64'(i_req_address) >= CAPACITY_BYTES)
                     request_error = BANK_ERR_ADDRESS_RANGE;

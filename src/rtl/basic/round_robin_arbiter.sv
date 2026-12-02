@@ -119,7 +119,8 @@ module round_robin_arbiter #(
                 if (requester >= REQUESTERS) requester -= REQUESTERS;
                 selected_index = INDEX_WIDTH'(requester);
                 // A possible earlier X/Z must not be skipped for a known loser.
-                selected_valid = ((^encoded_index === 1'bx) && encoded_valid !== 1'b0) ? 1'bx : encoded_valid;
+                selected_valid = ((!(^encoded_index === 1'b0 || ^encoded_index === 1'b1)) &&
+                    encoded_valid !== 1'b0) ? 1'bx : encoded_valid;
                 if (HAS_LOCK == 1) selected_lock = i_lock[selected_index];
             end
             if (HAS_LOCK == 1) begin

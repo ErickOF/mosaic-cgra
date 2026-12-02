@@ -56,7 +56,8 @@ module predicate_unit #(
 
         wire [D-1:0][N-1:0] predicate_data;
         wire [D-1:0][N-1:0] predicate_valid;
-        wire controls_known = (^{i_opcode, i_lane_mask, i_write_enable} !== 1'bx);
+        wire controls_known = ((^{i_opcode, i_lane_mask, i_write_enable} === 1'b0 || ^{i_opcode,
+            i_lane_mask, i_write_enable} === 1'b1));
         wire fire = i_rstb === 1'b1 && i_clock_enable === 1'b1 && i_valid === 1'b1;
         wire nonempty = controls_known && (|i_lane_mask);
         wire opcode_known = controls_known && i_opcode <= PRED_INVALIDATE;

@@ -84,7 +84,7 @@ module rdu #(
             logic [DATA_BITS-1:0] selected_data;
             logic selected_valid;
 
-            assign delay_legal = (^selected_delay === 1'bx) ? 1'bx :
+            assign delay_legal = (!(^selected_delay === 1'b0 || ^selected_delay === 1'b1)) ? 1'bx :
                 (selected_delay <= DELAY_WIDTH'(CAPACITY));
             assign o_config_error[c] = i_channel_enable[c] && !delay_legal;
 

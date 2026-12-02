@@ -84,7 +84,8 @@ module vector_reduction #(
 
         localparam int PAYLOAD = $bits(response_t);
         localparam int CONTROLS = PAYLOAD - A;
-        wire controls_known = ( ^ {i_opcode, i_element_mask, i_signed} !== 1'bx);
+        wire controls_known = ( (^ {i_opcode, i_element_mask, i_signed} === 1'b0 || ^ {i_opcode,
+            i_element_mask, i_signed} === 1'b1));
         logic supported;
 
         always_comb begin

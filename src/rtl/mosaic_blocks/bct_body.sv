@@ -274,7 +274,8 @@ module bct_body #(
         if (c.fu == 2 && c.source_c >= ACC0 && c.source_c < BYPASS)
             live_accumulator = live_accumulator | (AC'(1) << (c.source_c - ACC0));
 
-        legal_context = (^image !== 1'bx) && (image >> CW) == 0 && c.schema == 1 &&
+        legal_context = ((^image === 1'b0 || ^image === 1'b1)) && (image >> CW) == 0 &&
+            c.schema == 1 &&
             c.fu <= 2 && (c.fu != 0 || ENABLE_ALU) &&
             (c.fu != 1 || ENABLE_MULTIPLIER) && c.opcode <= 19 && c.flag_select <= 6 &&
             (c.fu == 0 || c.opcode == 0) &&
@@ -751,7 +752,8 @@ module bct_body #(
         for (int p = 0; p < NI; p++) begin
             source_data[p*D+:D] = synchronized_data[p*(D+M)+:D];
             source_valid[p] = synchronized_valid[p] &&
-                (^synchronized_data[p*(D+M)+:D] !== 1'bx);
+                ((^synchronized_data[p*(D+M)+:D] === 1'b0 ||
+                    ^synchronized_data[p*(D+M)+:D] === 1'b1));
         end
 
         source_data[RF0*D+:2*D] = rf_reads;

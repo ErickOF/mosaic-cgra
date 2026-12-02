@@ -123,8 +123,10 @@ module local_switch #(
         wire run = i_rstb === 1'b1;
         wire reset_b = i_rstb !== 1'b0;
         wire flush = run && (i_flush === 1'b1);
-        wire global_known = ( ^ {i_flush, i_error_clear, i_config_valid}) !== 1'bx;
-        wire unknown_control = !global_known || ( ^ {i_input_valid, i_output_ready} === 1'bx);
+        wire global_known = (^ {i_flush, i_error_clear, i_config_valid} === 1'b0 || ^ {i_flush,
+            i_error_clear, i_config_valid} === 1'b1);
+        wire unknown_control = !global_known || (!(^ {i_input_valid, i_output_ready} === 1'b0 ||
+            ^ {i_input_valid, i_output_ready} === 1'b1));
         wire [I-1:0] buffered;
         // Physically isolated inputs leave their payload lanes intentionally unused.
         wire [I*P-1:0] unused_payload;
@@ -256,7 +258,8 @@ module local_switch #(
             end
 
             // Diagnose inconsistent ownership before exposing any delivery.
-            assign state_errors[i] = ( ^ {buffered[i], saved} === 1'bx) ?
+            assign state_errors[i] = (!(^ {buffered[i], saved} === 1'b0 || ^ {buffered[i],
+                saved} === 1'b1)) ?
                 SWITCH_ERR_BUFFER_STATE : buffered[i] && (saved == '0) ?
                 SWITCH_ERR_EMPTY_PENDING : !buffered[i] && (saved != '0) ?
                 SWITCH_ERR_BUFFER_STATE : ( | (saved & ~capture)) ?
@@ -296,8 +299,9 @@ module local_switch #(
             config_error = SWITCH_ERR_NONE;
 
             if (config_accept) begin
-                if ( ^ {i_config_output_enable, i_config_output_select,
-                    i_config_context_id} === 1'bx)
+                if (!(^ {i_config_output_enable, i_config_output_select,
+                    i_config_context_id} === 1'b0 || ^ {i_config_output_enable,
+                    i_config_output_select, i_config_context_id} === 1'b1))
                     config_error = SWITCH_ERR_UNKNOWN;
                 else begin
                     for (int o = 0; o < O; o++) begin

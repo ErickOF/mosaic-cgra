@@ -230,12 +230,16 @@ module tile_power_controller #(
         wire stable = stable_state(state);
         wire functional = state == PWR_ACTIVE || state == PWR_STALLED;
         wire service_state = state == PWR_ACTIVE || state == PWR_IDLE;
-        wire controls_known = ^{i_error_clear, i_test_mode, i_test_clock_enable,
-            i_config_valid, i_command_valid, i_tile_busy, i_tile_quiescent,
-            i_drain_done, i_stall_reason, i_clock_group_request, i_wakeup_event,
-            i_retention_save_ack, i_retention_restore_ack} !== 1'bx;
-        wire policy_known = ^{i_config_auto_idle_enable, i_config_wake_enable,
-            i_config_context_check, i_config_context_id} !== 1'bx;
+        wire controls_known = (^{i_error_clear, i_test_mode, i_test_clock_enable, i_config_valid,
+            i_command_valid, i_tile_busy, i_tile_quiescent, i_drain_done, i_stall_reason,
+            i_clock_group_request, i_wakeup_event, i_retention_save_ack,
+            i_retention_restore_ack} === 1'b0 || ^{i_error_clear, i_test_mode, i_test_clock_enable,
+            i_config_valid, i_command_valid, i_tile_busy, i_tile_quiescent, i_drain_done,
+            i_stall_reason, i_clock_group_request, i_wakeup_event, i_retention_save_ack,
+            i_retention_restore_ack} === 1'b1);
+        wire policy_known = (^{i_config_auto_idle_enable, i_config_wake_enable,
+            i_config_context_check, i_config_context_id} === 1'b0 || ^{i_config_auto_idle_enable,
+            i_config_wake_enable, i_config_context_check, i_config_context_id} === 1'b1);
         wire waking = WAKE_ON_EVENT == 1 && (|(pending_wakes & wake_mask));
         wire config_accept = o_config_ready && i_config_valid === 1'b1;
         wire config_good = config_accept && policy_known;
@@ -351,7 +355,8 @@ module tile_power_controller #(
                 end
                 default: command_error = PWR_ERR_COMMAND;
             endcase
-            if (^{i_command, i_command_context_id} === 1'bx)
+            if (!(^{i_command, i_command_context_id} === 1'b0 || ^{i_command,
+                i_command_context_id} === 1'b1))
                 command_error = PWR_ERR_COMMAND;
             else if (command_error == PWR_ERR_NONE && policy.context_check &&
                 i_command_context_id != policy.context_id) command_error = PWR_ERR_CONTEXT;
@@ -374,7 +379,7 @@ module tile_power_controller #(
             wake_started = 1'b0;
             command_done = 1'b0;
 
-            if (!controls_known || synchronized_power === 1'bx || synchronized_power === 1'bz)
+            if (!controls_known || !(synchronized_power === 1'b0 || synchronized_power === 1'b1))
                 detected_error = PWR_ERR_UNKNOWN;
             else if (config_bad) detected_error = PWR_ERR_CONFIG;
             else if (command_accept && !command_legal) detected_error = command_error;

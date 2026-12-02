@@ -19,8 +19,10 @@ module system_core #(
         ((MEM_DATA_WIDTH == 64 || MEM_DATA_WIDTH == 128) === 1'b1) &&
         ((MEMORY_TIMEOUT >= 16 && 64'(MEMORY_TIMEOUT) <= 64'hffffff) === 1'b1) &&
         ((SRAM_BYTES >= 512 && SRAM_BYTES <= 65536) === 1'b1) &&
-        (^{NUM_CLUSTERS, NUM_BUFFERS, COMMAND_DEPTH, EVENT_DEPTH,
-            MEM_DATA_WIDTH, MEMORY_TIMEOUT, SRAM_BYTES, SYSTEM_HASH, ARRAY_HASH} !== 1'bx),
+        ((^{NUM_CLUSTERS, NUM_BUFFERS, COMMAND_DEPTH, EVENT_DEPTH, MEM_DATA_WIDTH, MEMORY_TIMEOUT,
+            SRAM_BYTES, SYSTEM_HASH, ARRAY_HASH} === 1'b0 || ^{NUM_CLUSTERS, NUM_BUFFERS,
+            COMMAND_DEPTH, EVENT_DEPTH, MEM_DATA_WIDTH, MEMORY_TIMEOUT, SRAM_BYTES, SYSTEM_HASH,
+            ARRAY_HASH} === 1'b1)),
     localparam int N = VALID ? NUM_CLUSTERS : 1,
     localparam int B = VALID ? NUM_BUFFERS : 1,
     localparam int D = VALID ? MEM_DATA_WIDTH : 64
@@ -176,10 +178,13 @@ module system_core #(
         logic register_commit;
         system_region_t new_region;
         wire ctrl_fire = i_ctrl_valid === 1'b1 && o_ctrl_ready;
-        wire privileged = i_ctrl_privilege >= 4 && ^i_ctrl_privilege !== 1'bx;
+        wire privileged = i_ctrl_privilege >= 4 && (^i_ctrl_privilege === 1'b0 ||
+            ^i_ctrl_privilege === 1'b1);
         wire admin = privileged && i_ctrl_requester_id === 16'd1;
-        wire control_known = ^{i_ctrl_write, i_ctrl_address, i_ctrl_write_data,
-            i_ctrl_write_strobe, i_ctrl_requester_id, i_ctrl_privilege, i_ctrl_tag} !== 1'bx;
+        wire control_known = (^{i_ctrl_write, i_ctrl_address, i_ctrl_write_data,
+            i_ctrl_write_strobe, i_ctrl_requester_id, i_ctrl_privilege, i_ctrl_tag} === 1'b0 ||
+            ^{i_ctrl_write, i_ctrl_address, i_ctrl_write_data, i_ctrl_write_strobe,
+            i_ctrl_requester_id, i_ctrl_privilege, i_ctrl_tag} === 1'b1);
         logic [7:0] access_error;
         logic [31:0] read_data;
         logic program_push;
@@ -206,8 +211,9 @@ module system_core #(
         wire [7:0] record_flags = record_data[63:56];
         wire [7:0] record_slot = record_data[159:152];
         wire [15:0] record_tag = record_data[207:192];
-        wire dispatch_known = ^{i_dispatch_response_error,
-            i_dispatch_response_fault, i_dispatch_response_data} !== 1'bx;
+        wire dispatch_known = (^{i_dispatch_response_error, i_dispatch_response_fault,
+            i_dispatch_response_data} === 1'b0 || ^{i_dispatch_response_error,
+            i_dispatch_response_fault, i_dispatch_response_data} === 1'b1);
         logic [7:0] operation_error;
         logic cancel;
         logic [1023:0] last_result;
@@ -282,15 +288,18 @@ module system_core #(
         logic [255:0] counter_snapshot;
         logic snapshot_valid;
         wire memory_read_phase = phase == SYS_FETCH_READ || phase == SYS_COPY_READ;
-        wire read_identity = ^{i_mem_read_id, i_mem_read_status, i_mem_read_last,
-            i_mem_read_keep, i_mem_read_data} !== 1'bx && i_mem_read_id == memory_id &&
+        wire read_identity = (^{i_mem_read_id, i_mem_read_status, i_mem_read_last, i_mem_read_keep,
+            i_mem_read_data} === 1'b0 || ^{i_mem_read_id, i_mem_read_status, i_mem_read_last,
+            i_mem_read_keep, i_mem_read_data} === 1'b1) && i_mem_read_id == memory_id &&
             (i_mem_read_status != 0 ? i_mem_read_last :
                 i_mem_read_last == (phase == SYS_COPY_READ || beat_index == BEATS - 1)) &&
             (&i_mem_read_keep);
-        wire write_identity = ^{i_mem_write_response_id,
-            i_mem_write_response_status} !== 1'bx && i_mem_write_response_id == memory_id;
-        wire fence_identity = ^{i_fence_response_tag,
-            i_fence_response_status} !== 1'bx && i_fence_response_tag == fence_tag;
+        wire write_identity = (^{i_mem_write_response_id, i_mem_write_response_status} === 1'b0 ||
+            ^{i_mem_write_response_id, i_mem_write_response_status} === 1'b1) &&
+            i_mem_write_response_id == memory_id;
+        wire fence_identity = (^{i_fence_response_tag, i_fence_response_status} === 1'b0 ||
+            ^{i_fence_response_tag, i_fence_response_status} === 1'b1) &&
+            i_fence_response_tag == fence_tag;
         wire [7:0] memory_buffer = phase == SYS_FETCH_REQUEST || phase == SYS_FETCH_READ ?
             program_buffer : copy_buffer;
         wire [63:0] fetch_address = program_base + 64'(program_offset) +
@@ -547,10 +556,13 @@ module system_core #(
                     output_ready = 1'b0;
             end
 
-            native_identity_ok = ^{i_array_event_type, i_array_event_source,
+            native_identity_ok = (^{i_array_event_type, i_array_event_source, i_array_event_owner,
+                i_array_event_kernel, i_array_event_package, i_array_event_epoch,
+                i_array_event_context, i_array_event_payload, i_array_event_sequence,
+                i_array_event_severity} === 1'b0 || ^{i_array_event_type, i_array_event_source,
                 i_array_event_owner, i_array_event_kernel, i_array_event_package,
                 i_array_event_epoch, i_array_event_context, i_array_event_payload,
-                i_array_event_sequence, i_array_event_severity} !== 1'bx &&
+                i_array_event_sequence, i_array_event_severity} === 1'b1) &&
                 i_array_event_sequence == native_sequence;
 
             if (i_array_event_type == 2) native_identity_ok = native_identity_ok &&
@@ -861,9 +873,12 @@ module system_core #(
 
             if (first_error == 0) begin
                 first_error <= code;
-                first_address <= ^o_mem_request_address !== 1'bx ? o_mem_request_address : 64'd0;
-                first_owner <= ^program_owner !== 1'bx ? program_owner : 16'd0;
-                first_kernel <= ^program_kernel !== 1'bx ? program_kernel : 16'd0;
+                first_address <= (^o_mem_request_address === 1'b0 ||
+                    ^o_mem_request_address === 1'b1) ? o_mem_request_address : 64'd0;
+                first_owner <= (^program_owner === 1'b0 || ^program_owner === 1'b1) ?
+                    program_owner : 16'd0;
+                first_kernel <= (^program_kernel === 1'b0 || ^program_kernel === 1'b1) ?
+                    program_kernel : 16'd0;
             end
 
             if (hard) fatal <= 1'b1;
@@ -989,13 +1004,15 @@ module system_core #(
                     response_valid <= 1'b1;
                     response_data <= access_error == 0 ? read_data : 32'd0;
                     response_status <= access_error;
-                    response_tag <= ^i_ctrl_tag !== 1'bx ? i_ctrl_tag : 8'd0;
+                    response_tag <= (^i_ctrl_tag === 1'b0 || ^i_ctrl_tag === 1'b1) ? i_ctrl_tag :
+                        8'd0;
 
                     if (access_error != 0 && first_error == 0) begin
                         first_error <= access_error;
-                        first_address <= ^i_ctrl_address !== 1'bx ?
+                        first_address <= (^i_ctrl_address === 1'b0 || ^i_ctrl_address === 1'b1) ?
                             {32'd0, i_ctrl_address} : 64'd0;
-                        first_owner <= ^i_ctrl_requester_id !== 1'bx ?
+                        first_owner <= (^i_ctrl_requester_id === 1'b0 ||
+                            ^i_ctrl_requester_id === 1'b1) ?
                             i_ctrl_requester_id : 16'd0;
                         first_kernel <= '0;
                     end
@@ -1085,7 +1102,8 @@ module system_core #(
                 end
 
                 if (boot_seen && ((|buffer_bad) || program_bad || event_bad || event_arbiter_bad ||
-                    (|i_array_fatal) || (^{i_array_fatal} === 1'bx) ||
+                    (|i_array_fatal) || (!(^{i_array_fatal} === 1'b0 ||
+                        ^{i_array_fatal} === 1'b1)) ||
                     (i_array_event_valid === 1'b1 && !native_identity_ok) ||
                     event_sequence == 32'hffffffff || native_sequence == 32'hffffffff))
                     fail_operation(SYS_INTEGRITY, 1'b1);
@@ -1142,7 +1160,8 @@ module system_core #(
                         end
                     end
                     SYS_CHECK: begin
-                        if (^{record_data} === 1'bx || record_data[31:0] != 32'h5359534d ||
+                        if (!(^{record_data} === 1'b0 || ^{record_data} === 1'b1) ||
+                            record_data[31:0] != 32'h5359534d ||
                             record_data[47:32] != 1 || record_data[511:256] != SYSTEM_HASH ||
                             record_data[95:64] != {program_kernel, program_owner} ||
                             record_data[143:128] != program_generation ||

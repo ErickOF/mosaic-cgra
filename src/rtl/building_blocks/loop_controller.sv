@@ -404,7 +404,7 @@ module loop_controller #(
             narrowed = '0;
             level_error = LOOP_ERR_NONE;
 
-            if (!q.candidate_known || ( ^ candidate === 1'bx))
+            if (!q.candidate_known || (!(^ candidate === 1'b0 || ^ candidate === 1'b1)))
                 validation_error = LOOP_ERR_UNKNOWN;
             else if (candidate.depth < 1 || int'(candidate.depth) > D)
                 validation_error = LOOP_ERR_DEPTH;
@@ -487,7 +487,7 @@ module loop_controller #(
             active_mask = '0;
             first_mask = '0;
             last_mask = '0;
-            invariant_error = ( ^ q === 1'bx) || (q.state > LOOP_RECORD) ||
+            invariant_error = (!(^ q === 1'b0 || ^ q === 1'b1)) || (q.state > LOOP_RECORD) ||
                 ((q.state != LOOP_IDLE) &&!q.configured);
             expected_index = '0;
             ordinal = '0;
@@ -522,9 +522,11 @@ module loop_controller #(
         always_comb begin : interface_outputs
             legal_start = q.configured &&
                 (i_start_context_id === configuration.context_id) &&
-                ( ^ {i_start_context_id, i_start_run_id} !== 1'bx);
+                ( (^ {i_start_context_id, i_start_run_id} === 1'b0 || ^ {i_start_context_id,
+                    i_start_run_id} === 1'b1));
             legal_control =
-                ( ^ {i_control_context_id, i_control_run_id, i_control_command} !== 1'bx) &&
+                ( (^ {i_control_context_id, i_control_run_id, i_control_command} === 1'b0 ||
+                    ^ {i_control_context_id, i_control_run_id, i_control_command} === 1'b1)) &&
                 (i_control_context_id == configuration.context_id) &&
                 (i_control_run_id == q.run_id) &&
                 ((control_decoded[LOOP_PAUSE] && (SUPPORT_SUSPEND == 1) &&
@@ -623,7 +625,7 @@ module loop_controller #(
                 d.validating = 1'b1;
                 // An intentionally unknown request is a recoverable rejection,
                 // while corruption of an originally known candidate is fatal.
-                d.candidate_known = ( ^ incoming !== 1'bx);
+                d.candidate_known = ( (^ incoming === 1'b0 || ^ incoming === 1'b1));
             end
 
             if (q.validating) begin
@@ -745,9 +747,10 @@ module loop_controller #(
                 d.pacing = '0;
                 d.completion = LOOP_COMPLETE;
             end
-            if ( ^ {i_rstb, i_flush, i_error_clear, i_config_valid, i_start_valid,
-                i_control_valid, i_iteration_ready, i_completion_ready,
-                i_execution_quiescent} === 1'bx)
+            if (!(^ {i_rstb, i_flush, i_error_clear, i_config_valid, i_start_valid, i_control_valid,
+                i_iteration_ready, i_completion_ready, i_execution_quiescent} === 1'b0 || ^ {i_rstb,
+                i_flush, i_error_clear, i_config_valid, i_start_valid, i_control_valid,
+                i_iteration_ready, i_completion_ready, i_execution_quiescent} === 1'b1))
                 detected = LOOP_ERR_UNKNOWN;
             if (invariant_error)
                 detected = LOOP_ERR_INVARIANT;

@@ -151,11 +151,12 @@ module protected_seed_rom #(
         assign corrected = 1'b0;
     end else begin : g_plain
         assign decoded = received;
-        assign bad = ^ received === 1'bx;
+        assign bad = !(^ received === 1'b0 || ^ received === 1'b1);
         assign corrected = 1'b0;
     end
 
     assign o_seed = i_enable && !o_bad ? decoded : '0;
-    assign o_bad = i_enable && (bad || !select_valid || ^ decoded === 1'bx);
+    assign o_bad = i_enable && (bad || !select_valid || !(^ decoded === 1'b0 ||
+        ^ decoded === 1'b1));
     assign o_corrected = i_enable && !o_bad && corrected;
 endmodule
