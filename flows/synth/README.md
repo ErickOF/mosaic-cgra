@@ -202,7 +202,8 @@ hashes remain unchanged.
 The usual `netlist/<top>_syn.v`, `.sdc`, `.sdf` and `db/<top>.ddc` files remain
 the downstream handoff. A failed new invocation cannot reuse stale outputs.
 Partition reuse is limited to identical references within that invocation;
-standalone retries rebuild them so changed inputs cannot be silently reused.
+ordinary `make synth` invocations rebuild them so changed inputs cannot be
+silently reused. The explicit integration recovery below is the exception.
 
 This reduces the scope of each mapping optimization, but planning still needs
 to elaborate the CGRA and integration still loads its mapped netlist. A single
@@ -213,6 +214,93 @@ use, PPA or gate equivalence on the licensed server:
 ```sh
 make synth-bottom-up-test
 ```
+
+## Recovering a failed top integration
+
+If all `block N/N` stages exit with zero but `top integration` fails, keep the
+entire original build. Do not run `make synth` or `synth-clean` against it: normal
+synthesis cleans `hierarchical/`, including the expensive mapped partitions.
+The dedicated recovery targets bypass that cleanup and never rerun planning
+or partition mapping:
+
+```sh
+# Run from the repository root. Select the original failed thesis attempt.
+attempt=$(find build/thesis/power/E3 -type d -name attempt-9tsfhvr9 -print -quit)
+test -n "$attempt" || { echo 'Original attempt not found' >&2; exit 1; }
+
+# Validate saved inputs and every completed partition without launching DC.
+make synth-check-integration SYNTH_BUILD="$attempt/synth"
+
+# Start a new integration process using those partitions.
+make synth-retry-integration SYNTH_BUILD="$attempt/synth"
+```
+
+For other attempts, replace the attempt name or supply its synthesis build path
+directly. Recovery restores the original launcher, DC arguments, top, clock,
+compile options, technology setup and common setup directory from
+`hierarchical/request.json`; current Make overrides do not change that contract.
+Keep the original source, flow and setup files at their recorded paths. A host
+with more memory can use the same shared filesystem paths and tool installation.
+Shell environment variables used by private setup scripts, included setup files
+and the technology databases themselves must also remain consistent; older
+requests did not fingerprint those dependencies.
+
+Recovery checks the original recorded input hashes, the partition plan and
+the successful stage records/jobs, and rejects an unfinished original
+integration. It fingerprints the consumed DDCs before and after the retry.
+When an original completed `synthesis.json` exists, its mapped-DDC hashes are
+also required. Failed older attempts have no completion-time DDC hashes:
+recovery records their current contents as a new baseline and cannot establish
+whether those files were modified before recovery. Keep these checkpoints
+untouched. The default top SDC is likewise added to the recovery baseline if
+the original request did not fingerprint it.
+
+Every retry prints its new output directory under
+`<original-build>/hierarchical/integration-retries/attempt-*/`. It contains:
+
+- `assemble/dc.log` and `assemble/status.json`: the new integration log and DC PID.
+- `recovery.json`: checkpoint fingerprints, original build and recovery outcome.
+- `hierarchical/synthesis.json`: successful native checks and output fingerprints.
+- `netlist/<top>_syn.v`, `.sdc`, `.sdf`, and `db/<top>.ddc`: the recovered handoff.
+
+Failed retries retain their diagnostics and do not publish partial handoffs.
+The original attempt remains unchanged. Recovery still loads the complete
+mapped design and applies the existing native link, instance, design and
+unmapped-cell checks before exporting. It does not reduce the integration's
+memory requirement or guarantee that `OPT-1603` will disappear. Increasing
+`THESIS_TOOL_TIMEOUT` only affects tool version queries, not DC's memory budget.
+For a repeated memory failure, inspect the operation immediately before it in
+the original log, and make sufficient memory available before retrying:
+
+```sh
+grep -n -B 60 -m 1 'OPT-1603' "$attempt/synth/hierarchical/assemble/dc.log"
+```
+
+After a successful recovery, use the existing external-handoff mechanism to
+continue `thesis-power` without starting synthesis again. Add the recovered
+paths to your private `THESIS_POWER_CONFIG` TOML, indexed by the **full current
+build ID** in the selected run's `summary.json` (not its scenario ID or an old
+build ID):
+
+```toml
+[netlists."FULL_BUILD_ID_FROM_THE_SELECTED_SUMMARY"]
+netlist = "/absolute/path/to/integration-retries/attempt-NEW/netlist/cluster_syn.v"
+sdc = "/absolute/path/to/integration-retries/attempt-NEW/netlist/cluster.sdc"
+sdf = "/absolute/path/to/integration-retries/attempt-NEW/netlist/cluster.sdf"
+```
+
+Retain the original operating point and cell model configuration. Then run:
+
+```sh
+make thesis-power THESIS_POWER_CONFIG=/absolute/path/to/site-power.toml \
+  THESIS_TOOL_TIMEOUT=300 \
+  THESIS_ARGS='--experiment E3 --variant M --case axpy_8'
+```
+
+The command must print `Using external handoff` before gate verification. This
+continues gate PyUVM, activity capture and PrimeTime analysis; integration
+alone does not produce measured workload power or energy. Without extracted
+post-route parasitics, the resulting power remains a mapped-netlist estimate.
 
 ## Outputs
 

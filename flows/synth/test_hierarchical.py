@@ -61,6 +61,180 @@ class HierarchicalTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads((self.build / "hierarchical/synthesis.json").read_text())
 
+    def retry(self, *arguments, check_only=False, environment=None):
+        target = "synth-check-integration" if check_only else "synth-retry-integration"
+        return subprocess.run(["make", "--no-print-directory", target,
+            f"PYTHON_BIN={sys.executable}", f"SYNTH_BUILD={self.build}", *arguments], cwd=ROOT,
+            env=os.environ | dict(TEST_DC_EVENTS=str(self.events)) | (environment or {}),
+            text=True, capture_output=True, timeout=30)
+
+    def failed_integration(self, *arguments):
+        result = self.synth(*arguments, environment=dict(TEST_FAIL="assemble:compile"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("top integration failed", result.stderr)
+        self.assertEqual(len(list((self.build / "hierarchical").glob("p*/db/mapped.ddc"))), 5)
+
+    def test_retry_maps_only_top_and_preserves_the_original_attempt(self):
+        self.failed_integration("DC_ARGS=-no_init -64bit")
+        originals = {path: path.read_bytes() for path in self.build.rglob("*") if path.is_file()}
+        before = self.events.read_text()
+        result = self.retry("DC_SHELL=/missing/launcher", "SYNTH_CLOCK_PERIOD=999",
+            "SYNTH_COMPILE_ARGS=-retime", environment=dict(MOSAIC_SYNTH_TOP="wrong"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for path, contents in originals.items():
+            self.assertEqual(path.read_bytes(), contents, str(path))
+        events = self.events.read_text()[len(before):].splitlines()
+        self.assertTrue(events)
+        self.assertTrue(all(line.split()[1] == "assemble" for line in events))
+        self.assertEqual(sum(" compile_ultra " in line for line in events), 1)
+        self.assertFalse(any(" analyze " in line or " elaborate " in line for line in events))
+        self.assertFalse(any("-retime" in line for line in events))
+        root = self.build / "hierarchical/integration-retries"
+        record_path = next(root.glob("*/recovery.json"))
+        record = json.loads(record_path.read_text())
+        self.assertEqual(record["status"], "PASS")
+        self.assertFalse(record["original_completion_hashes"])
+        manifest = json.loads(Path(record["synthesis_manifest"]).read_text())
+        self.assertEqual(manifest["status"], "PASS")
+        self.assertEqual(len(manifest["mapped_sha256"]), 5)
+        self.assertEqual(len(manifest["output_sha256"]), 4)
+        status = json.loads((record_path.parent / "assemble/status.json").read_text())
+        self.assertEqual(status["command"][1:3], ["-no_init", "-64bit"])
+        self.assertEqual(self.retry().returncode, 0)
+        self.assertEqual(len(list(root.glob("*/recovery.json"))), 2)
+
+    def test_checkpoint_check_starts_no_process_and_changes_no_files(self):
+        self.failed_integration()
+        before = {path: path.read_bytes() for path in self.directory.rglob("*") if path.is_file()}
+        result = self.retry(check_only=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Validated 5 mapped partitions", result.stdout)
+        after = {path: path.read_bytes() for path in self.directory.rglob("*") if path.is_file()}
+        self.assertEqual(before, after)
+
+    def test_retry_keeps_the_original_common_directory_for_relative_site_setup(self):
+        (self.build / "site libraries").mkdir(parents=True)
+        (self.build / "site libraries/test.db").write_text(self.library.read_text())
+        self.library.unlink()
+        self.tech.write_text("set target_library {test.db}\nset link_library {* test.db}\n"
+                             "set search_path {{site libraries}}\n")
+        dc_setup = self.directory / "dc_setup.tcl"
+        dc_setup.write_text("source ./site_extension.tcl\n")
+        (self.build / "site_extension.tcl").write_text("puts {RECOVERED COMMON SETUP}\n")
+        self.failed_integration(f"DC_SETUP_TCL={dc_setup}")
+        result = self.retry()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RECOVERED COMMON SETUP", result.stdout)
+        self.assertIn(f"PROJECT_HOME_SYN={self.build}", result.stdout)
+
+    def test_retry_rejects_changed_inputs_and_jobs_before_starting_dc(self):
+        self.failed_integration()
+        work = self.build / "hierarchical"
+        candidates = [self.rtl, self.tech, work / "p0000/job.tcl"]
+        events = self.events.read_bytes()
+        for path in candidates:
+            with self.subTest(path=path):
+                contents = path.read_bytes()
+                path.write_bytes(contents + b"\n# modified input\n")
+                result = self.retry()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("changed", result.stderr)
+                self.assertEqual(self.events.read_bytes(), events)
+                self.assertFalse((work / "integration-retries").exists())
+                path.write_bytes(contents)
+
+    def test_retry_rejects_missing_checkpoints_and_unsuccessful_or_running_stages(self):
+        self.failed_integration()
+        work = self.build / "hierarchical"
+        missing = [work / "plan/top.ddc", work / "p0000/db/mapped.ddc",
+                   work / "p0000/status.json", work / "request.json"]
+        events = self.events.read_bytes()
+        for path in missing:
+            with self.subTest(path=path):
+                contents = path.read_bytes()
+                path.unlink()
+                self.assertNotEqual(self.retry().returncode, 0)
+                path.write_bytes(contents)
+        for relative in ("p0000/status.json", "plan/status.json", "assemble/status.json"):
+            path = work / relative
+            contents = path.read_bytes()
+            for state, code in (("RUNNING", None), ("EXITED", 1)):
+                if relative == "assemble/status.json" and state == "EXITED":
+                    continue  # A finished failed assembly is precisely what recovery accepts.
+                with self.subTest(stage=relative, state=state):
+                    record = json.loads(contents)
+                    record.update(state=state, returncode=code)
+                    path.write_text(json.dumps(record))
+                    self.assertNotEqual(self.retry().returncode, 0)
+            path.write_bytes(contents)
+        self.assertEqual(self.events.read_bytes(), events)
+        self.assertFalse((work / "integration-retries").exists())
+
+    def test_retry_native_failure_never_publishes_a_partial_handoff(self):
+        self.failed_integration()
+        for environment in (dict(TEST_FAIL="assemble:compile"), dict(TEST_UNMAPPED="assemble"),
+                            dict(TEST_DROP="*/netlist/*.sdf"), dict(TEST_CHANGE_INSTANCE="1"),
+                            dict(TEST_MUTATE_SOURCE="1"), dict(TEST_MUTATE_MAPPED="1")):
+            with self.subTest(environment=environment):
+                # The mutation checks must not poison the next independent retry.
+                paths = [self.rtl, *self.build.glob("hierarchical/p*/db/mapped.ddc")]
+                original = {path: path.read_bytes() for path in paths}
+                result = self.retry(environment=environment)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                root = self.build / "hierarchical/integration-retries"
+                records = [json.loads(p.read_text()) for p in root.glob("*/recovery.json")]
+                self.assertTrue(records)
+                self.assertTrue(all(record["status"] == "FAIL" for record in records))
+                self.assertFalse(list(root.glob("*/hierarchical/synthesis.json")))
+                self.assertFalse(list(root.glob("*/netlist/cluster_syn.v")))
+                self.assertFalse(list(root.glob("*/db/cluster.ddc")))
+                for path, contents in original.items():
+                    path.write_bytes(contents)
+
+    def test_retry_checks_completion_time_hashes_when_available(self):
+        self.assert_success(self.synth())
+        result = self.retry()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        root = self.build / "hierarchical/integration-retries"
+        record = json.loads(next(root.glob("*/recovery.json")).read_text())
+        self.assertTrue(record["original_completion_hashes"])
+        mapped = self.build / "hierarchical/p0000/db/mapped.ddc"
+        mapped.write_text(mapped.read_text() + "\nmodified checkpoint\n")
+        before = self.events.read_bytes()
+        result = self.retry()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(mapped), result.stderr)
+        self.assertEqual(self.events.read_bytes(), before)
+
+    def test_retry_rejects_inconsistent_saved_plan_and_request(self):
+        self.failed_integration()
+        work = self.build / "hierarchical"
+        request_path = work / "request.json"
+        plan_path = work / "plan/plan.json"
+        request = request_path.read_bytes()
+        plan = plan_path.read_bytes()
+        events = self.events.read_bytes()
+        mutations = (
+            (request_path, lambda r: r["environment"].update(MOSAIC_SYNTH_BUILD="/another/build")),
+            (request_path, lambda r: r["command"].__setitem__(0, "/missing/dc_shell")),
+            (request_path, lambda r: r["input_sha256"].update({
+                str(hierarchical.HERE / "hierarchical.tcl"): "0" * 64})),
+            (plan_path, lambda p: p.update(top="another_top")),
+            (plan_path, lambda p: p["partitions"].append(p["partitions"][0])),
+            (plan_path, lambda p: p["partitions"][0].update(instances=["changed_instance"])),
+        )
+        for path, mutate in mutations:
+            with self.subTest(path=path, mutate=mutate):
+                value = json.loads(path.read_text())
+                mutate(value)
+                path.write_text(json.dumps(value))
+                result = self.retry()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.events.read_bytes(), events)
+                self.assertFalse((work / "integration-retries").exists())
+            request_path.write_bytes(request)
+            plan_path.write_bytes(plan)
+
     def test_unknown_comparison_fails_before_dc_and_preserves_prior_handoff(self):
         self.rtl.write_text("module cluster(input i_clk, output o_result);\n"
                             "assign o_result = ^i_clk !== 1'bx;\nendmodule\n")
