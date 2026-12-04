@@ -1931,6 +1931,17 @@ endif
 	 done
 	@printf 'Synthesized netlist: %s\n' "$(abspath $(SYNTH_NETLIST))"
 
+# Recovery deliberately bypasses synth/prepare_build.py and its destructive cleanup.
+# The saved request supplies the original launcher, setup paths and synthesis options.
+.PHONY: synth-check-integration synth-retry-integration
+synth-check-integration:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/synth/retry_integration.py" \
+		--build "$(abspath $(SYNTH_BUILD))" --check-only
+
+synth-retry-integration:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/synth/retry_integration.py" \
+		--build "$(abspath $(SYNTH_BUILD))"
+
 .PHONY: rtl-forward-reference-check rtl-forward-reference-test \
 	rtl-presto-parameter-check rtl-presto-parameter-test \
 	rtl-presto-async-reset-check rtl-presto-async-reset-test \
@@ -2114,6 +2125,8 @@ help:
 		'make synth-campaign-collect  Reparse timing, power, and area reports' \
 		'make synth-campaign-test  Test planning, report parsing, and orchestration' \
 		'make synth-bottom-up-test  Test DC partitioning and mapped integration without licenses' \
+		'make synth-check-integration SYNTH_BUILD=path  Validate completed DC partitions' \
+		'make synth-retry-integration SYNTH_BUILD=path  Retry top integration only' \
 		'make app             Open the local CGRA flavor editor at 127.0.0.1:8765' \
 		'make app-test        Check flavor documents, exports, HTTP and queued jobs' \
 		'make app-browser-check  Check the editor in Chromium (optional Playwright)' \
