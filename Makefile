@@ -2136,6 +2136,9 @@ help:
 		'make thesis-run      Execute flat-grid kernels and modeled domains with VCS' \
 		'make thesis-power    Measure passing scenarios using DC, VCS and PrimeTime' \
 		'make thesis-report   Regenerate thesis CSV, tables and domain timelines' \
+		'make thesis-rtl      Run all implemented functional cases and export thesis data' \
+		'make thesis-export   Snapshot validated evidence into CSV/LaTeX tables' \
+		'make thesis-estimate Export separate architectural area/power model estimates' \
 		'make thesis-test     Check references, evidence and composition selection' \
 		'make setup           Install pinned PyUVM and cocotb into .venv' \
 		'make [pyuvm|sim]     Run PyUVM with VCS (default: counter)' \
@@ -2546,12 +2549,24 @@ flavor-generate:
 # Thesis E0–E10 inventory, native flat-grid kernels and modeled power domains.
 THESIS_BUILD ?= $(PROJECT_ROOT)/build/thesis
 THESIS_ARGS ?=
+THESIS_EXPORT ?= $(THESIS_BUILD)/publication
+# The shipped model is a hypothetical, uncalibrated reference, not a PDK estimate.
+# Set to an empty string to omit modeling, or supply a calibrated private TOML.
+THESIS_ESTIMATE_MODEL ?= $(PROJECT_ROOT)/experiments/thesis/estimate.example.toml
+# Shared across experiments/cases and THESIS_BUILD directories; only completed
+# handoffs with unchanged hardware, flow, technology and DC identities qualify.
+THESIS_SYNTH_CACHE ?= $(PROJECT_ROOT)/build/cache/thesis-synth
+THESIS_SYNTH_CACHE_INPUTS ?=
+THESIS_FORCE_SYNTH ?= 0
+# All currently implemented functional scenarios; physical analysis is a separate flow.
+THESIS_RTL_ARGS ?= --experiment E0 --experiment D0 --experiment E3 --experiment E4 \
+	--experiment E5 --experiment E6 --experiment E7
 THESIS_POWER_CONFIG ?=
 # Version discovery can be slow on the licensed server or shared storage.
 THESIS_TOOL_TIMEOUT ?= 120
 # Show progress even while a licensed tool produces no console output.
 THESIS_PROGRESS_INTERVAL ?= 30
-.PHONY: thesis-plan thesis-run thesis-power thesis-report thesis-test
+.PHONY: thesis-plan thesis-run thesis-power thesis-report thesis-test thesis-export thesis-rtl thesis-estimate
 thesis-plan:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" plan --output "$(THESIS_BUILD)"
 thesis-run:
@@ -2573,11 +2588,24 @@ thesis-power:
 		--synth-constraints="$(SYNTH_CONSTRAINTS)" --synth-cpus="$(SYNTH_CPUS)" \
 		--synth-compile-args="$(SYNTH_COMPILE_ARGS)" \
 		--synth-mode="$(SYNTH_MODE)" --synth-block-constraints="$(SYNTH_BLOCK_CONSTRAINTS)" \
+		$(if $(strip $(THESIS_SYNTH_CACHE)),--synth-cache="$(THESIS_SYNTH_CACHE)",--no-synth-cache) \
+		--synth-cache-inputs='$(THESIS_SYNTH_CACHE_INPUTS)' \
+		$(if $(filter 1,$(THESIS_FORCE_SYNTH)),--force-synth) \
 		--power-tech-setup="$(POWER_TECH_SETUP_TCL)" \
 		--power-tool-setup="$(POWER_TOOL_SETUP_TCL)" \
 		--power-shell="$(POWER_SHELL)" --power-args="$(POWER_ARGS)" $(THESIS_ARGS)
 thesis-report:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/run.py" report --output "$(THESIS_BUILD)"
+thesis-export:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/publication.py" \
+		--output "$(THESIS_BUILD)" --destination "$(THESIS_EXPORT)" \
+		$(if $(strip $(THESIS_ESTIMATE_MODEL)),--estimate-model "$(THESIS_ESTIMATE_MODEL)")
+thesis-estimate: thesis-export
+thesis-rtl:
+	@status=0; \
+		$(MAKE) --no-print-directory thesis-run THESIS_ARGS="$(THESIS_RTL_ARGS)" || status=$$?; \
+		$(MAKE) --no-print-directory thesis-export || exit $$?; \
+		exit $$status
 thesis-test:
 	@"$(PYTHON_BIN)" -m unittest discover -s "$(PROJECT_ROOT)/experiments/thesis/checks" -v
 
