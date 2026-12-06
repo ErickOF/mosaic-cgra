@@ -29,6 +29,7 @@ from results import collect, finite
 from run import provenance, save, simulator_info, vcs_version
 from mosaic_uvm.regression import passed_test, run_simulation, simulator_bin_dir
 from mosaic_uvm.process import duration, run_logged
+import synth_cache
 
 
 def progress(args, stage, **options):
@@ -122,7 +123,7 @@ def settings(args):
     if point["clock_period_ns"] != campaign()["clock_period_ns"]:
         raise ValueError("The thesis driver and operating point require a 10 ns clock")
     for name in ("tech_setup", "dc_setup", "power_tech_setup", "power_tool_setup",
-                 "synth_block_constraints"):
+                 "synth_block_constraints", "synth_constraints"):
         value = getattr(args, name, "")
         if value:
             setattr(args, name, readable(value))
@@ -172,6 +173,52 @@ def make(args, target, variables, log, *, environment=None):
         raise RuntimeError(f"{target} failed (exit {result.returncode}); see {log}")
 
 
+def synthesis_dependencies(args, directory, variables):
+    """Ask DC to resolve library names and nested private setup scripts.
+
+    A new probe on every lookup also detects changes to library search order.
+    Extra files cover site inputs read by custom Tcl commands rather than source.
+    Probe time is independent of the multi-hour compile and has its own timeout.
+    """
+    script = Path(__file__).with_name("synth_dependencies.tcl")
+    listing = directory / "cache-dependencies.json"
+    listing.unlink(missing_ok=True)
+    environment = os.environ | {k: str(v) for k, v in variables.items()} | dict(
+        MOSAIC_CACHE_PROJECT=str(ROOT),
+        MOSAIC_CACHE_BUILD=str(directory), MOSAIC_CACHE_TECH=str(args.tech_setup),
+        MOSAIC_CACHE_DC=str(args.dc_setup), MOSAIC_CACHE_DEPENDENCIES=str(listing))
+    mapping = dict(TOP="COCOTB_TOPLEVEL", TECH_SETUP="TECH_SETUP_TCL", DC_SETUP="DC_SETUP_TCL",
+        BUILD="SYNTH_BUILD", CONSTRAINTS="SYNTH_CONSTRAINTS", CLOCK_PORT="SYNTH_CLOCK_PORT",
+        CLOCK_PERIOD="SYNTH_CLOCK_PERIOD", CPUS="SYNTH_CPUS", PARAMETERS="SYNTH_PARAMETERS",
+        COMPILE_ARGS="SYNTH_COMPILE_ARGS", BLOCK_CONSTRAINTS="SYNTH_BLOCK_CONSTRAINTS")
+    environment.update({f"MOSAIC_SYNTH_{name}": str(variables[key])
+                        for name, key in mapping.items()})
+    environment["MOSAIC_SYNTH_RTL"] = " ".join(
+        "{" + p + "}" for p in variables["VERILOG_SOURCES"].split())
+    environment["MOSAIC_SYNTH_INCLUDES"] = " ".join(
+        "{" + p + "}" for p in variables["VERILOG_INCLUDE_DIRS"].split())
+    command = [args.dc_shell, *shlex.split(args.dc_args), "-f", str(script)]
+    result = progress(args, "Design Compiler cache dependencies")(
+        command, directory / "cache-dependencies.log", cwd=directory,
+        env=environment, timeout=args.tool_timeout)
+    if result.returncode or not listing.is_file():
+        raise ValueError(f"Cannot resolve synthesis cache dependencies; see "
+                         f"{directory / 'cache-dependencies.log'}. "
+                         "THESIS_SYNTH_CACHE= disables persistent reuse for custom site flows.")
+    paths = [Path(p) for p in json.loads(listing.read_text())]
+    paths += [readable(p) for p in shlex.split(getattr(args, "synth_cache_inputs", ""))]
+    # DC can load startup files before entering our script, outside its source
+    # trace. Include the standard home/local/installation setup locations too.
+    executable = Path(shutil.which(args.dc_shell) or args.dc_shell).resolve()
+    startups = [Path.home() / ".synopsys_dc.setup", directory / ".synopsys_dc.setup",
+                executable.parent.parent / "admin/setup/.synopsys_dc.setup"]
+    paths += [p for p in startups if p.is_file()]
+    paths += [executable]
+    if not paths:
+        raise ValueError("DC returned no synthesis cache dependencies")
+    return paths
+
+
 def design_inputs(args, config, row, directory):
     """Synthesize the immutable experiment export, or select an exact build handoff.
 
@@ -196,18 +243,50 @@ def design_inputs(args, config, row, directory):
         raise FileNotFoundError("Set TECH_SETUP_TCL for synthesis, or configure an exact build netlist")
     bundle = Path(row["artifacts"]["bundle"])
     directory.mkdir(parents=True, exist_ok=True)
-    version = tool_info(args.dc_shell, timeout=args.tool_timeout, no_init=True,
-        arguments=args.dc_args, product="dc", log=directory / "dc-version.log",
-        progress_interval=getattr(args, "progress_interval", 30),
-        stage=f"{getattr(args, 'progress_context', 'preflight')} | Design Compiler version")
+    version = getattr(args, "dc_version_info", None)
+    if version is None:
+        version = tool_info(args.dc_shell, timeout=args.tool_timeout, no_init=True,
+            arguments=args.dc_args, product="dc", log=directory / "dc-version.log",
+            progress_interval=getattr(args, "progress_interval", 30),
+            stage=f"{getattr(args, 'progress_context', 'preflight')} | Design Compiler version")
+        args.dc_version_info = version
     save(directory / "tool.json", version)
-    variables = dict(COCOTB_TOPLEVEL="cluster", SYNTH_BUILD=directory, TECH_SETUP_TCL=args.tech_setup,
+    sources = [str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines()]
+    variables = dict(COCOTB_TOPLEVEL="cluster", SYNTH_BUILD=directory,
+        TECH_SETUP_TCL=args.tech_setup,
         DC_SETUP_TCL=args.dc_setup, DC_SHELL=args.dc_shell, DC_ARGS=args.dc_args,
         SYNTH_CLOCK_PORT="i_clk", SYNTH_CLOCK_PERIOD=10, SYNTH_CPUS=args.synth_cpus,
         SYNTH_CONSTRAINTS=args.synth_constraints, SYNTH_COMPILE_ARGS=args.synth_compile_args,
         SYNTH_MODE=getattr(args, "synth_mode", "top-down"),
         SYNTH_BLOCK_CONSTRAINTS=getattr(args, "synth_block_constraints", ""),
-        VERILOG_SOURCES=" ".join(str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines()))
+        SYNTH_PARAMETERS="",
+        VERILOG_INCLUDE_DIRS=" ".join(sorted({str(Path(p).parent) for p in sources})),
+        VERILOG_SOURCES=" ".join(sources))
+    cache_root = getattr(args, "synth_cache", None)
+    if cache_root:
+        dependencies = synthesis_dependencies(args, directory, variables)
+        request = synth_cache.identity(variables, bundle, version, dependencies)
+        key = synth_cache.content_key(request)
+        save(directory / "cache-request.json", request)
+        with synth_cache.locked(cache_root, key) as entry:
+            inputs = (None if getattr(args, "force_synth", False)
+                      else synth_cache.lookup(entry, request))
+            if inputs is not None:
+                print(f"Synthesis cache HIT {key[:12]}: {inputs['netlist']}", flush=True)
+            else:
+                print(f"Synthesis cache MISS {key[:12]}: {entry}", flush=True)
+                inputs = compile_design(args, row, variables, directory)
+                if synth_cache.identity(variables, bundle, version, dependencies) != request:
+                    raise ValueError("Synthesis inputs changed during compilation; reuse rejected")
+                synth_cache.publish(entry, request, inputs)
+            save(directory / "cache-use.json", dict(key=key, entry=str(entry),
+                outputs={k: str(v) for k, v in inputs.items()}))
+            return inputs
+    return compile_design(args, row, variables, directory)
+
+
+def compile_design(args, row, variables, directory):
+    """Build a fresh attempt only on a cache miss; never clean a cached build."""
     print(f"Synthesizing {row['variant']} / {row['build_id'][:12]} | "
           f"mode={variables['SYNTH_MODE']} | CPUs={args.synth_cpus} | "
           f"compile_args={args.synth_compile_args or '(default)'}", flush=True)
@@ -465,7 +544,7 @@ def run(args):
             save(path, row)
             watched = artifacts({f"model_{i}": p for i, p in enumerate(args.cell_models)} |
                 {name: getattr(args, name) for name in ("tech_setup", "dc_setup", "power_tech_setup",
-                    "power_tool_setup", "config", "synth_block_constraints")
+                    "power_tool_setup", "config", "synth_block_constraints", "synth_constraints")
                     if getattr(args, name, "")})
             if row["build_id"] not in designs:
                 try:
@@ -533,6 +612,13 @@ def main():
                         help="Keep native tool output in logs; still print stages and heartbeats")
     parser.add_argument("--synth-cpus", type=int, default=4)
     parser.add_argument("--synth-mode", choices=("top-down", "bottom-up"), default="top-down")
+    parser.add_argument("--synth-cache", type=Path, default=ROOT / "build/cache/thesis-synth",
+                        help="Persistent synthesis index; --no-synth-cache disables it")
+    parser.add_argument("--no-synth-cache", action="store_const", const=None, dest="synth_cache")
+    parser.add_argument("--synth-cache-inputs", default="",
+                        help="Additional site synthesis inputs, quoted as a shell file list")
+    parser.add_argument("--force-synth", action="store_true",
+                        help="Compile a new handoff even if a compatible cache entry exists")
     for flag in ("experiment", "variant", "case"):
         parser.add_argument("--" + flag, action="append")
     args = parser.parse_args()

@@ -66,6 +66,204 @@ seed and characterization/reserved sizes before tuning. Dot/FIR have independent
 numerical references; their native flat-grid schedules remain pending and cannot
 substantiate a complete E9 characterization campaign.
 
+## Collecting data for the thesis before synthesis
+
+Export existing scenarios without launching a simulator, Design Compiler or
+PrimeTime. For the E0 campaign already run on the server:
+
+```sh
+make thesis-export THESIS_BUILD=build/thesis-e0
+```
+
+The command revalidates functional artifacts with the same checks as
+`thesis-report`, then creates a separate `publication/export-*/` snapshot.
+`THESIS_EXPORT=/path/to/exports` changes the parent directory. The terminal
+prints the exact snapshot and report paths. Missing or invalid evidence remains
+visible with its status and reason; a successful export does not mean every
+experiment passed. An empty source directory is an error.
+
+To execute all currently implemented functional experiments and export them,
+use a separate results directory:
+
+```sh
+make thesis-rtl SIM=vcs THESIS_BUILD=build/thesis-rtl
+```
+
+This runs **26 scenarios**: E0 (12), D0 (4), and E3–E7 (two each). It uses the
+existing `VCS_HOME`/`VCS_BIN_DIR` configuration. It does not run synthesis,
+power analysis or experiments whose executors are pending (E1, E2, E8–E10).
+The export identifies the recorded simulator and release explicitly. Existing
+Icarus data remains labeled Icarus; exporting cannot turn it into VCS evidence.
+If a scenario fails, `thesis-rtl` still exports available records and returns a
+failure status. The report preserves that failure instead of inventing values.
+Their prerequisites remain in the exported coverage table. `THESIS_RTL_ARGS`
+can restrict the functional run, for example
+`THESIS_RTL_ARGS='--experiment E0 --variant M'`. Export existing data directly
+with `thesis-export` whenever execution does not need to be repeated.
+
+| Export | Contents |
+| --- | --- |
+| `README.md` | Spanish presentation notes, valid E0 H/M comparisons, formulas and coverage |
+| `results-all.csv` | All recorded metrics, with nested bank/tile counters expanded into columns |
+| `records.json` | Validated metrics, phase windows, controls, numerical contract and recorded provenance |
+| `tables/*.csv`, `tables/*.tex` | Functional, memory, activity, configuration, domains, measured power, estimates, E0 comparison and coverage tables |
+| `estimates/` | Cost model, estimator implementation and per-tile resource inventory |
+| `artifacts.csv` | Original paths, snapshot paths, expected/current SHA-256 and missing/changed files |
+| `evidence/` | Original summaries, functional results, traces, simulator logs/XML/identity and generated bundle metadata |
+| `manifest.json` | SHA-256 of each exported file, scenario count and original campaign location |
+
+The export copies shared files once by content hash and keeps original summary
+bytes, including original tool paths and power blockers. Large netlists, SAIFs,
+RTL bundles and technology libraries stay in their original locations; copied
+power-evidence records retain their references. Preserve the original build
+for full physical-analysis reproducibility. Do not relocate it before exporting:
+the collector validates the paths recorded by the run.
+
+CSV/JSON values retain machine precision and SI units. LaTeX uses a plain
+`tabular` and six significant digits for display. Select columns or wrap wide
+tables to fit the thesis layout. `report_path` links every table row to its
+original scenario; `artifacts.csv` locates the corresponding copied evidence.
+
+Functional publication metrics include cycles, verified outputs, committed
+bytes, transfers, memory waits/conflicts, route hops, active/masked lanes,
+per-bank accesses, body counters, configuration/reuse counts and available
+domain-transition counts. No absent counter is replaced by zero. Derived fields:
+
+- `rtl_kernel_time_s` and `rtl_configuration_time_s`: sums of recorded phase
+  segment durations at the test's clock period, excluding gaps between segments.
+- `cycles_per_output` and `outputs_per_cycle`: kernel cycles and useful verified
+  outputs divided in the indicated direction; these include executor overhead.
+- `lane_occupancy_pct`: active / (active + masked) lane slots counted by the
+  executor, multiplied by 100. This is not temporal utilization of all tile FUs.
+- E0 `cycle_speedup`: H cycles / M cycles; `cycle_reduction_pct`:
+  `100 * (H cycles - M cycles) / H cycles`. Pairs require equal inputs, controls,
+  numerical contract, geometry, simulator and release, reference period, useful output count
+  and recorded verification provenance. Incomplete/incompatible pairs are
+  exported as `EXCLUDED`, with their reason.
+
+Reference-period RTL times do not establish timing closure or maximum frequency.
+Power and energy cells stay empty until matching physical-analysis evidence
+passes validation. D0 uses a modeled supply peer; its transitions alone do not
+establish transistor-level leakage or energy savings.
+
+## Architectural estimates without synthesis
+
+`thesis-export`, `thesis-estimate` and the final step of `thesis-rtl` also write
+`tables/estimates.csv` and `.tex`. They use accepted functional records and the
+resolved hardware manifest, without VCS reruns, DC, Liberty parsers or PrimeTime:
+
+```sh
+# Existing VCS data only; no simulation or synthesis is started.
+make thesis-estimate THESIS_BUILD=build/thesis-vcs
+
+# Use a private, technology-specific cost model instead of the reference model.
+cp experiments/thesis/estimate.example.toml /path/to/site-costs.toml
+make thesis-export THESIS_BUILD=build/thesis-vcs \
+  THESIS_ESTIMATE_MODEL=/path/to/site-costs.toml
+
+# Optional: export measured evidence without any architectural model.
+make thesis-export THESIS_BUILD=build/thesis-vcs THESIS_ESTIMATE_MODEL=
+```
+
+**The shipped model is hypothetical and uncalibrated.** Its unit reference
+coefficients do not characterize TSMC65 or any other PDK. The output status is
+always `UNVALIDATED_MODEL_ESTIMATE`, including when a user supplies their own
+coefficients; a label in a TOML file is not independent validation. Do not cite
+the reference µm²/W/J as predictions for the actual chip. Calibrate coefficients
+against documented cell data or independently characterized blocks, record that
+source in the TOML, and discuss residual model error in the thesis. Architectural
+estimates and physical results remain in separate tables, with different names;
+model values never fill missing `average_power_w` or change `energy_status`.
+
+The inventory covers all BCT/VCT/MST tiles, including idle FUs, context words,
+shell data buffers, register files, approximate pipelines/queues, arithmetic and
+shared scratchpad storage. FU enables, operand widths, lane counts and storage
+depths influence the inventory. Control, protocol and network logic not explicitly
+inventoried use visible residual GE budgets. This is not an HDL/elaborated cell
+count: parameter-dependent sharing, optimization and protection details require
+calibration. SFT/CPT or unknown classes return `UNAVAILABLE`, not zero area.
+
+The reference scratchpad is flop-backed; `memory_ge_per_bit` is not a compiled
+SRAM area. Change its model before making comparisons with macro-based memory.
+Area in gate equivalents (GE) is the weighted resource sum; µm² equals GE times
+the supplied NAND2-equivalent cell area. This excludes placement utilization,
+floorplan, pads and physical interconnect, so it is not core/die area.
+
+Dynamic power uses `alpha * C * V² * f`, plus an independent storage-clock term
+and a supplied leakage cost per GE. Here alpha denotes effective **0→1 charging
+activity** per reference cycle, not total transition count; this convention has
+no additional 1/2 factor. See the [Berkeley digital-design power lecture](https://www-inst.eecs.berkeley.edu/~eecs151/fa24/static/lectures/lec13.pdf)
+for the switching model. Frequency comes from the test period, voltage from the
+TOML, and effective capacitance/leakage from explicit technology assumptions.
+Reference clocks are assumed ungated. No transistor-level power-off savings,
+glitches, short-circuit power, physical clock tree or routing parasitics are
+claimed. In particular, RTL transfer counts are **not** gate switching activity.
+The default alpha sweep is a sensitivity exercise, not a confidence interval or
+a measured uncertainty range. It cannot substantiate E1/E2/E8/E9/E10 conclusions
+or quantify monitor/power-gating savings.
+
+Estimated energy is modeled power times each validated RTL phase duration;
+configuration and repeated kernel segments exclude their gaps. For a fixed
+composition/clock/model, this model gives the same average power for different
+workloads; differing durations give different energy. It is not a per-kernel
+switching model. `estimates/model.toml`, `estimate.py` and `resources.json` preserve
+the exact assumptions, implementation and per-component accounting. The export
+manifest hashes all of them.
+
+## Persistent synthesis reuse
+
+`thesis-power` now consults `THESIS_SYNTH_CACHE` (default
+`build/cache/thesis-synth`) before compiling each hardware design. The index is
+shared across cases, experiments and `THESIS_BUILD` directories. A completed
+handoff is registered **before gate simulation**, so a later PyUVM, SAIF or
+PrimeTime failure does not discard successful synthesis.
+
+Each lookup runs a short DC setup/library-resolution probe, without RTL analysis
+or compile. It hashes ordered RTL, headers, the synthesis recipe/flow, constraints,
+DC release/options, private setup files and the actual resolved mapping/link/
+synthetic libraries. Nested `source` files are tracked during the probe. Local
+Tcl/SDC companions and standard DC startup files are also fingerprinted. Selected
+environment values are hashed, not stored, to detect private setup changes.
+Unrelated workload, PyUVM, export and power-model changes do not enter the key.
+Native tools must still be available; reuse does not bypass their preflight.
+
+Additional inputs read by arbitrary site commands outside these setup/constraint
+trees, or by startup scripts before the probe is installed, must be declared:
+
+```sh
+make thesis-power \
+  THESIS_SYNTH_CACHE_INPUTS='/private/site/extra-corners.tcl /private/site/memory.db' \
+  THESIS_ARGS='--experiment E3 --variant M --case axpy_8'
+```
+
+Keep the same synthesis options to reuse the same mapping strategy. The terminal
+prints `Synthesis cache HIT` or `MISS`; `synth/cache-request.json` and
+`synth/cache-use.json` record the decision. Cache hits verify output content
+hashes; missing or changed netlist/SDC/SDF/manifests cause a miss. Per-key locking
+prevents concurrent processes from compiling the same request, on filesystems
+supporting advisory file locks. Failed or partial outputs never become hits.
+The index references the original synthesis attempt; preserve that directory.
+It does not copy multi-million-cell netlists into every test's directory.
+
+```sh
+# Force one new synthesis and replace the compatible index entry after success.
+make thesis-power THESIS_FORCE_SYNTH=1 \
+  THESIS_ARGS='--experiment E3 --variant M --case axpy_8'
+
+# Disable persistent reuse for a custom site setup that the probe cannot load.
+make thesis-power THESIS_SYNTH_CACHE= \
+  THESIS_ARGS='--experiment E3 --variant M --case axpy_8'
+```
+
+Older attempts without this cache record are not silently adopted. To reuse an
+existing successful synthesis, configure its matching `netlist`, `sdc` and `sdf`
+under `[netlists."EXACT_BUILD_ID"]` in the site power TOML, as in
+`power.example.toml`. If only the bottom-up integration failed, preserve the
+mapped DDCs and use `make synth-check-integration` then
+`make synth-retry-integration SYNTH_BUILD=/absolute/old/attempt/synth`; this
+existing recovery flow validates the saved request and reruns integration only.
+It does not rerun the mapped partitions. Incomplete mapping still needs synthesis.
+
 ## Hardware and packet contract
 
 H contains 14 BCT and two MST; M contains ten BCT, four VCT and two MST. Memory is

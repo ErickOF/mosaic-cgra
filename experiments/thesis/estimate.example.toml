@@ -1,0 +1,47 @@
+# Architectural reference model, NOT a characterization of TSMC or any PDK.
+# Copy and calibrate against published/PDK cell data or measured blocks before
+# quoting physical estimates in a thesis. No synthesis is needed to run it.
+schema = "mosaic-architectural-cost-v1"
+name = "Illustrative NAND2-equivalent resource model"
+calibration = "UNVALIDATED_REFERENCE"
+source = "Explicit reference assumptions; no technology measurements"
+
+[operating_point]
+voltage_v = 1.0
+
+# These unit reference values are deliberately NOT technology defaults.
+# area_um2/GE, effective fF/GE and leakage nW/GE must be supplied from your site
+# for a technology-specific estimate. The shipped values describe a hypothetical
+# reference circuit only. GE itself is also approximate, not an elaborated count.
+[technology]
+gate_area_um2 = 1.0
+switched_capacitance_ff_per_ge = 1.0
+leakage_nw_per_ge = 1.0
+clock_capacitance_ff_per_storage_bit = 1.0
+
+[resources]
+flop_ge_per_bit = 6.0
+mux_ge_per_bit = 3.0
+alu_ge_per_bit = 8.0
+multiplier_ge_per_partial_product = 6.0
+adder_ge_per_bit = 5.0
+memory_ge_per_bit = 6.0 # Flop-backed SRAM model; not a compiled SRAM macro.
+
+# Coarse residual budgets for control, address generation, queues not inventoried
+# below, protection and protocol logic. Calibration must cover those omissions.
+[overhead_ge]
+bct = 2000.0
+vct = 3000.0
+mst = 5000.0
+network_per_tile = 3000.0
+cluster = 5000.0
+
+# alpha is the effective 0->1 charging activity per reference clock cycle.
+# Sweep it explicitly: transaction rates are NOT gate switching probabilities.
+# Kernel/configuration durations come from the accepted simulation windows.
+# All inventoried storage clocks are assumed ungated; no modeled power-off
+# savings, glitch activity, physical clock tree or routed wires are claimed.
+[activity]
+alpha = 0.10
+alpha_low = 0.02
+alpha_high = 0.30
