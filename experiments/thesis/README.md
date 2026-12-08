@@ -13,17 +13,17 @@ and the commands/files needed to finish server validation.
 
 | Experiment | Implemented scope / pending evidence |
 | --- | --- |
-| E0 | H/M AXPY, full and partial vectors, strided copy, SRAM guards and backpressure |
-| D0 | Two domains, copy/AXPY, always-on/offline scheduling, pending-work rejection and drain |
-| E1 | Four common-cell activity profiles; whole-grid H0/H1/M0/M1 and energy remain pending |
-| E2 | 24 common-cell ablations across three activity patterns; whole-grid/gate validation pending |
+| E0 | H/M native AXPY, dot, FIR and strided copy, full/tail inputs, SRAM guards and backpressure |
+| D0 | Two domains plus two executable grouping criteria, copy/AXPY, offline scheduling, pending-work rejection and drain |
+| E1 | Integrated H0/H1/M0/M1 on identical AXPY work; paired activity changes and H/M interaction; energy pending |
+| E2 | 24 full-grid ablations across three activity patterns; independent body controls; gate/energy validation pending |
 | E3 | Full/partial vector functional runs; energy per output pending |
 | E4 | Measured addresses/bank access patterns with identical copy volume; energy pending |
 | E5 | Executed short/detour routes for the same work; energy pending |
 | E6 | Body counter update control checked against actual retirements; shell/SRAM counters stay enabled |
 | E7 | Three verified repetitions with compute-context reload or residency; phase energy pending |
 | E8 | Two-route RTL profiling, frozen model and independent replay of both choices; calibrated/gate mapper pending |
-| E9 | Six-composition AXPY/copy model pilot with frozen selection before reserved replay; full dot/FIR/physical characterization pending |
+| E9 | Six-composition, four-kernel RTL/model procedure with integrated profile 1 and frozen selection; physical characterization pending |
 | E10 | External comparison recipe; versioned external implementation and comparable conditions pending |
 
 Use the existing Python 3.12 environment (`make setup`). Simulation defaults to
@@ -66,9 +66,9 @@ Make's final `Error 1` means the campaign did not complete successfully.
 `THESIS_BUILD` defaults to `build/thesis`. `thesis-plan` writes hardware
 descriptors, fixed numerical inputs and E0–E10 requirements to `plan.json`; it
 does not claim elaboration or execution. `campaign.toml` versions the matrix,
-seed and characterization/reserved sizes before tuning. Dot/FIR have independent
-numerical references; their native flat-grid schedules remain pending and cannot
-substantiate a complete E9 characterization campaign.
+seed and characterization/reserved sizes before tuning. Dot/FIR use native compute
+and SRAM for products and partial sums. Python supplies the input images and the
+independent output oracle, not computed kernel results.
 
 ## Collecting data for the thesis before synthesis
 
@@ -93,14 +93,15 @@ use a separate results directory:
 make thesis-rtl SIM=vcs THESIS_BUILD=build/thesis-rtl
 ```
 
-This runs **100 functional scenarios** with the default matrix: the original
-26 (E0, D0, E3–E7), four E1 component profiles, 24 E2 component ablations,
-four E8 profiling/replay runs and 42 E9 characterization/profiling/replay runs.
+This requests **148 functional scenarios** with the default matrix: 28 E0,
+eight D0, four integrated E1, 24 integrated E2, ten E3–E7,
+four E8 profiling/replay runs and 70 E9 characterization/profiling/replay runs.
 E10 adds a pending record because its external implementation is unavailable.
 It uses the existing `VCS_HOME`/`VCS_BIN_DIR` configuration without synthesis or
-physical power analysis. E1/E2 have `scope=common_activity`; E8/E9 retain
-`selection_scope=PARTIAL_RTL_MODEL_PILOT`. Passing these scenarios does not
-complete the integrated activity experiments or the physical energy comparisons.
+physical power analysis. Integrated E1/E2 have `scope=full_cgra`; the auxiliary
+common-cell harness is available with `--component-activity`. E8/E9 use
+`selection_scope=FUNCTIONAL_RTL_MODEL`. Passing these scenarios establishes the
+implemented functional contrasts; physical energy comparisons remain pending.
 The export identifies the recorded simulator and release explicitly. Existing
 Icarus data remains labeled Icarus; exporting cannot turn it into VCS evidence.
 If a scenario fails, `thesis-rtl` still exports available records and returns a
@@ -173,6 +174,46 @@ make thesis-export THESIS_BUILD=build/thesis-vcs \
 # Optional: export measured evidence without any architectural model.
 make thesis-export THESIS_BUILD=build/thesis-vcs THESIS_ESTIMATE_MODEL=
 ```
+
+`--jobs N` runs independent native batches concurrently (1–8; default 1 to
+respect simulator license limits). Characterization finishes and selection is
+frozen before any reserved E9 input is executed. For local Icarus validation,
+`THESIS_RTL_ARGS='--all --jobs 3'` reduces wall time without changing stimulus,
+candidate budgets or numerical work. Cache publication and summary writes are
+atomic; every reused hardware bundle is checked against its hashes.
+
+Standalone PDF/SVG figures can be generated from an exported `records.json`
+using a Python environment with matplotlib:
+
+```sh
+python3 tools/thesis_functional_figures.py \
+  build/thesis-funcional/publication/export-ID/records.json \
+  --output build/thesis-funcional/figures
+```
+
+The script identifies its input and generated files in a manifest. It plots
+observed cycles and activity; it does not turn missing power evidence into zero
+energy. The output is separate from the immutable publication snapshot.
+Use a fresh figure directory for each snapshot. Incomplete E1/E2 comparisons
+are recorded as skipped rather than drawn with zero-valued missing bars.
+
+Audit copied evidence without the original server paths or EDA tools:
+
+```sh
+.venv/bin/python tools/audit_thesis_publication.py \
+  build/thesis-funcional/publication/export-ID --require-complete \
+  --output build/thesis-funcional/portable-audit.json \
+  --utilization-csv build/thesis-funcional/observed-utilization.csv
+```
+
+`--require-complete` requires the new 148-case matrix plus pending E10; omit it
+for older or partial exports. The audit checks snapshot hashes, XML, independent
+integer outputs, packet conservation, phase windows and activity counters. It
+also rejects deliberately altered activity totals in memory, recomputes frozen
+composition scores, and reports per-case ratios and observed lane masks. Mapped
+tiles and retired packets per cycle are distinct from temporal FU utilization.
+The export copies bundle metadata; it is not an archive of every RTL source or
+of a mapped implementation.
 
 **The shipped model is hypothetical and uncalibrated.** Its unit reference
 coefficients do not characterize TSMC65 or any other PDK. The output status is
@@ -355,13 +396,15 @@ descriptors, compute context/version tags across adapters, and complete ordered
 payloads along the mapped edges. A metadata adapter cannot conceal a malformed
 producer record in the accepted report.
 Domain reports also regenerate inspectable SVG timelines from the transition
-trace. The plan includes two fixed-size grouping descriptors, resource/proximity
-and simultaneous dependencies; their separate group-control/energy evaluation
-remains `NOT_RUN` and does not inherit the aggregate D0 result.
+trace. D0 executes the resource/proximity and simultaneous-dependency grouping
+rules separately. Both retain the same 14 compute tiles in two groups of seven;
+only groups needed by the mapped computation wake. Saved routes identify group
+crossings. Their energy and UPF evaluation remain pending.
 
 Kernel windows start after initial provisioning/configuration and end after the
-last store completion and drain. Configuration has a separate window. Dynamic
-route/control overhead is included in execution; host readback and simulator
+last store completion and drain. Context loads and every dynamic route load have
+separate configuration segments, excluded from execution. Runtime control
+overhead remains in execution; host readback and simulator
 wall time are excluded. Reset/configuration are not silently called kernel time.
 
 `results.py` consumes the existing `flows/power/summarize.py` schema. It requires
@@ -568,11 +611,21 @@ unmatched durations and inconsistent operating points. `thesis-power` creates
 v2 evidence containing every repeated phase segment automatically; the v1
 manual example describes a single continuous phase.
 
-E1/E2 now run independent common-cell controls; full native-array operand/write
-suppression still needs independent integrated profiles. E8 freezes and profiles
+E1/E2 run independent controls in exported copies of every native BCT/VCT body.
+Clock gating applies only when validation, control transitions, ingress and
+outstanding work permit it. Operand isolation applies to selected FU operands
+outside running execution. Write suppression controls redundant feedback writes
+to the previous-result register; mandatory RF/queue/ownership protections stay
+enabled. Monitor counters remain on the reference clock. These are explicitly
+scoped profiles, not a switch that removes every existing native optimization.
+The normal generator and released RTL sources are unchanged. Each experimental
+bundle hashes the transformed sources and exposes observer ports.
+E8 freezes and profiles
 two legal routes, but still needs calibrated operation/memory/link costs and gate
-replay. E9 runs a six-composition AXPY/copy pilot; complete dot/FIR execution and
-physical characterization energy remain pending before any full M1* claim.
+replay. E9 characterizes all six compositions on AXPY 8/9, dot 8, FIR 8 and
+copy 8; it freezes selection before AXPY 12/13, dot 13, FIR 13 and copy 13.
+Only one BCT/VCT pair is mapped; additional VCTs are not automatically used in
+parallel. Selection under hypothetical costs is not a physical M1* claim.
 E10 needs a versioned REVAMP/HyCUBE artifact with comparable conditions and
 writes a `BLOCKED` record. The separate
 `MastersDegreeThesis` sources were not found locally; the implementation brief

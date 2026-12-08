@@ -62,6 +62,16 @@ def wrap(value, width):
     return value & ((1 << width) - 1)
 
 
+def manifest_lanes(variant):
+    """Read effective VCT geometry; H retains its paired M's logical input size."""
+    from flavor.model import resolve
+    _, geometry = resolve(architecture("M" if variant == "H" else variant))
+    widths = {n["parameters"]["NUM_LANES"] for n in geometry["native"] if n["tile"]["class"] == "VCT"}
+    if len(widths) != 1:
+        raise ValueError("The thesis mapping requires one uniform native VCT lane count")
+    return widths.pop()
+
+
 def reference(workload, x, y=(), *, coefficient=-3, coefficients=(2, -1, 3)):
     """Unbounded integer arithmetic followed by declared 32-bit wrap semantics."""
     if workload == "axpy":
@@ -87,6 +97,8 @@ def workload(family, count, *, role="characterization", seed=None, lanes=4,
     rng = random.Random(seed)
     x = [rng.randrange(-16, 16) for _ in range(count)]
     y = [rng.randrange(-1000, 1000) for _ in range(count)]
+    if family == "dot":
+        y = [rng.randrange(-16, 16) for _ in range(count)]
     spec = plan["workloads"][family]
     result = dict(case_id=f"{family}_{count}", workload=family, case_role=role, seed=seed,
         count=count, x=x, y=y if family in ("axpy", "dot") else [], lanes=lanes,
@@ -107,11 +119,23 @@ def scenarios(experiment, *, lanes=4):
     tail = workload("axpy", 2 * lanes + 1, lanes=lanes)
     copy = workload("copy", 8, lanes=lanes)
     if experiment == "E0":
+        kernels = [workload(family, n, lanes=lanes) for family in ("dot", "fir")
+                   for n in (2 * lanes, 2 * lanes + 1)]
         return [dict(case=deepcopy(case), policy="always_on", backpressure=stalled)
-                for case in (full, tail, copy) for stalled in (False, True)]
+                for case in (full, tail, copy, *kernels) for stalled in (False, True)]
     if experiment == "D0":
-        return [dict(case=deepcopy(case), policy=policy, backpressure=True)
+        base = [dict(case=deepcopy(case), policy=policy, backpressure=True)
                 for case in (copy, tail) for policy in ("always_on", "phase_aware")]
+        return base + [dict(case=deepcopy(case), policy="phase_aware", backpressure=True,
+                           grouping=grouping) for case in (copy, tail) for grouping in
+                       ("resource_proximity", "simultaneous_dependencies")]
+    if experiment in ("E1", "E2"):
+        return [dict(case=deepcopy(tail), policy="always_on", backpressure=True,
+                     activity_mask=mask, activity_pattern=pattern,
+                     activity_profile=str(int(mask == 7)) if experiment == "E1" else f"{mask:03b}")
+                for mask in ((0, 7) if experiment == "E1" else range(8))
+                for pattern in (("bursty",) if experiment == "E1" else
+                                ("continuous", "bursty", "waiting"))]
     if experiment == "E3":
         return [dict(case=case, policy="always_on", backpressure=False) for case in (full, tail)]
     if experiment == "E4":

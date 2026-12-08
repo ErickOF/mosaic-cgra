@@ -48,6 +48,19 @@ def validate(manifest, functional, trace):
             equal(tags["output"], tags["input"], f"tile {ident} context/version conservation")
             compute_packets += len(tags["output"])
     mapping = functional["schedule"]["mapping"]
+    if functional["job"]["case"]["workload"] in ("dot", "fir"):
+        routes = [e for e in trace if e["kind"] == "route"]
+        for index, route in enumerate(routes):
+            stop = routes[index + 1]["cycle"] if index + 1 < len(routes) else float("inf")
+            def window_packets(tile, direction, port):
+                return [e["data"] for e in packets(tile, direction, port)
+                        if route["cycle"] <= e["cycle"] < stop]
+            produced = window_packets(route["source"], "output", 0)
+            consumed = window_packets(route["destination"], "input", route["port"])
+            equal(consumed, produced, f"native kernel route {index} payload/order")
+            if len(produced) != 1:
+                raise ValueError("Each native kernel route must carry exactly one verified packet")
+            payloads += len(consumed)
     if functional["job"]["case"]["workload"] == "axpy":
         bct, vct = mapping["bct"], mapping["vct"]
         source, second = mapping["msts"]

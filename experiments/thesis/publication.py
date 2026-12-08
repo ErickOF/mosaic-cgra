@@ -25,7 +25,7 @@ POWER = ("average_power_w", "energy_kernel_j", "energy_per_output_j", "energy_co
          "annotation_pct", "power_analysis")
 TABLES = {
     "functional": ("experiment", "case_id", "variant", "scope", "contrast", "rtl_status", "simulator",
-        "verified_outputs", "kernel_cycles", "clock_period_ns", "rtl_kernel_time_s",
+        "tile_positions", "workload_count", "verified_outputs", "expected_outputs", "kernel_cycles", "clock_period_ns", "rtl_kernel_time_s",
         "cycles_per_output", "outputs_per_cycle", "committed_bytes", "transfers"),
     "memory": ("experiment", "case_id", "variant", "contrast", "rtl_status",
         "committed_bytes", "memory_wait_cycles", "bank_conflict_cycles", "route_hops"),
@@ -38,7 +38,10 @@ TABLES = {
         "power_intent_status", "wake_cycles", "off_cycles", "drain_cycles"),
     "power": ("experiment", "case_id", "variant", "contrast", "energy_status", *POWER),
     "activity-controls": ("experiment", "case_id", "variant", "scope", "controls", "rtl_status",
-        "verified_outputs", "kernel_cycles", "clock_pulses", "write_events", "register_writes", "operand_bit_transitions"),
+        "verified_outputs", "kernel_cycles", "clock_pulses", "write_events", "register_writes", "operand_bit_transitions",
+        "activity_wait_cycles", "resume_cycles"),
+    "groupings": ("experiment", "case_id", "variant", "grouping", "power_groups", "group_wake_tiles",
+        "group_crossings", "rtl_status", "kernel_cycles", "wake_cycles", "energy_status"),
     "selection": ("experiment", "case_id", "variant", "selection_role", "selection_status",
         "selection_scope", "controls", "rtl_status", "kernel_cycles"),
 }
@@ -232,6 +235,41 @@ def e0_pairs(records):
     return pairs
 
 
+def profile_effects(records):
+    """Paired changes and H/M interaction for the integrated E1 experiment."""
+    grouped = defaultdict(dict)
+    for row in records:
+        if row["experiment"] == "E1" and row.get("scope") == "full_cgra" and row["rtl_status"] == "PASS":
+            mask = row["controls"].get("activity_mask")
+            grouped[row["case_id"], row["input_sha256"], row["variant"]][mask] = row
+    rows = []
+    for (case, inputs, variant), profiles in sorted(grouped.items()):
+        if not {0, 7} <= profiles.keys():
+            continue
+        before, after = profiles[0], profiles[7]
+        if before["verified_outputs"] != after["verified_outputs"]:
+            raise ValueError("Integrated profiles perform different useful work")
+        row = dict(case_id=case, input_sha256=inputs, variant=variant,
+            profile0_report=before["report_path"], profile1_report=after["report_path"],
+            energy_status="BLOCKED", status="PASS")
+        for metric in ("kernel_cycles", "clock_pulses", "register_writes", "operand_bit_transitions"):
+            row[metric + "_0"] = before[metric]
+            row[metric + "_1"] = after[metric]
+            row[metric + "_change"] = after[metric] - before[metric]
+        rows.append(row)
+    for (case, inputs, variant), profiles in sorted(grouped.items()):
+        if variant != "H":
+            continue
+        paired = {r["variant"]: r for r in rows if r["case_id"] == case and r["input_sha256"] == inputs}
+        if {"H", "M"} <= paired.keys():
+            interaction = dict(case_id=case, input_sha256=inputs, variant="M_change_minus_H_change",
+                               status="PASS", energy_status="BLOCKED")
+            for metric in ("kernel_cycles", "clock_pulses", "register_writes", "operand_bit_transitions"):
+                interaction[metric + "_change"] = paired["M"][metric + "_change"] - paired["H"][metric + "_change"]
+            rows.append(interaction)
+    return rows
+
+
 def evidence(root, directory, sources):
     """Snapshot functional files and bundle metadata; keep large power inputs referenced."""
     entries = []
@@ -350,10 +388,19 @@ def export(root, destination=None, model_path=None):
             if name == "domains":
                 selected = [r for r in rows if r["experiment"] == "D0"]
             elif name == "activity-controls":
-                selected = [r for r in rows if r.get("scope") == "common_activity"]
+                selected = [r for r in rows if r.get("clock_pulses") is not None]
+            elif name == "groupings":
+                selected = [r for r in rows if r.get("grouping")]
             elif name == "selection":
                 selected = [r for r in rows if r["experiment"] in ("E8", "E9")]
             write_table(tables, name, selected, (*columns, "report_path"))
+        effects = profile_effects(records)
+        write_table(tables, "profile-effects", effects,
+            ("case_id", "variant", "status", "energy_status", "kernel_cycles_0", "kernel_cycles_1",
+             "kernel_cycles_change", "clock_pulses_0", "clock_pulses_1", "clock_pulses_change",
+             "register_writes_0", "register_writes_1", "register_writes_change",
+             "operand_bit_transitions_0", "operand_bit_transitions_1", "operand_bit_transitions_change",
+             "profile0_report", "profile1_report"))
         if model:
             write_table(tables, "estimates", rows, estimate.FIELDS)
             directory = output / "estimates"
@@ -415,10 +462,11 @@ def write_report(output, rows, pairs, coverage):
         "Los tiempos RTL usan el período del test; no demuestran cierre de temporización "
         "ni frecuencia máxima. Los ciclos incluyen la orquestación del ejecutor. "
         "Los eventos de actividad y el modelo de dominios no son mediciones de energía.", "",
-        "`scope=common_activity` identifica el banco de componentes E1/E2; no valida "
-        "ablaciones del arreglo completo. E8/E9 se identifican como "
-        "`PARTIAL_RTL_MODEL_PILOT`: búsqueda por perfilado RTL y costos de modelo; "
-        "E9 todavía requiere dot/FIR, perfiles integrados y caracterización energética. "
+        "`scope=common_activity` identifica el banco auxiliar de componentes E1/E2; no valida "
+        "ablaciones del arreglo completo. Las pruebas integradas usan `scope=full_cgra`. "
+        "E8/E9 nuevos usan `FUNCTIONAL_RTL_MODEL`: búsqueda por perfilado RTL y costos de modelo; "
+        "los registros históricos pueden usar `PARTIAL_RTL_MODEL_PILOT`. "
+        "La caracterización energética física sigue pendiente en ambos casos. "
         "Los protocolos, coeficientes, selección congelada y auditoría se copian en `evidence/`.", "",
         "Simuladores de los resultados funcionales aceptados: " + "; ".join(
             f"{sim or 'sin identificar'} / {version or 'versión no registrada'}: {count} casos"
