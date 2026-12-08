@@ -2551,7 +2551,8 @@ THESIS_BUILD ?= $(PROJECT_ROOT)/build/thesis
 THESIS_ARGS ?=
 THESIS_EXPORT ?= $(THESIS_BUILD)/publication
 # The shipped model is a hypothetical, uncalibrated reference, not a PDK estimate.
-# Set to an empty string to omit modeling, or supply a calibrated private TOML.
+# An empty value omits exported estimates. E8/E9 still need a scoring model and
+# use the illustrative reference if none is supplied; a private TOML can replace it.
 THESIS_ESTIMATE_MODEL ?= $(PROJECT_ROOT)/experiments/thesis/estimate.example.toml
 # Shared across experiments/cases and THESIS_BUILD directories; only completed
 # handoffs with unchanged hardware, flow, technology and DC identities qualify.
@@ -2559,8 +2560,7 @@ THESIS_SYNTH_CACHE ?= $(PROJECT_ROOT)/build/cache/thesis-synth
 THESIS_SYNTH_CACHE_INPUTS ?=
 THESIS_FORCE_SYNTH ?= 0
 # All currently implemented functional scenarios; physical analysis is a separate flow.
-THESIS_RTL_ARGS ?= --experiment E0 --experiment D0 --experiment E3 --experiment E4 \
-	--experiment E5 --experiment E6 --experiment E7
+THESIS_RTL_ARGS ?= --all
 THESIS_POWER_CONFIG ?=
 # Version discovery can be slow on the licensed server or shared storage.
 THESIS_TOOL_TIMEOUT ?= 120
@@ -2574,7 +2574,7 @@ thesis-run:
 		--sim "$(SIM)" --make "$(MAKE)" \
 		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" \
 		$(if $(filter vcs,$(SIM)),$(if $(VCS_BIN_DIR),--sim-bin-dir "$(VCS_BIN_DIR)"),$(if $(ICARUS_BIN_DIR),--sim-bin-dir "$(ICARUS_BIN_DIR)")) \
-		$(THESIS_ARGS)
+		$(if $(THESIS_ESTIMATE_MODEL),--estimate-model "$(THESIS_ESTIMATE_MODEL)") $(THESIS_ARGS)
 thesis-power:
 	@test "$(SIM)" = vcs || { echo 'thesis-power requires SIM=vcs.' >&2; exit 2; }
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/power.py" --output "$(THESIS_BUILD)" \

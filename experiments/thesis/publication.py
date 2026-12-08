@@ -24,7 +24,7 @@ IDENTITY = ("experiment", "case_id", "variant", "scenario_id", "report_path")
 POWER = ("average_power_w", "energy_kernel_j", "energy_per_output_j", "energy_config_j",
          "annotation_pct", "power_analysis")
 TABLES = {
-    "functional": ("experiment", "case_id", "variant", "contrast", "rtl_status", "simulator",
+    "functional": ("experiment", "case_id", "variant", "scope", "contrast", "rtl_status", "simulator",
         "verified_outputs", "kernel_cycles", "clock_period_ns", "rtl_kernel_time_s",
         "cycles_per_output", "outputs_per_cycle", "committed_bytes", "transfers"),
     "memory": ("experiment", "case_id", "variant", "contrast", "rtl_status",
@@ -37,6 +37,10 @@ TABLES = {
     "domains": ("experiment", "case_id", "variant", "policy", "rtl_status", "domain_model",
         "power_intent_status", "wake_cycles", "off_cycles", "drain_cycles"),
     "power": ("experiment", "case_id", "variant", "contrast", "energy_status", *POWER),
+    "activity-controls": ("experiment", "case_id", "variant", "scope", "controls", "rtl_status",
+        "verified_outputs", "kernel_cycles", "clock_pulses", "write_events", "register_writes", "operand_bit_transitions"),
+    "selection": ("experiment", "case_id", "variant", "selection_role", "selection_status",
+        "selection_scope", "controls", "rtl_status", "kernel_cycles"),
 }
 
 
@@ -258,7 +262,7 @@ def evidence(root, directory, sources):
                 for filename in ("flavor.toml", "manifest.json", "ports.json", "generation.json",
                                  "sources.f"):
                     copy(Path(path) / filename, f"bundle/{filename}", report)
-            elif name in ("functional", "trace", "log", "xml") or name.startswith("power_"):
+            elif name in ("functional", "trace", "log", "xml") or name.startswith(("power_", "selection_", "process_")):
                 copy(path, name, report, expected)
         if source.get("artifacts", {}).get("functional"):
             tool = Path(source["artifacts"]["functional"]).parent.parent / "tool.json"
@@ -307,7 +311,7 @@ def export(root, destination=None, model_path=None):
     records, sources = [], []
     for row in extracted:
         item, source = record(root, row)
-        if model:
+        if model and item.get("scope") != "common_activity":
             manifest = {}
             if item["rtl_status"] == "PASS":
                 manifest = read(Path(source["artifacts"]["bundle"]) / "manifest.json")
@@ -326,6 +330,7 @@ def export(root, destination=None, model_path=None):
             rtl_pass=counts["PASS"], rtl_fail=counts["FAIL"],
             rtl_pending=len(rows) - counts["PASS"] - counts["FAIL"],
             energy_pass=sum(row["energy_status"] == "PASS" for row in rows),
+            scope=definition.get("scope", "external_comparison" if definition["id"] == "E10" else "full_cgra"),
             requirements="; ".join(definition.get("requires", []))))
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".export-", dir=destination) as temporary:
@@ -344,6 +349,10 @@ def export(root, destination=None, model_path=None):
             selected = rows
             if name == "domains":
                 selected = [r for r in rows if r["experiment"] == "D0"]
+            elif name == "activity-controls":
+                selected = [r for r in rows if r.get("scope") == "common_activity"]
+            elif name == "selection":
+                selected = [r for r in rows if r["experiment"] in ("E8", "E9")]
             write_table(tables, name, selected, (*columns, "report_path"))
         if model:
             write_table(tables, "estimates", rows, estimate.FIELDS)
@@ -358,7 +367,7 @@ def export(root, destination=None, model_path=None):
             "m_cycles", "cycle_speedup", "cycle_reduction_pct", "h_rtl_time_s", "m_rtl_time_s",
             "reason", "h_report", "m_report"))
         write_table(tables, "coverage", coverage, ("experiment", "recorded", "rtl_pass", "rtl_fail",
-            "rtl_pending", "energy_pass", "requirements"))
+            "rtl_pending", "energy_pass", "scope", "requirements"))
         inventory, watched = evidence(root, output, sources)
         write_csv(output / "artifacts.csv", inventory, ("report_path", "kind", "source", "snapshot",
             "status", "expected_sha256", "sha256"))
@@ -406,6 +415,11 @@ def write_report(output, rows, pairs, coverage):
         "Los tiempos RTL usan el período del test; no demuestran cierre de temporización "
         "ni frecuencia máxima. Los ciclos incluyen la orquestación del ejecutor. "
         "Los eventos de actividad y el modelo de dominios no son mediciones de energía.", "",
+        "`scope=common_activity` identifica el banco de componentes E1/E2; no valida "
+        "ablaciones del arreglo completo. E8/E9 se identifican como "
+        "`PARTIAL_RTL_MODEL_PILOT`: búsqueda por perfilado RTL y costos de modelo; "
+        "E9 todavía requiere dot/FIR, perfiles integrados y caracterización energética. "
+        "Los protocolos, coeficientes, selección congelada y auditoría se copian en `evidence/`.", "",
         "Simuladores de los resultados funcionales aceptados: " + "; ".join(
             f"{sim or 'sin identificar'} / {version or 'versión no registrada'}: {count} casos"
             for (sim, version), count in Counter(

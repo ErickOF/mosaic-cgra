@@ -19,6 +19,8 @@ FIELDS += ("bct", "vct", "mst", "scratchpad_bytes", "data_width", "metadata_widt
            "bank_conflict_cycles", "memory_wait_cycles", "route_hops", "domain_model")
 FIELDS += ("timeline",)
 FIELDS += ("average_power_w", "power_analysis")
+FIELDS += ("scope", "selection_role", "selection_status", "selection_scope",
+           "clock_pulses", "write_events", "register_writes", "operand_bit_transitions")
 
 
 def finite(value, name, *, positive=False):
@@ -127,25 +129,29 @@ def collect(root):
                         continue  # Power evidence is validated separately below.
                     if file_digest(summary["artifacts"][name]) != expected:
                         raise ValueError(f"Artifact changed: {name}")
-                verify_bundle(summary["artifacts"]["bundle"])
                 raw = json.loads(Path(functional).read_text())
                 if raw["status"] != "PASS":
                     raise ValueError(f"Functional phase {raw['phase']} failed")
                 if raw["expected"] != raw["observed"]:
                     raise ValueError("Expected/observed output mismatch")
-                if raw["memory_sha256"]["actual"] != raw["memory_sha256"]["expected"]:
-                    raise ValueError("SRAM/sentinel image mismatch")
                 from cases import digest
                 if digest(raw["job"]) != summary["scenario_id"]:
                     raise ValueError("Workload/mapping controls differ from the run identity")
-                if raw["job"]["case"]["input_sha256"] != summary["input_sha256"]:
-                    raise ValueError("Input identity differs from functional evidence")
-                bundle = Path(summary["artifacts"]["bundle"])
-                if json.loads((bundle / "generation.json").read_text())["build_id"] != summary["build_id"]:
-                    raise ValueError("Hardware bundle differs from the run identity")
-                from packets import validate
-                validate(json.loads((bundle / "manifest.json").read_text()), raw,
-                         json.loads(Path(summary["artifacts"]["trace"]).read_text()))
+                if summary.get("scope") == "common_activity":
+                    from activity import validate
+                    validate(raw)
+                else:
+                    verify_bundle(summary["artifacts"]["bundle"])
+                    if raw["memory_sha256"]["actual"] != raw["memory_sha256"]["expected"]:
+                        raise ValueError("SRAM/sentinel image mismatch")
+                    if raw["job"]["case"]["input_sha256"] != summary["input_sha256"]:
+                        raise ValueError("Input identity differs from functional evidence")
+                    bundle = Path(summary["artifacts"]["bundle"])
+                    if json.loads((bundle / "generation.json").read_text())["build_id"] != summary["build_id"]:
+                        raise ValueError("Hardware bundle differs from the run identity")
+                    from packets import validate
+                    validate(json.loads((bundle / "manifest.json").read_text()), raw,
+                             json.loads(Path(summary["artifacts"]["trace"]).read_text()))
                 for key in FIELDS:
                     if key in raw["metrics"]:
                         row[key] = raw["metrics"][key]
@@ -195,9 +201,13 @@ def collect(root):
         "RTL cycles and events are functional evidence. Joules require a validated, "
         "phase-matched gate-level power report. Missing measurements remain empty.", ""]
     for title, columns in (
-        ("Composition and integration", ("experiment", "case_id", "variant", "bct", "vct", "mst",
+        ("Composition and integration", ("experiment", "case_id", "variant", "scope", "bct", "vct", "mst",
             "scratchpad_bytes", "data_width", "contrast", "rtl_status",
             "verified_outputs", "kernel_cycles", "report_path")),
+        ("Component activity (not physical power)", ("experiment", "case_id", "variant", "scope",
+            "rtl_status", "clock_pulses", "write_events", "register_writes", "operand_bit_transitions", "report_path")),
+        ("Selection pilots", ("experiment", "case_id", "variant", "selection_role",
+            "selection_status", "selection_scope", "report_path")),
         ("Domains and scheduling", ("experiment", "case_id", "policy", "power_intent_status",
             "domain_model", "wake_cycles", "off_cycles", "drain_cycles", "rtl_status", "timeline", "report_path")),
         ("Energy and time (J, s)", ("experiment", "case_id", "variant", "policy",
@@ -209,6 +219,10 @@ def collect(root):
         lines += [f"## {title}", "", "| " + " | ".join(columns) + " |",
                   "| " + " | ".join("---" for _ in columns) + " |"]
         for row in rows:
+            if title.startswith("Component activity") and row.get("scope") != "common_activity":
+                continue
+            if title == "Selection pilots" and row["experiment"] not in ("E8", "E9"):
+                continue
             lines.append("| " + " | ".join(cell(row.get(c)) for c in columns) + " |")
         lines.append("")
     plan = root / "plan.json"

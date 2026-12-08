@@ -20,6 +20,7 @@ from flavor.model import dumps
 sys.path.insert(0, str(ROOT / "src/val/lib"))
 from mosaic_uvm.regression import (passed_test, require_simulator, run_simulation,
                                    simulator_bin_dir)
+from mosaic_uvm.process import run_logged
 
 
 def save(path, value):
@@ -83,7 +84,10 @@ def provenance():
              *list((ROOT / "flows/synth").glob("*.py")),
              *list((ROOT / "flows/synth").glob("*.tcl")),
              *list((ROOT / "src/val/mosaic_blocks").glob("*/layout.py")),
-             ROOT / "src/val/mosaic_blocks/flavor/driver.py"]
+             ROOT / "src/val/mosaic_blocks/flavor/driver.py",
+             Path(__file__).parent / "validation/activity_tb.sv",
+             *(ROOT / "src/rtl/common" / name for name in
+               ("clock_gate.sv", "operand_isolation.sv", "write_gate.sv"))]
     return dict(git_revision=revision, verification_sha256={str(p.relative_to(ROOT)): file_digest(p)
                 for p in sorted(paths)}, dirty=bool(subprocess.check_output(
                     ["git", "status", "--porcelain"], cwd=ROOT, text=True)))
@@ -134,6 +138,7 @@ def summary(experiment, variant, job, record, bundle, origin):
         contrast=", ".join(f"{k}={v}" for k, v in job.items() if k not in ("case", "policy")),
         composition={kind.lower(): sum(t["class"] == kind for t in tiles)
                      for kind in ("BCT", "VCT", "MST")},
+        scope="full_cgra", selection_role=job.get("selection_role", ""),
         geometry=manifest["geometry"],
         domain_model="RTL with delayed supply peers" if experiment == "D0" else "not exercised",
         status=dict(generation="PASS", rtl="NOT_RUN", domains="NOT_RUN",
@@ -145,112 +150,159 @@ def summary(experiment, variant, job, record, bundle, origin):
                "point must be configured on the licensed server.")
 
 
+def execute_batch(args, output, experiment, variant, jobs, origin, *, activity=False):
+    """Run an immutable PyUVM suite and retain one report for every requested job."""
+    if not jobs:
+        raise ValueError(f"No matching runnable cases for {experiment}/{variant}")
+    print(f"Preparing {experiment}/{variant}: simulator={args.sim}", flush=True)
+    bundle = None
+    record = None
+    if not activity:
+        bundle, record = generate(architecture(variant), output / "bundles",
+                                  power=experiment == "D0")
+    from activity import summary as activity_summary
+
+    failures = 0
+    parent = output / "simulation" / experiment / variant
+    parent.mkdir(parents=True, exist_ok=True)
+    # Never overwrite raw evidence referenced by an earlier comparison.
+    suite = Path(tempfile.mkdtemp(prefix="attempt-", dir=parent))
+    jobfile = suite / "jobs.json"
+    save(jobfile, jobs)
+    reports = []
+    for index, job in enumerate(jobs):
+        row = (activity_summary(experiment, variant, job, origin) if activity else
+               summary(experiment, variant, job, record, bundle, origin))
+        path = output / "runs" / experiment / (
+            f"{variant}_{job.get('case', job)['case_id']}_{digest(job)[:12]}")
+        save(path / "summary.json", row)
+        reports.append((path, row))
+        for name in ("functional.json", "trace.json"):
+            (suite / f"case_{index:02d}" / name).unlink(missing_ok=True)
+    started = time.monotonic()
+    try:
+        save(suite / "tool.json", simulator_info(args))
+        sources = (" ".join(str(ROOT / "src/rtl/common" / name) for name in
+            ("clock_gate.sv", "operand_isolation.sv", "write_gate.sv")) + " " +
+            str(Path(__file__).parent / "validation/activity_tb.sv") if activity else
+            " ".join(str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines()))
+        print(f"Running {experiment}/{variant}: {len(jobs)} PyUVM cases", flush=True)
+        result, log, xml, coverage = run_simulation(args, ROOT,
+            Path(__file__).parent / "validation", "activity_tb" if activity else "cluster",
+            "test_activity" if activity else "test_thesis",
+            "ActivityTest" if activity else "ThesisTest",
+            suite, sources, environment=dict(THESIS_SEED=str(campaign()["seed"]),
+                THESIS_BUNDLE=str(bundle), THESIS_OUTPUT=str(suite), THESIS_JOBS=str(jobfile)),
+            process_runner=lambda command, log, **kwargs: run_logged(command, log,
+                stage=f"RTL {experiment}/{variant}", stream=False, **kwargs))
+        passed = result.returncode == 0
+        if passed:
+            passed_test(xml, "ActivityTest" if activity else "ThesisTest",
+                        "test_activity" if activity else "test_thesis")
+            assert json.loads(coverage.read_text())["status"] == "PASS"
+        if not activity:
+            verify_bundle(bundle)
+        if provenance() != origin:
+            raise ValueError("Experiment verification sources changed during execution")
+        for index, (path, row) in enumerate(reports):
+            raw = suite / f"case_{index:02d}" / "functional.json"
+            if raw.exists():
+                data = json.loads(raw.read_text())
+                row["status"]["rtl"] = data["status"]
+                row["status"]["domains"] = data["status"] if experiment == "D0" else "NOT_RUN"
+                row["metrics"].update(data["metrics"])
+                row["windows"] = data.get("windows", {})
+                row["artifacts"]["functional"] = str(raw)
+                if not activity:
+                    row["artifacts"]["trace"] = str(raw.with_name("trace.json"))
+                if data["status"] != "PASS":
+                    row["reason"] = f"Functional failure during {data.get('phase', 'activity')}; see simulation log"
+            else:
+                row["status"]["rtl"] = "NOT_RUN"
+                row["reason"] = "Earlier case failed; inspect suite log"
+            row["artifacts"].update(log=str(log), xml=str(xml))
+            for name in ("command", "status"):
+                metadata = log.with_name(log.name + f".{name}.json")
+                if metadata.is_file():
+                    row["artifacts"][f"process_{name}"] = str(metadata)
+            row["artifact_sha256"] = {name: file_digest(file)
+                for name, file in row["artifacts"].items() if Path(file).is_file()}
+            row.update(simulator=args.sim, wall_time_s=time.monotonic() - started,
+                reproduce=f"make thesis-run SIM={args.sim} THESIS_ARGS='--experiment "
+                          f"{experiment} --variant {variant}'")
+            save(path / "summary.json", row)
+        if not passed:
+            failures += 1
+            print(f"FAIL {experiment}/{variant}: {log}", flush=True)
+        else:
+            print(f"PASS {experiment}/{variant}: {len(jobs)} cases | {log}", flush=True)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+        for path, row in reports:
+            row["status"]["rtl"] = "BLOCKED"
+            row["reason"] = str(error)
+            save(path / "summary.json", row)
+        failures += 1
+        print(f"BLOCKED {experiment}/{variant}: {error}", file=sys.stderr, flush=True)
+        if isinstance(error, FileNotFoundError):
+            hint = ("Set VCS_HOME to the VCS installation root or VCS_BIN_DIR "
+                    "to its executable directory." if args.sim == "vcs" else
+                    "Check PATH or set ICARUS_BIN_DIR to the directory "
+                    "containing iverilog and vvp.")
+            print(hint, file=sys.stderr, flush=True)
+        print(f"Case summaries: {output / 'runs' / experiment}",
+              file=sys.stderr, flush=True)
+    except Exception as error:
+        for path, row in reports:
+            row["status"]["rtl"] = "FAIL"
+            row["reason"] = str(error)
+            save(path / "summary.json", row)
+        failures += 1
+        print(f"FAIL {experiment}/{variant}: {error}", flush=True)
+    return reports, not failures
+
+
 def run(args, output):
+    from activity import jobs as activity_jobs
+    from selection import run_selection
+
     planned = plan(output)
     definitions = {item["id"]: item for item in planned["experiments"]}
-    experiments = args.experiment or ["E0", "D0"]
+    experiments = (list(definitions) if getattr(args, "all", False) else
+                   args.experiment or ["E0", "D0"])
     origin = provenance()
     failures = 0
     for experiment in experiments:
         definition = definitions[experiment]
+        if definition["executor"] == "pending":
+            path = output / "runs" / experiment / "pending"
+            save(path / "summary.json", dict(experiment=experiment, variant="external",
+                scope="external_comparison", case_id="pending",
+                status=dict(generation="NOT_RUN", rtl="BLOCKED", domains="NOT_RUN",
+                            power_intent="NOT_RUN", energy="BLOCKED"), metrics={},
+                reason="; ".join(definition.get("requires", []))))
+            print(f"PENDING {experiment}: external reference implementation unavailable", flush=True)
+            continue
+        if experiment in ("E8", "E9"):
+            failures += not run_selection(args, output, experiment, origin, execute_batch)
+            continue
+        if experiment in ("E1", "E2"):
+            jobs = activity_jobs(experiment, args.variant)
+            if args.case:
+                jobs = [job for job in jobs if job["case_id"] in args.case]
+            for variant in sorted({job["variant"] for job in jobs}):
+                _, passed = execute_batch(args, output, experiment, variant,
+                    [job for job in jobs if job["variant"] == variant], origin, activity=True)
+                failures += not passed
+            if not jobs:
+                raise ValueError(f"No matching runnable cases for {experiment}")
+            continue
         variants = args.variant or (["H", "M"] if experiment == "E0" else ["M"])
         for variant in variants:
-            if definition["executor"] == "pending":
-                path = output / "runs" / experiment / f"{variant}_pending"
-                save(path / "summary.json", dict(experiment=experiment, variant=variant,
-                    case_id="pending", status=dict(generation="NOT_RUN", rtl="BLOCKED",
-                    domains="NOT_RUN", power_intent="NOT_RUN", energy="BLOCKED"), metrics={},
-                    reason="; ".join(definition.get("requires", []))))
-                continue
-            print(f"Preparing {experiment}/{variant}: simulator={args.sim}", flush=True)
-            bundle, record = generate(architecture(variant), output / "bundles",
-                                      power=experiment == "D0")
-            manifest = json.loads((bundle / "manifest.json").read_text())
-            lanes = next((t["parameters"]["NUM_LANES"] for t in manifest["tile_parameter_table"]
-                          if t["module"] == "vct"), 4)
-            jobs = scenarios(experiment, lanes=lanes)
+            jobs = scenarios(experiment, lanes=4)
             if args.case:
-                jobs = [j for j in jobs if j["case"]["case_id"] in args.case]
-            if not jobs:
-                raise ValueError(f"No matching runnable cases for {experiment}/{variant}")
-            parent = output / "simulation" / experiment / variant
-            parent.mkdir(parents=True, exist_ok=True)
-            # Never overwrite raw evidence referenced by an earlier comparison.
-            suite = Path(tempfile.mkdtemp(prefix="attempt-", dir=parent))
-            jobfile = suite / "jobs.json"
-            save(jobfile, jobs)
-            reports = []
-            for index, job in enumerate(jobs):
-                row = summary(experiment, variant, job, record, bundle, origin)
-                path = output / "runs" / experiment / (
-                    f"{variant}_{job['case']['case_id']}_{digest(job)[:12]}")
-                save(path / "summary.json", row)
-                reports.append((path, row))
-                for name in ("functional.json", "trace.json"):
-                    (suite / f"case_{index:02d}" / name).unlink(missing_ok=True)
-            started = time.monotonic()
-            try:
-                save(suite / "tool.json", simulator_info(args))
-                sources = " ".join(str(bundle / p) for p in (bundle / "sources.f").read_text().splitlines())
-                print(f"Running {experiment}/{variant}: {len(jobs)} PyUVM cases", flush=True)
-                result, log, xml, coverage = run_simulation(args, ROOT,
-                    Path(__file__).parent / "validation", "cluster", "test_thesis", "ThesisTest",
-                    suite, sources, environment=dict(THESIS_SEED=str(campaign()["seed"]),
-                        THESIS_BUNDLE=str(bundle), THESIS_OUTPUT=str(suite), THESIS_JOBS=str(jobfile)))
-                passed = result.returncode == 0
-                if passed:
-                    passed_test(xml, "ThesisTest", "test_thesis")
-                    assert json.loads(coverage.read_text())["status"] == "PASS"
-                verify_bundle(bundle)
-                if provenance() != origin:
-                    raise ValueError("Experiment verification sources changed during execution")
-                for index, (path, row) in enumerate(reports):
-                    raw = suite / f"case_{index:02d}" / "functional.json"
-                    if raw.exists():
-                        data = json.loads(raw.read_text())
-                        row["status"]["rtl"] = data["status"]
-                        row["status"]["domains"] = data["status"] if experiment == "D0" else "NOT_RUN"
-                        row["metrics"].update(data["metrics"])
-                        row["windows"] = data["windows"]
-                        row["artifacts"].update(functional=str(raw),
-                            trace=str(raw.with_name("trace.json")))
-                        if data["status"] != "PASS":
-                            row["reason"] = f"Functional failure during {data['phase']}; see simulation log"
-                    else:
-                        row["status"]["rtl"] = "NOT_RUN"
-                        row["reason"] = "Earlier case failed; inspect suite log"
-                    row["artifacts"].update(log=str(log), xml=str(xml))
-                    row["artifact_sha256"] = {name: file_digest(file)
-                        for name, file in row["artifacts"].items() if Path(file).is_file()}
-                    row.update(simulator=args.sim, wall_time_s=time.monotonic() - started,
-                        reproduce=f"make thesis-run SIM={args.sim} THESIS_ARGS='--experiment "
-                                  f"{experiment} --variant {variant}'")
-                    save(path / "summary.json", row)
-                if not passed:
-                    failures += 1
-                    print(f"FAIL {experiment}/{variant}: {log}", flush=True)
-            except (FileNotFoundError, subprocess.TimeoutExpired) as error:
-                for path, row in reports:
-                    row["status"]["rtl"] = "BLOCKED"
-                    row["reason"] = str(error)
-                    save(path / "summary.json", row)
-                failures += 1
-                print(f"BLOCKED {experiment}/{variant}: {error}", file=sys.stderr, flush=True)
-                if isinstance(error, FileNotFoundError):
-                    hint = ("Set VCS_HOME to the VCS installation root or VCS_BIN_DIR "
-                            "to its executable directory." if args.sim == "vcs" else
-                            "Check PATH or set ICARUS_BIN_DIR to the directory "
-                            "containing iverilog and vvp.")
-                    print(hint, file=sys.stderr, flush=True)
-                print(f"Case summaries: {output / 'runs' / experiment}",
-                      file=sys.stderr, flush=True)
-            except Exception as error:
-                for path, row in reports:
-                    row["status"]["rtl"] = "FAIL"
-                    row["reason"] = str(error)
-                    save(path / "summary.json", row)
-                failures += 1
-                print(f"FAIL {experiment}/{variant}: {error}", flush=True)
+                jobs = [job for job in jobs if job["case"]["case_id"] in args.case]
+            _, passed = execute_batch(args, output, experiment, variant, jobs, origin)
+            failures += not passed
     collect(output)
     print(f"Reports: {output / 'thesis-summary.md'}", flush=True)
     return int(bool(failures))
@@ -271,6 +323,9 @@ def main():
     parser.add_argument("--variant", action="append", choices=("H", "M", *(
         f"M{n}_{p}" for n in (2, 4, 6) for p in ("near", "far"))))
     parser.add_argument("--case", action="append")
+    parser.add_argument("--all", action="store_true", help="Run all available simulation scenarios")
+    parser.add_argument("--estimate-model", type=Path,
+                        help="Architectural cost model for E8/E9; never physical power evidence")
     args = parser.parse_args()
     args.sim_bin_dir = simulator_bin_dir(args.sim, args.sim_bin_dir)
     if campaign()["clock_period_ns"] != 10:

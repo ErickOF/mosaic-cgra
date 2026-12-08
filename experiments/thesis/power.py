@@ -508,7 +508,8 @@ def run(args):
     started = time.monotonic()
     output = args.output.resolve()
     extracted = collect(output)
-    selected = [r for r in extracted if r["rtl_status"] == "PASS" and all(
+    selected = [r for r in extracted if r.get("scope") != "common_activity"
+                and r["rtl_status"] == "PASS" and all(
         not getattr(args, flag) or r[field] in getattr(args, flag)
         for flag, field in (("experiment", "experiment"), ("variant", "variant"), ("case", "case_id")))]
     if not selected:
