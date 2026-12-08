@@ -7,19 +7,23 @@ grid**, then selective native power transitions with a portable supply model.
 The inventory retains the prerequisites of every E1–E10 quantitative comparison.
 A planned experiment is not a measured result.
 
+See [Pruebas, resultados y límites](PRUEBAS.md) for the detailed Spanish
+protocol, every experiment's scope, the supplied VCS results, local validation
+and the commands/files needed to finish server validation.
+
 | Experiment | Implemented scope / pending evidence |
 | --- | --- |
 | E0 | H/M AXPY, full and partial vectors, strided copy, SRAM guards and backpressure |
 | D0 | Two domains, copy/AXPY, always-on/offline scheduling, pending-work rejection and drain |
-| E1 | Versioned comparison recipe; independent activity profiles and gate evidence pending |
-| E2 | Versioned ablation recipe; independent mechanism controls and gate validation pending |
+| E1 | Four common-cell activity profiles; whole-grid H0/H1/M0/M1 and energy remain pending |
+| E2 | 24 common-cell ablations across three activity patterns; whole-grid/gate validation pending |
 | E3 | Full/partial vector functional runs; energy per output pending |
 | E4 | Measured addresses/bank access patterns with identical copy volume; energy pending |
 | E5 | Executed short/detour routes for the same work; energy pending |
 | E6 | Body counter update control checked against actual retirements; shell/SRAM counters stay enabled |
 | E7 | Three verified repetitions with compute-context reload or residency; phase energy pending |
-| E8 | Mapping/selection prerequisites and deterministic composition-ranking helper; calibrated mapper pending |
-| E9 | Frozen reserved inputs and full-coverage selection rule; dot/FIR schedules and characterization pending |
+| E8 | Two-route RTL profiling, frozen model and independent replay of both choices; calibrated/gate mapper pending |
+| E9 | Six-composition AXPY/copy model pilot with frozen selection before reserved replay; full dot/FIR/physical characterization pending |
 | E10 | External comparison recipe; versioned external implementation and comparable conditions pending |
 
 Use the existing Python 3.12 environment (`make setup`). Simulation defaults to
@@ -89,9 +93,14 @@ use a separate results directory:
 make thesis-rtl SIM=vcs THESIS_BUILD=build/thesis-rtl
 ```
 
-This runs **26 scenarios**: E0 (12), D0 (4), and E3–E7 (two each). It uses the
-existing `VCS_HOME`/`VCS_BIN_DIR` configuration. It does not run synthesis,
-power analysis or experiments whose executors are pending (E1, E2, E8–E10).
+This runs **100 functional scenarios** with the default matrix: the original
+26 (E0, D0, E3–E7), four E1 component profiles, 24 E2 component ablations,
+four E8 profiling/replay runs and 42 E9 characterization/profiling/replay runs.
+E10 adds a pending record because its external implementation is unavailable.
+It uses the existing `VCS_HOME`/`VCS_BIN_DIR` configuration without synthesis or
+physical power analysis. E1/E2 have `scope=common_activity`; E8/E9 retain
+`selection_scope=PARTIAL_RTL_MODEL_PILOT`. Passing these scenarios does not
+complete the integrated activity experiments or the physical energy comparisons.
 The export identifies the recorded simulator and release explicitly. Existing
 Icarus data remains labeled Icarus; exporting cannot turn it into VCS evidence.
 If a scenario fails, `thesis-rtl` still exports available records and returns a
@@ -559,11 +568,13 @@ unmatched durations and inconsistent operating points. `thesis-power` creates
 v2 evidence containing every repeated phase segment automatically; the v1
 manual example describes a single continuous phase.
 
-E1/E2 still need independent activity-mechanism controls; native operand/write
-suppression is structural. E8 needs calibrated costs and a frozen mapping search.
-E9 needs complete dot/FIR execution and characterization energy before selection.
-E10 needs a versioned REVAMP/HyCUBE artifact with comparable conditions. Pending
-experiment invocations write `BLOCKED` rows with their requirements. The separate
+E1/E2 now run independent common-cell controls; full native-array operand/write
+suppression still needs independent integrated profiles. E8 freezes and profiles
+two legal routes, but still needs calibrated operation/memory/link costs and gate
+replay. E9 runs a six-composition AXPY/copy pilot; complete dot/FIR execution and
+physical characterization energy remain pending before any full M1* claim.
+E10 needs a versioned REVAMP/HyCUBE artifact with comparable conditions and
+writes a `BLOCKED` record. The separate
 `MastersDegreeThesis` sources were not found locally; the implementation brief
 above is the available scope source.
 
