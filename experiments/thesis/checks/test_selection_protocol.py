@@ -30,7 +30,7 @@ class SelectionProtocolTests(unittest.TestCase):
                         model = next(root.glob('selections/E9/*/model.toml'))
                         model.write_text(model.read_text() + '# changed during execution\n')
                     char = [(v, j) for v, j in requested if j['selection_role'] == 'characterization']
-                    self.assertEqual(len(char), 21)
+                    self.assertEqual(len(char), 35)
                 bundle = root / 'bundles' / variant
                 bundle.mkdir(parents=True, exist_ok=True)
                 (bundle / 'manifest.json').write_text('{}')
@@ -69,20 +69,22 @@ class SelectionProtocolTests(unittest.TestCase):
             root = Path(temporary)
             passed, requested = self.run_pilot(root)
             self.assertTrue(passed)
-            self.assertEqual(len(requested), 42)
+            self.assertEqual(len(requested), 70)
             roles = [j['selection_role'] for _, j in requested]
-            self.assertEqual(roles.count('characterization'), 21)
-            self.assertEqual(roles.count('mapping_profile'), 12)
+            self.assertEqual(roles.count('characterization'), 35)
+            self.assertEqual(roles.count('mapping_profile'), 20)
             for role in ('baseline_time_selected', 'time_selected', 'energy_selected'):
-                self.assertEqual(roles.count(role), 3)
+                self.assertEqual(roles.count(role), 5)
             frozen = json.loads(next(root.glob('selections/E9/*/frozen-selection.json')).read_text())
             self.assertEqual(frozen['selected'], 'M4_far')
-            self.assertEqual(frozen['missing_kernels'], ['dot', 'fir'])
+            self.assertEqual(frozen['missing_kernels'], [])
+            self.assertEqual({j['case']['workload'] for _, j in requested}, {'axpy', 'copy', 'dot', 'fir'})
+            self.assertTrue(all(j['activity_mask'] == 7 for _, j in requested))
             summaries = list(root.glob('runs/E9/*/summary.json'))
-            self.assertEqual(len(summaries), 42)
+            self.assertEqual(len(summaries), 70)
             for path in summaries:
                 row = json.loads(path.read_text())
-                self.assertEqual(row['selection_status'], 'PASS_PARTIAL_RTL_MODEL_PILOT')
+                self.assertEqual(row['selection_status'], 'PASS_FUNCTIONAL_RTL_MODEL')
                 self.assertIn('selection_frozen', row['artifacts'])
                 self.assertNotIn('--variant', row['reproduce'])
 

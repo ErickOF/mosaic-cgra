@@ -8,6 +8,7 @@ its identity; they must also be included in any later energy comparison.
 """
 
 import hashlib
+import errno
 import json
 from pathlib import Path
 import re
@@ -22,6 +23,10 @@ from flavor.model import generator, resolve
 
 
 class ExperimentFabric(fabric.Fabric):
+    def __init__(self, activity_mask=None):
+        super().__init__()
+        self.activity_mask = activity_mask
+
     def instance(self, module, prefix, aliases, parameters=None, bindings=None, expose=None):
         if module == "mosaic_blocks/cluster_memory_bridge":
             bindings = dict(bindings)
@@ -54,6 +59,14 @@ class ExperimentFabric(fabric.Fabric):
                 signal = self.port(f"o_thesis_{prefix}_{name[2:]}", "output",
                                    self.port_catalog(module, aliases)[name][1])
                 super().assign(signal, mapping[name])
+            if self.activity_mask is not None and module in ("mosaic_blocks/bct", "mosaic_blocks/vct"):
+                kind = module.rsplit("/", 1)[1]
+                body = f"u_{prefix}.g_{kind}.u_body"
+                for name, width in (("clock_open", 1), ("previous_write", 1),
+                                    ("operands", 3 * aliases["DATA_WIDTH"] if kind == "bct"
+                                     else 3 * aliases["NUM_LANES"] * aliases["ACC_WIDTH"])):
+                    signal = self.port(f"o_thesis_{prefix}_activity_{name}", "output", width)
+                    super().assign(signal, f"{body}.thesis_{name}")
             if module == "mosaic_blocks/mst":
                 for kind in ("read", "write"):
                     for name in (f"o_scratchpad_{kind}_valid", f"i_scratchpad_{kind}_ready",
@@ -74,9 +87,16 @@ class ExperimentFabric(fabric.Fabric):
         super().assign(left, right)
 
 
-def generate(document, output, *, power=False):
+def generate(document, output, *, power=False, activity_mask=None):
     """Extend a verified immutable export; ordinary app exports are untouched."""
-    source, base = base_generate(document, Path(output) / "base")
+    try:
+        source, base = base_generate(document, Path(output) / "base")
+    except OSError as error:
+        if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+            raise
+        # Another process atomically published the same complete base bundle.
+        # Retry through the ordinary cache path, including full hash validation.
+        source, base = base_generate(document, Path(output) / "base")
     resolved, geometry = resolve(document)
     # These native options are qualified only by this opt-in power-model suite.
     # They remain unavailable in the normal editor/catalog.
@@ -88,7 +108,7 @@ def generate(document, output, *, power=False):
             native["parameters"]["SUPPORT_POWER_OFF"] = 1
     files = sorted(Path(__file__).parent.glob("*.py"))
     fingerprints = {str(p.relative_to(ROOT)): file_digest(p) for p in files}
-    identity = digest(dict(base_build=base["build_id"], power_model=power,
+    identity = digest(dict(base_build=base["build_id"], power_model=power, activity_mask=activity_mask,
                            experiment_sources=fingerprints))
     target = Path(output) / resolved["name"] / identity
     if target.exists():
@@ -100,12 +120,16 @@ def generate(document, output, *, power=False):
     shutil.copytree(source, target)
     try:
         wrapper, tiles, boundaries = fabric.build(resolved["cluster"], geometry,
-                                                 wrapper=ExperimentFabric())
+                                                 wrapper=ExperimentFabric(activity_mask))
+        if activity_mask is not None:
+            from integrated import apply
+            apply(target, activity_mask)
         manifest = json.loads((target / "manifest.json").read_text())
         manifest.pop("manifest_sha256")
         manifest.pop("generated_rtl_sha256")
         manifest.update(tile_parameter_table=tiles, boundaries=boundaries,
             experiment=dict(schema="mosaic-thesis-adapter-v1", power_model=power,
+                activity_mask=activity_mask,
                 metadata="explicit per-packet native receiver metadata; data remains unmodified",
                 stalls="native output valid/ready are gated together",
                 domains=domains(resolved["cluster"])))
@@ -126,7 +150,9 @@ def generate(document, output, *, power=False):
         verify_bundle(target)
         try:
             target.rename(destination)
-        except FileExistsError:
+        except OSError as error:
+            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
             return destination, verify_bundle(destination)
         return destination, record
     except BaseException:

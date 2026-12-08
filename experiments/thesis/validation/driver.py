@@ -108,6 +108,24 @@ class ExperimentDriver(FabricDriver):
                 peers[f"i_tile_{ident}_{inp}"] = int(value) if value.is_resolvable else 0
         names = list(dict.fromkeys([*sample, *([] if self.reset_active else self.sample_ports)]))
         observed = await super().cycle(peers | (values or {}), names)
+        if not self.reset_active and self.phase in ("kernel", "activity_wait"):
+            for tile in self.tiles:
+                prefix = f"o_thesis_tile_{tile['id']}_activity_"
+                if not hasattr(self.dut, prefix + "clock_open"):
+                    continue
+                clock = observed[prefix + "clock_open"]
+                write = observed[prefix + "previous_write"]
+                operand = observed[prefix + "operands"]
+                counts = self.activity.setdefault(str(tile['id']), dict(
+                    clock_pulses=0, write_events=0, register_writes=0, operand_bit_transitions=0))
+                counts["clock_pulses"] += clock
+                counts["write_events"] += write
+                counts["register_writes"] += clock * write
+                previous = self.activity_previous.get(tile['id'], operand)
+                counts["operand_bit_transitions"] += (previous ^ operand).bit_count()
+                self.activity_previous[tile['id']] = operand
+                self.trace.append(dict(kind="activity", tile=tile['id'], phase=self.phase,
+                    cycle=self.cycles, clock_open=clock, previous_write=write, operands=operand))
         if self.progress_enabled and self.cycles % 1000 == 0:
             self.progress("simulation advancing")
         elif os.getenv("THESIS_DEBUG") and self.cycles % 1000 == 0:

@@ -61,8 +61,8 @@ id = "E1"
 title = "Composition by activity mechanisms"
 contrasts = ["H0/H1/M0/M1", "difference_of_differences"]
 metrics = ["energy_kernel_j", "kernel_time_s", "area"]
-executor = "activity"
-scope = "Common-cell harness only; H/M labels represent 1/4 observed byte lanes, not complete compositions. Integrated E1 remains pending."
+executor = "rtl"
+scope = "Full native H/M grids, identical AXPY inputs, activity masks 000/111. Common-cell harness remains available through --component-activity."
 requires = ["Defined, independently controllable activity profiles", "Common mapped netlists and operating point", "Windowed kernel activity and licensed power analysis"]
 
 [[experiments]]
@@ -70,9 +70,9 @@ id = "E2"
 title = "RTL activity ablations"
 contrasts = ["clock", "operand_isolation", "write_suppression", "continuous/bursty/waiting"]
 metrics = ["resume_cycles", "energy_kernel_j", "kernel_time_s", "area"]
-executor = "activity"
-scope = "Independent common clock/operand/write cells. Full-grid ablations and gate-level equivalence remain pending."
-requires = ["Independent RTL controls for each mechanism; current native suppression is structural", "Gate-level mechanism verification and transaction equivalence"]
+executor = "rtl"
+scope = "Eight independent body-control masks on the native M grid; continuous, bursty and waiting schedules. Mandatory protocol/ownership protection remains enabled."
+requires = ["Gate-level clock mechanism verification", "Validated area and phase-matched power reports"]
 
 [[experiments]]
 id = "E3"
@@ -117,7 +117,7 @@ title = "Mapping criterion"
 contrasts = ["estimated_time/estimated_energy"]
 metrics = ["search_time_s", "candidate_count", "same_selection", "energy_kernel_j", "kernel_time_s"]
 executor = "selection"
-scope = "Partial RTL/model pilot: two profiled legal routes, no calibrated energy mapper or netlist replay."
+scope = "Functional RTL/model procedure: two legal routes and integrated profile 1. Physical calibration and netlist replay remain pending."
 requires = ["Calibrated operation, memory, link and idle costs", "One frozen legal candidate set and search budget", "Execution of both selected mappings on the same netlist"]
 
 [[experiments]]
@@ -126,7 +126,7 @@ title = "Held-out joint evaluation"
 contrasts = ["H1_performance/M1star_energy", "M1star_performance/M1star_energy"]
 metrics = ["mapping_coverage", "energy_kernel_j", "kernel_time_s", "area", "utilization"]
 executor = "selection"
-scope = "Partial RTL/model pilot: all six compositions on AXPY/copy. Full dot/FIR characterization, integrated activity profiles and physical selection remain pending."
+scope = "Functional RTL/model procedure: all six compositions, AXPY/dot/FIR/copy and integrated profile 1. Physical energy calibration and netlist replay remain pending."
 requires = ["Complete characterization energy for all six candidates", "Frozen composition, cost model and mapping rules before reserved cases"]
 
 [[experiments]]

@@ -13,16 +13,17 @@ from pyuvm import uvm_component
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 from cases import ROOT, digest
-from schedule import schedule
+from schedule import schedule, grouping_candidates
 sys.path[:0] = [str(ROOT / "src/val/mosaic_blocks"), str(ROOT / "src/val/lib")]
 from validation.driver import ExperimentDriver
 from bct.model import pack as bct_pack, sources as bct_sources
 from vct.model import pack as vct_pack, sources as vct_sources, payload
 from mst.model import pack as mst_pack, stream_beats
 from tile_shell.model import crc32c
+from validation.kernels import NativeKernels, compute_contexts
 
 
-class ThesisExecutor(uvm_component):
+class ThesisExecutor(NativeKernels, uvm_component):
     def build_phase(self):
         self.bundle = Path(os.environ["THESIS_BUNDLE"])
         self.output = Path(os.environ["THESIS_OUTPUT"])
@@ -41,7 +42,7 @@ class ThesisExecutor(uvm_component):
         self.raise_objection()
         reports = []
         for index, job in enumerate(self.jobs):
-            self.current = dict(status="FAIL", job=job, phase="reset", windows={}, metrics={},
+            self.current = dict(schema="native-functional-v2", status="FAIL", job=job, phase="reset", windows={}, metrics={},
                                 configuration_responses=[], descriptors=[])
             self.case_output = self.output / f"case_{index:02d}"
             self.case_output.mkdir(parents=True, exist_ok=True)
@@ -243,6 +244,9 @@ class ThesisExecutor(uvm_component):
         return [by_position[pos] for pos in found]
 
     async def route(self, source, destination, port=0):
+        previous_phase = self.driver.phase
+        self.driver.phase = "route_configuration"
+        start = self.driver.cycles
         path = self.path(source, destination, self.job.get("route", "short"))
         directions = {(-1, 0): 2, (0, 1): 3, (1, 0): 4, (0, -1): 5}
         selections = {}
@@ -268,6 +272,9 @@ class ThesisExecutor(uvm_component):
         self.driver.trace.append(dict(kind="route", phase=self.driver.phase,
             cycle=self.driver.cycles, source=source, destination=destination, port=port,
             tiles=path, hops=len(path) - 1, selections=selections))
+        self.current["windows"].setdefault("configuration_segments", []).append(
+            self.window(start, self.driver.cycles) | dict(kind="routes"))
+        self.driver.phase = previous_phase
 
     async def adapt(self, ident, port, metadata):
         await self.driver.cycle({f"i_thesis_{ident}_adapt_{port}": 1,
@@ -365,19 +372,35 @@ class ThesisExecutor(uvm_component):
                 return
         raise AssertionError(("Power response timeout", ident, state))
 
-    async def off(self):
+    async def off(self, tiles=None):
         self.driver.phase = "power_off"
-        for ident in self.compute:
-            await self.power(ident, 4)
-        for ident in self.compute:
+        tiles = self.compute if tiles is None else tiles
+        for ident in tiles:
+            if int(getattr(cocotb.top, f"o_tile_{ident}_status_power_state").value) != 4:
+                await self.power(ident, 4)
+        for ident in tiles:
             assert int(getattr(cocotb.top, f"o_tile_{ident}_body_power_enable").value) == 0
             assert int(getattr(cocotb.top, f"o_tile_{ident}_body_isolate").value) == 1
             assert int(getattr(cocotb.top, f"o_tile_{ident}_status_power_state").value) == 4
         self.off_start = self.driver.cycles
 
+    async def activity_pause(self):
+        cycles = {"continuous": 0, "bursty": 16, "waiting": 48}.get(
+            self.job.get("activity_pattern"), 0)
+        if not cycles:
+            return
+        assert not self.driver.pending_outputs, "Activity pause requires drained transactions"
+        self.driver.phase = "activity_wait"
+        start = self.driver.cycles
+        await self.idle(cycles)
+        self.current.setdefault("activity_waits", []).append(self.window(start, self.driver.cycles))
+        self.driver.phase = "kernel"
+
     async def configure(self, case, *, reload=False):
         self.driver.phase = "configuration"
         start = self.driver.cycles
+        self.current.setdefault("context_loads", 0)
+        self.current["context_loads"] += 1
         if not reload:
             self.versions = {}
         monitor = int(self.job.get("monitor", True))
@@ -397,36 +420,17 @@ class ThesisExecutor(uvm_component):
                 image = mst_pack(p, "context", dict(schema=1, package_id=11, allocation=1,
                     loads=1, stores=1, regions=1, terminal=0))
                 self.versions[ident, 0] = await self.program(ident, 0, image)
-            elif ident == self.bct:
-                sources = bct_sources(p)
-                ctx = dict(schema=1, source_a=0, source_b=sources["immediate"], source_c=1,
-                    immediates=case["coefficient"] & ((1 << p["DATA_WIDTH"]) - 1),
-                    fu=0 if self.vct is not None else 2,
-                    opcode=16 if self.vct is not None else 0, signed_a=1, signed_b=1,
-                    output_mask=1, iterations=1, terminal=1, monitor=monitor)
-                for cid in (0, 1):
-                    self.versions[ident, cid] = await self.program(ident, cid, bct_pack(p, ctx))
-                    if reload and cid == 0:
-                        await self.request(ident, "cfg", 3, context=0)
             else:
-                sources = vct_sources(p)
-                for cid, mask in ((0, (1 << p["NUM_LANES"]) - 1), (1, 1),
-                                  (2, (1 << p["NUM_LANES"]) - 1)):
-                    ctx = dict(schema=1, fu=0, opcode=21, signed_mode=1,
-                        format_a=0, format_b=0, format_c=2, result_format=2,
-                        source_a=0, source_b=sources["immediate"], source_c=1,
-                        immediate=payload([case["coefficient"]] * p["NUM_LANES"],
-                                          p["ELEMENT_WIDTH"]),
-                        lane_mask=mask, runtime_tail=mask, tail_mask=1,
-                        output_mask=1, iterations=1, terminal=1, monitor=monitor)
-                    self.versions[ident, cid] = await self.program(ident, cid, vct_pack(p, ctx))
+                for cid, image in compute_contexts(self.tiles[ident]["module"], p, case,
+                                                   self.vct is not None, monitor):
+                    self.versions[ident, cid] = await self.program(ident, cid, image)
                     if reload and cid == 0:
                         await self.request(ident, "cfg", 3, context=0)
             await self.request(ident, "cfg", 3)
             if ident in self.msts:
                 await self.request(ident, "runtime", 1)
                 await self.idle(1, **{f"i_tile_{ident}_completion_ready": 0})
-        window = self.window(start, self.driver.cycles)
+        window = self.window(start, self.driver.cycles) | dict(kind="contexts")
         if not reload:
             self.current["windows"]["configuration"] = window
         self.current["windows"].setdefault("configuration_segments", []).append(window)
@@ -434,6 +438,8 @@ class ThesisExecutor(uvm_component):
     async def execute(self, job):
         self.job = job
         self.driver.backpressure = job["backpressure"]
+        self.driver.activity = {}
+        self.driver.activity_previous = {}
         case = job["case"]
         await self.reset()
         self.compute = [i for i, t in self.tiles.items() if t["module"] in ("bct", "vct")]
@@ -443,6 +449,13 @@ class ThesisExecutor(uvm_component):
         lanes = self.tiles[self.vct]["parameters"]["NUM_LANES"] if self.vct is not None else 1
         self.current["schedule"] = schedule(case, job["policy"], dict(
             bct=self.bct, vct=self.vct, msts=self.msts, lanes=lanes))
+        self.active_compute = [self.bct, *([self.vct] if self.vct is not None else [])]
+        self.power_groups = [self.compute]
+        if job.get("grouping"):
+            selected = next(g for g in grouping_candidates(self.manifest["descriptor"])
+                            if g["criterion"] == job["grouping"])
+            self.power_groups = selected["groups"]
+            self.current["grouping"] = selected | dict(status="RUNNING", crossings=[])
         self.capacity = self.manifest["geometry"]["capacity"]
         initial = bytearray([case["memory"]["sentinel"]] * self.capacity)
         m = case["memory"]
@@ -454,13 +467,27 @@ class ThesisExecutor(uvm_component):
             for index, value in enumerate(case["x"]):
                 initial[m["x_base"] + index] = value & 255
             for index, value in enumerate(case["y"]):
-                start = m["y_base"] + 4 * index
-                initial[start:start + 4] = (value & 0xFFFFFFFF).to_bytes(4, "little")
+                size = 1 if case["workload"] == "dot" else 4
+                start = m["y_base"] + size * index
+                initial[start:start + size] = (value & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
             # Padding is input-only; guards surrounding output must stay untouched.
             for index in range(case["count"], ((case["count"] + lanes - 1) // lanes) * lanes):
                 initial[m["x_base"] + index] = 0
                 start = m["y_base"] + 4 * index
                 initial[start:start + 4] = bytes(4)
+            if case["workload"] == "dot":
+                initial[m["output_base"]:m["output_base"] + 4] = bytes(4)
+                initial[896:900] = bytes(4)
+            elif case["workload"] == "fir":
+                padded = ((case["count"] + lanes - 1) // lanes) * lanes
+                if padded > 64 or len(case["coefficients"]) > 3:
+                    raise ValueError("Native FIR staging supports up to 64 samples and three taps")
+                for tap in range(len(case["coefficients"])):
+                    for index in range(padded):
+                        source = index - tap
+                        initial[m["x_base"] + 64 * tap + index] = (
+                            case["x"][source] & 255 if 0 <= source < case["count"] else 0)
+                initial[m["y_base"]:m["y_base"] + 4 * padded] = bytes(4 * padded)
         await self.provision_memory(initial)
         # Consume the scheduler's decisions; policy names alone never substitute
         # for an executed sequence in the evidence.
@@ -485,7 +512,11 @@ class ThesisExecutor(uvm_component):
             elif command == "wake":
                 self.driver.phase = "wake"
                 self.wake_start = self.driver.cycles
-                for ident in self.compute:
+                needed = set(self.active_compute)
+                wake_tiles = self.compute if not job.get("grouping") else [
+                    i for group in self.power_groups if needed.intersection(group) for i in group]
+                self.current["schedule"]["wake_tiles"] = wake_tiles
+                for ident in wake_tiles:
                     await self.power(ident, 0)
             elif command != "restart_external_operand_contexts":
                 raise AssertionError(f"Unknown schedule action: {command}")
@@ -505,10 +536,19 @@ class ThesisExecutor(uvm_component):
                     destination_stride=m["destination_stride"])
                 await self.submit(self.msts[0], desc)
                 await self.completion(self.msts[0], desc)
+            elif case["workload"] == "dot":
+                await self.dot_kernel(case, lanes)
+            elif case["workload"] == "fir":
+                await self.fir_kernel(case, lanes)
             else:
-                for offset in range(0, case["count"], lanes):
+                offset = 0
+                while offset < case["count"]:
                     active = min(lanes, case["count"] - offset)
+                    active = 1 << (active.bit_length() - 1)
+                    if offset % case["lanes"] == 0:
+                        await self.activity_pause()
                     await self.axpy_group(case, offset, active)
+                    offset += active
                 if job["policy"] == "phase_aware":
                     assert self.current.get("pending_off_rejected")
                     self.driver.phase = "drain"
@@ -517,12 +557,21 @@ class ThesisExecutor(uvm_component):
                     await self.off()
                     self.current["metrics"]["drain_cycles"] = self.driver.cycles - drain_start
             end = self.driver.cycles
-            segments.append(self.window(start, end))
+            # Runtime route loads are configuration, not useful execution.
+            cursor = start
+            for window in self.current["windows"]["configuration_segments"]:
+                a, b = window["start_cycle"], window["end_cycle"]
+                if start <= a < end:
+                    if cursor < a:
+                        segments.append(self.window(cursor, a))
+                    cursor = b
+            if cursor < end:
+                segments.append(self.window(cursor, end))
             await self.readback(case, initial)
         self.current["windows"].update(kernel_segments=segments,
             kernel=segments[0] if len(segments) == 1 else None)
         transfers = [e for e in self.driver.trace if e["kind"] == "transfer"]
-        if case["workload"] == "axpy":
+        if case["workload"] != "copy":
             for ident in (self.bct, *([self.vct] if self.vct is not None else [])):
                 assert any(e["tile"] == ident and e["direction"] == "output" for e in transfers)
         cycles = sum(w["end_cycle"] - w["start_cycle"] for w in segments)
@@ -531,18 +580,18 @@ class ThesisExecutor(uvm_component):
         self.current["metrics"].update(kernel_cycles=cycles, kernel_time_s=cycles * 1e-8,
             verified_outputs=len(case["expected"]) * repetitions,
             committed_bytes=4 * len(case["expected"]) * repetitions, transfers=len(transfers),
-            repetitions=repetitions, reuses=repetitions - len(
-                self.current["windows"]["configuration_segments"]),
+            repetitions=repetitions, reuses=max(0, repetitions - self.current["context_loads"]),
+            context_loads=self.current["context_loads"],
             configuration_cycles=configuration_cycles,
             amortized_configuration_cycles=configuration_cycles / repetitions,
             active_lanes=case["count"] * repetitions if case["workload"] == "axpy" else None,
             masked_lanes=(-case["count"]) % lanes * repetitions if case["workload"] == "axpy" else None)
-        if "monitor" in job:
+        if "monitor" in job or job.get("activity_mask") is not None:
             counters = {}
             for ident in (self.bct, *([self.vct] if self.vct is not None else [])):
                 measured = await self.debug(ident, 0x81)
                 observed = self.transfers(ident, "output")
-                assert measured == (observed if job["monitor"] else 0), (ident, measured, observed)
+                assert measured == (observed if job.get("monitor", True) else 0), (ident, measured, observed)
                 counters[str(ident)] = dict(counter_retirements=measured,
                                            observed_body_retirements=observed)
             self.current["metrics"]["body_counters"] = counters
@@ -555,6 +604,31 @@ class ThesisExecutor(uvm_component):
             e["kind"] == "bank_conflict" and e["phase"] == "kernel" for e in self.driver.trace)
         self.current["metrics"]["route_hops"] = sum(e["hops"] for e in self.driver.trace
                                                     if e["kind"] == "route")
+        if job.get("activity_mask") is not None:
+            measured = self.driver.activity
+            self.current["metrics"].update(activity_by_tile=measured,
+                **{k: sum(t[k] for t in measured.values()) for k in (
+                    "clock_pulses", "write_events", "register_writes", "operand_bit_transitions")})
+            self.current["metrics"]["activity_wait_cycles"] = sum(
+                w["end_cycle"] - w["start_cycle"] for w in self.current.get("activity_waits", []))
+            waits = self.current.get("activity_waits", [])
+            resumed = []
+            for w in waits:
+                first = next((e["cycle"] for e in transfers if e["direction"] == "input" and
+                    e["tile"] in self.active_compute and e["cycle"] >= w["end_cycle"]), None)
+                assert first is not None, "No accepted work after activity wait"
+                resumed.append(first - w["end_cycle"])
+            self.current["metrics"]["resume_cycles"] = resumed
+        if job.get("grouping"):
+            membership = {i: index for index, group in enumerate(self.power_groups) for i in group}
+            routes = [e for e in self.driver.trace if e["kind"] == "route"]
+            self.current["grouping"].update(status="PASS", crossings=[
+                dict(source=e["source"], destination=e["destination"], tiles=e["tiles"],
+                     group_sequence=[membership.get(i, "always_on") for i in e["tiles"]])
+                for e in routes])
+            self.current["metrics"].update(grouping=job["grouping"], power_groups=self.power_groups,
+                group_crossings=self.current["grouping"]["crossings"],
+                group_wake_tiles=self.current["schedule"].get("wake_tiles", []))
         if job["policy"] == "phase_aware":
             if case["workload"] == "copy":
                 assert all(int(getattr(cocotb.top, f"o_tile_{i}_body_power_enable").value) == 0
@@ -605,6 +679,9 @@ class ThesisExecutor(uvm_component):
                                                    if case["workload"] == "copy" else 4)
             expected_memory[address:address + 4] = value.to_bytes(4, "little")
             observed.append(int.from_bytes(actual[address:address + 4], "little"))
+        # Dot's partial sum is an intentional scratch write, checked separately.
+        if case["workload"] == "dot":
+            expected_memory[896:900] = self.dot_last_partial.to_bytes(4, "little")
         self.current.update(expected=case["expected"], observed=observed,
             memory_sha256=dict(expected=digest(list(expected_memory)), actual=digest(list(actual))))
         assert actual == expected_memory, ("SRAM result/guard mismatch",
@@ -612,11 +689,13 @@ class ThesisExecutor(uvm_component):
         assert not self.driver.pending_outputs, self.driver.pending_outputs
         self.current.setdefault("verified_repetitions", []).append(observed)
 
-    async def axpy_group(self, case, offset, active):
+    async def axpy_group(self, case, offset, active, context=None):
         bct, vct = self.bct, self.vct
         group = self.packet_index
         bcid = group % 2
         cid = (1 if active == 1 else (0, 2)[group % 2]) if vct is not None else 0
+        if context is not None:
+            bcid = cid = context
         for ident in (bct, *([vct] if vct is not None else [])):
             await self.idle(1, **{f"i_thesis_tile_{ident}_stall": 1})
             await self.request(ident, "cfg", 3, context=cid if ident == vct else bcid)

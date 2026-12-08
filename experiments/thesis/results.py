@@ -21,6 +21,9 @@ FIELDS += ("timeline",)
 FIELDS += ("average_power_w", "power_analysis")
 FIELDS += ("scope", "selection_role", "selection_status", "selection_scope",
            "clock_pulses", "write_events", "register_writes", "operand_bit_transitions")
+FIELDS += ("activity_by_tile", "activity_wait_cycles", "resume_cycles")
+FIELDS += ("grouping", "power_groups", "group_wake_tiles", "group_crossings")
+FIELDS += ("tile_positions", "workload_count", "expected_outputs", "transfers")
 
 
 def finite(value, name, *, positive=False):
@@ -106,6 +109,7 @@ def select_composition(baseline, candidates, expected_cases):
 def collect(root):
     root = Path(root)
     rows = []
+    verified_bundles = set()
     for path in sorted(root.glob("runs/*/*/summary.json")):
         summary = json.loads(path.read_text())
         status = summary["status"]
@@ -141,7 +145,10 @@ def collect(root):
                     from activity import validate
                     validate(raw)
                 else:
-                    verify_bundle(summary["artifacts"]["bundle"])
+                    bundle_key = summary["artifacts"]["bundle"]
+                    if bundle_key not in verified_bundles:
+                        verify_bundle(bundle_key)
+                        verified_bundles.add(bundle_key)
                     if raw["memory_sha256"]["actual"] != raw["memory_sha256"]["expected"]:
                         raise ValueError("SRAM/sentinel image mismatch")
                     if raw["job"]["case"]["input_sha256"] != summary["input_sha256"]:
@@ -150,8 +157,16 @@ def collect(root):
                     if json.loads((bundle / "generation.json").read_text())["build_id"] != summary["build_id"]:
                         raise ValueError("Hardware bundle differs from the run identity")
                     from packets import validate
-                    validate(json.loads((bundle / "manifest.json").read_text()), raw,
-                             json.loads(Path(summary["artifacts"]["trace"]).read_text()))
+                    manifest = json.loads((bundle / "manifest.json").read_text())
+                    tiles = manifest["descriptor"]["tiles"]
+                    row.update(tile_positions={kind.lower(): [[t["row"], t["col"]] for t in tiles
+                                               if t["class"] == kind] for kind in ("BCT", "VCT", "MST")},
+                        workload_count=raw["job"]["case"]["count"],
+                        expected_outputs=len(raw["expected"]) * raw["job"].get("repetitions", 1))
+                    trace = json.loads(Path(summary["artifacts"]["trace"]).read_text())
+                    validate(manifest, raw, trace)
+                    from integrated import validate_evidence
+                    validate_evidence(manifest, raw, trace)
                 for key in FIELDS:
                     if key in raw["metrics"]:
                         row[key] = raw["metrics"][key]
@@ -202,9 +217,9 @@ def collect(root):
         "phase-matched gate-level power report. Missing measurements remain empty.", ""]
     for title, columns in (
         ("Composition and integration", ("experiment", "case_id", "variant", "scope", "bct", "vct", "mst",
-            "scratchpad_bytes", "data_width", "contrast", "rtl_status",
-            "verified_outputs", "kernel_cycles", "report_path")),
-        ("Component activity (not physical power)", ("experiment", "case_id", "variant", "scope",
+            "tile_positions", "scratchpad_bytes", "data_width", "metadata_width", "workload_count", "contrast", "rtl_status",
+            "verified_outputs", "expected_outputs", "transfers", "kernel_cycles", "report_path")),
+        ("RTL activity (not physical power)", ("experiment", "case_id", "variant", "scope",
             "rtl_status", "clock_pulses", "write_events", "register_writes", "operand_bit_transitions", "report_path")),
         ("Selection pilots", ("experiment", "case_id", "variant", "selection_role",
             "selection_status", "selection_scope", "report_path")),
@@ -219,7 +234,7 @@ def collect(root):
         lines += [f"## {title}", "", "| " + " | ".join(columns) + " |",
                   "| " + " | ".join("---" for _ in columns) + " |"]
         for row in rows:
-            if title.startswith("Component activity") and row.get("scope") != "common_activity":
+            if title.startswith("RTL activity") and row.get("clock_pulses") is None:
                 continue
             if title == "Selection pilots" and row["experiment"] not in ("E8", "E9"):
                 continue

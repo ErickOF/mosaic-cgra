@@ -69,7 +69,9 @@ class CampaignTests(unittest.TestCase):
 
     def test_domain_reference_uses_same_work(self):
         jobs = scenarios("D0")
-        self.assertEqual(len(jobs), 4)
+        self.assertEqual(len(jobs), 8)
+        self.assertEqual({j["grouping"] for j in jobs if "grouping" in j},
+                         {"resource_proximity", "simultaneous_dependencies"})
         for a, b in ((jobs[0], jobs[1]), (jobs[2], jobs[3])):
             self.assertEqual(a["case"], b["case"])
             self.assertNotEqual(a["policy"], b["policy"])

@@ -20,8 +20,8 @@ def domains(descriptor):
 def grouping_candidates(descriptor):
     """Two frozen grouping rules on the same composition, not VCT-count changes.
 
-    These are grouping descriptors only. Energy/UPF evaluation of their separate
-    group controls is pending and cannot inherit D0's aggregate-domain result.
+    D0 jobs execute each criterion with independent group wake decisions. The
+    descriptors alone do not certify execution; functional.json records it.
     """
     compute = [t for t in descriptor["tiles"] if t["class"] in ("BCT", "VCT")]
     msts = [t for t in descriptor["tiles"] if t["class"] == "MST"]
@@ -54,7 +54,7 @@ def schedule(case, policy, mapping):
         if policy == "phase_aware":
             actions += [dict(action="wake", domain="compute"),
                         dict(action="restart_external_operand_contexts", domain="compute")]
-        actions.append(dict(action="execute_axpy", domain="compute",
+        actions.append(dict(action="execute_" + case["workload"], domain="compute",
             pending_off_probe=policy == "phase_aware"))
     actions.append(dict(action="verify_committed_output", domain="always_on"))
     return dict(policy=policy, decision_mode="offline_phase_schedule_v1",

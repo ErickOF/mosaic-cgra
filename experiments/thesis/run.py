@@ -1,6 +1,7 @@
 """Plan, execute and collect the thesis experiment campaign (Python/PyUVM only)."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -10,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from cases import ROOT, architecture, campaign, digest, scenarios, workload
+from cases import ROOT, architecture, campaign, digest, manifest_lanes, scenarios, workload
 from bundle import generate
 from results import collect
 from schedule import grouping_candidates
@@ -24,8 +25,12 @@ from mosaic_uvm.process import run_logged
 
 
 def save(path, value):
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(json.dumps(value, indent=2) + "\n")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".record-", delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.replace(path)
 
 
 def vcs_version(output):
@@ -114,6 +119,10 @@ def plan(output):
         for family, settings in config["workloads"].items()
         for role, key in (("characterization", "characterization_sizes"),
                           ("reserved", "reserved_sizes")) for count in settings[key]]
+    frozen = {case["input_sha256"]: case for case in cases}
+    for experiment in ("E0", "D0", "E1", "E2", "E3", "E4", "E5", "E6", "E7"):
+        frozen.update({job["case"]["input_sha256"]: job["case"] for job in scenarios(experiment)})
+    cases = sorted(frozen.values(), key=lambda c: (c["case_id"], c["input_sha256"]))
     record = dict(schema=config["schema"], provenance=provenance(), variants=records,
         cases=cases, experiments=config["experiments"],
         tools={name: shutil.which(name) for name in ("iverilog", "vvp", "vcs", "dc_shell", "pt_shell")},
@@ -129,6 +138,9 @@ def summary(experiment, variant, job, record, bundle, origin):
     manifest = json.loads((bundle / "manifest.json").read_text())
     tiles = manifest["descriptor"]["tiles"]
     return dict(experiment=experiment, case_id=case["case_id"], workload=case["workload"],
+        workload_count=case["count"], expected_outputs=len(case["expected"]) * job.get("repetitions", 1),
+        tile_positions={kind.lower(): [[t["row"], t["col"]] for t in tiles if t["class"] == kind]
+                        for kind in ("BCT", "VCT", "MST")},
         case_role=case["case_role"], variant=variant, policy=job["policy"],
         build_id=record["build_id"], git_revision=origin["git_revision"], seed=case["seed"],
         input_sha256=case["input_sha256"], numeric_contract={k: case[k] for k in (
@@ -158,8 +170,11 @@ def execute_batch(args, output, experiment, variant, jobs, origin, *, activity=F
     bundle = None
     record = None
     if not activity:
+        masks = {job.get("activity_mask") for job in jobs}
+        if len(masks) != 1:
+            raise ValueError("Each immutable native bundle needs one activity mask")
         bundle, record = generate(architecture(variant), output / "bundles",
-                                  power=experiment == "D0")
+                                  power=experiment == "D0", activity_mask=masks.pop())
     from activity import summary as activity_summary
 
     failures = 0
@@ -229,7 +244,8 @@ def execute_batch(args, output, experiment, variant, jobs, origin, *, activity=F
                 for name, file in row["artifacts"].items() if Path(file).is_file()}
             row.update(simulator=args.sim, wall_time_s=time.monotonic() - started,
                 reproduce=f"make thesis-run SIM={args.sim} THESIS_ARGS='--experiment "
-                          f"{experiment} --variant {variant}'")
+                          f"{experiment} --variant {variant}"
+                          f"{' --component-activity' if activity else ''}'")
             save(path / "summary.json", row)
         if not passed:
             failures += 1
@@ -285,7 +301,7 @@ def run(args, output):
         if experiment in ("E8", "E9"):
             failures += not run_selection(args, output, experiment, origin, execute_batch)
             continue
-        if experiment in ("E1", "E2"):
+        if experiment in ("E1", "E2") and getattr(args, "component_activity", False):
             jobs = activity_jobs(experiment, args.variant)
             if args.case:
                 jobs = [job for job in jobs if job["case_id"] in args.case]
@@ -296,13 +312,21 @@ def run(args, output):
             if not jobs:
                 raise ValueError(f"No matching runnable cases for {experiment}")
             continue
-        variants = args.variant or (["H", "M"] if experiment == "E0" else ["M"])
+        variants = args.variant or (["H", "M"] if experiment in ("E0", "E1") else ["M"])
+        tasks = []
         for variant in variants:
-            jobs = scenarios(experiment, lanes=4)
+            jobs = scenarios(experiment, lanes=manifest_lanes(variant))
             if args.case:
                 jobs = [job for job in jobs if job["case"]["case_id"] in args.case]
-            _, passed = execute_batch(args, output, experiment, variant, jobs, origin)
-            failures += not passed
+            if not jobs:
+                raise ValueError(f"No matching runnable cases for {experiment}/{variant}")
+            for mask in dict.fromkeys(job.get("activity_mask") for job in jobs):
+                tasks.append((variant, [job for job in jobs if job.get("activity_mask") == mask]))
+        def execute(task):
+            variant, jobs = task
+            return execute_batch(args, output, experiment, variant, jobs, origin)[1]
+        with ThreadPoolExecutor(max_workers=getattr(args, "jobs", 1)) as pool:
+            failures += sum(not passed for passed in pool.map(execute, tasks))
     collect(output)
     print(f"Reports: {output / 'thesis-summary.md'}", flush=True)
     return int(bool(failures))
@@ -324,9 +348,14 @@ def main():
         f"M{n}_{p}" for n in (2, 4, 6) for p in ("near", "far"))))
     parser.add_argument("--case", action="append")
     parser.add_argument("--all", action="store_true", help="Run all available simulation scenarios")
+    parser.add_argument("--component-activity", action="store_true",
+                        help="Run the auxiliary common-cell E1/E2 harness instead of the native grid")
+    parser.add_argument("--jobs", type=int, default=1, help="Concurrent independent RTL batches; default 1 for license limits")
     parser.add_argument("--estimate-model", type=Path,
                         help="Architectural cost model for E8/E9; never physical power evidence")
     args = parser.parse_args()
+    if not 1 <= args.jobs <= 8:
+        parser.error("--jobs must be between 1 and 8")
     args.sim_bin_dir = simulator_bin_dir(args.sim, args.sim_bin_dir)
     if campaign()["clock_period_ns"] != 10:
         parser.error("The portable native driver uses a 10 ns reference period")
