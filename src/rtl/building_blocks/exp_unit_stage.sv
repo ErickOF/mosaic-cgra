@@ -50,6 +50,7 @@ module exp_unit_stage #(
     fifo #(.DATA_WIDTH(C_BITS), .DEPTH(1), .ASYNC_RESET(ASYNC_RESET)) u_control (
         .i_clk(i_clk),
         .i_rstb(i_rstb),
+        .i_flush(1'b0),
         .i_valid(i_enable && i_valid &&!i_flush),
         .o_ready(o_ready),
         .i_data(control_input),
@@ -60,7 +61,8 @@ module exp_unit_stage #(
         .o_empty(unused_empty),
         .o_almost_full(unused_almost_full),
         .o_almost_empty(unused_almost_empty),
-        .o_occupancy(unused_occupancy)
+        .o_occupancy(unused_occupancy),
+        .o_error()
     );
 
     dff #(.WIDTH(D_BITS)) u_arithmetic (

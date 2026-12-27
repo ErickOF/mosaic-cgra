@@ -16,6 +16,7 @@ class RegisterFileCoverage(CoverageCollector):
         self.initialization, self.patterns, self.walking, self.ignored = set(), set(), set(), set()
         self.four_state, self.transitions, self.observations = set(), Counter(), Counter()
         self.random_transactions = self.edges = self.no_edge_writes = 0
+        self.bank_reads = set()
 
     def record_writes(self, observation, model):
         c, p = self.config, observation.ports
@@ -57,6 +58,14 @@ class RegisterFileCoverage(CoverageCollector):
                     self.four_state.update((r, state) for state in 'xz' if state in word)
                 if item.edge:
                     self.relations.update((r, w, 'same' if value == target else 'different') for w, target, _ in writes)
+        if c.organization == 3:
+            settling = model.settling(p)
+            self.bank_reads.update(('settling' if settling[r] else 'steady', r)
+                                   for r in range(c.read_ports) if re & (1 << r))
+        if c.organization == 1:
+            conflicts = model.conflicts(p)
+            self.bank_reads.update(('conflict' if conflicts[r] else 'served', r)
+                                   for r in range(c.read_ports) if re & (1 << r))
         self.read_pairs.update((a, b, 'same' if addresses[a] == addresses[b] else 'different')
             for a, b in combinations(range(c.read_ports), 2) if re & (1 << a) and re & (1 << b))
         for kind, count, width in (('read_address', c.read_ports, c.address_width),
@@ -91,6 +100,10 @@ class RegisterFileCoverage(CoverageCollector):
                 (('read_address', c.read_ports, c.address_width), ('write_address', c.write_ports, c.address_width),
                  ('write_data', c.write_ports, c.width)) for port in range(count) for bit in range(width) for state in 'xz'}) <= self.ignored,
             active_writes_without_edge_hold=self.no_edge_writes > 0,
+            bank_conflict_and_service=(not (c.organization == 1 and c.read_ports > 1 and c.depth > c.banks)
+                or {('served', 0), ('conflict', c.read_ports - 1)} <= self.bank_reads),
+            sync_read_settling_and_steady=(c.organization != 3
+                or set(product(('settling', 'steady'), range(c.read_ports))) <= self.bank_reads),
             randomized_campaign=self.random_transactions == c.random_cycles,
             all_sampling_stages=(self.observations['pre'] == self.observations['post'] == self.observations['held']
                 and self.observations['edge'] == self.edges and self.edges > 0))

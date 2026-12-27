@@ -92,6 +92,8 @@ module noc_router_mesh_tb #(
     output wire [NN*5*NUM_VCS*2-1:0] o_output_credit_count,
     output wire [NN*5-1:0] o_input_packet_locked,
     output wire [NN*5-1:0] o_output_packet_locked,
+    output wire [NN*5-1:0] o_link_stuck,
+    output wire [NN-1:0] o_event_link_stuck,
     output wire o_idle,
     output wire o_quiescent,
     output wire o_drain_done,
@@ -151,6 +153,7 @@ module noc_router_mesh_tb #(
         text += f'    wire [5*{w}-1:0] out_{name}[NN];\n'
     for name in EVENTS:
         text += f'    wire [4:0] event_{name}[NN];\n'
+    text += '    wire [4:0] event_link_stuck[NN];\n'
     text += """    for (genvar n = 0; n < NN; n ++ ) begin : g_node
         localparam int X = n % MESH_X;
         localparam int Y = n / MESH_X;
@@ -180,6 +183,7 @@ module noc_router_mesh_tb #(
             .o_output_credit_count(o_output_credit_count[n*5*NUM_VCS*2+:5*NUM_VCS*2]),
             .o_input_packet_locked(o_input_packet_locked[n*5+:5]),
             .o_output_packet_locked(o_output_packet_locked[n*5+:5]),
+            .o_link_stuck(o_link_stuck[n*5+:5]), .o_event_link_stuck(event_link_stuck[n]),
             .o_idle(idle[n]), .o_quiescent(quiescent[n]), .o_drain_done(drain_done[n]),
             .o_flushed(flushed[n]), .o_error(error_flag[n]), .o_error_code(error_code[n]),
             .o_fatal_error(fatal[n]),
@@ -195,6 +199,7 @@ module noc_router_mesh_tb #(
             else f'(|event_{name}[n])'
         )
         text += f'        assign o_event_{name}[n] = {value};\n'
+    text += '        assign o_event_link_stuck[n] = (|event_link_stuck[n]);\n'
     text += """        assign in_valid[n][0] = i_in_valid[n];
         assign o_in_ready[n] = in_ready[n][0];
         assign in_parity[n][0] = i_in_parity[n];

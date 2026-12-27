@@ -5,6 +5,9 @@
 module reciprocal_unit_newton #(
     parameter int WIDTH = 24,
     parameter int FRACTION = 20,
+    // Significant operand bits. Values with higher bits set are reported bad.
+    parameter int A_BITS = WIDTH,
+    parameter int B_BITS = WIDTH,
     localparam int PRODUCT = 2 * WIDTH,
     localparam int ROUND_WIDTH = PRODUCT + 1,
     localparam int SHIFT = $clog2(ROUND_WIDTH + 1)
@@ -19,27 +22,38 @@ module reciprocal_unit_newton #(
     output wire o_inexact,
     output wire o_bad
 );
-    wire unused_valid;
-    wire unused_signed;
-    wire unused_zero;
-    wire unused_negative;
     wire [PRODUCT-1:0] product;
 
-    multiplier #(.OPERAND_WIDTH(WIDTH), .LATENCY(0)) u_multiply (
-        .i_clk(1'b0),
-        .i_rstb(1'b1),
-        .i_clock_enable(1'b1),
-        .i_valid(i_enable),
-        .i_operand_a(i_second ? i_estimate : i_normalized),
-        .i_operand_b(i_second ? i_correction : i_estimate),
-        .i_signed_a(1'b0),
-        .i_signed_b(1'b0),
-        .o_valid(unused_valid),
-        .o_product(product),
-        .o_product_signed(unused_signed),
-        .o_zero(unused_zero),
-        .o_negative(unused_negative)
+    wire [WIDTH-1:0] operand_a = i_second ? i_estimate : i_normalized;
+    wire [WIDTH-1:0] operand_b = i_second ? i_correction : i_estimate;
+    wire [A_BITS-1:0] isolated_a;
+    wire [B_BITS-1:0] isolated_b;
+    wire operand_wide;
+
+    if (A_BITS < WIDTH && B_BITS < WIDTH) begin : g_both_wide
+        assign operand_wide = (|operand_a[WIDTH-1:A_BITS]) || (|operand_b[WIDTH-1:B_BITS]);
+    end else if (A_BITS < WIDTH) begin : g_a_wide
+        assign operand_wide = |operand_a[WIDTH-1:A_BITS];
+    end else if (B_BITS < WIDTH) begin : g_b_wide
+        assign operand_wide = |operand_b[WIDTH-1:B_BITS];
+    end else begin : g_full
+        assign operand_wide = 1'b0;
+    end
+
+    operand_isolation #(.WIDTH(A_BITS)) u_isolate_a (
+        .i_data(operand_a[A_BITS-1:0]),
+        .i_isolate(!i_enable),
+        .o_data(isolated_a)
     );
+
+    operand_isolation #(.WIDTH(B_BITS)) u_isolate_b (
+        .i_data(operand_b[B_BITS-1:0]),
+        .i_isolate(!i_enable),
+        .o_data(isolated_b)
+    );
+
+    assign product = PRODUCT'(isolated_a) * PRODUCT'(isolated_b);
+
 
     wire [ROUND_WIDTH-1:0] rounded;
     polynomial_unit_round #(.WIDTH(ROUND_WIDTH), .SHIFT_WIDTH(SHIFT)) u_round (
@@ -82,7 +96,7 @@ module reciprocal_unit_newton #(
 
     wire too_large = (|rounded[ROUND_WIDTH-1:WIDTH]) !== 1'b0;
     wire bad_correction = borrow || difference[WIDTH];
-    assign o_bad = i_enable && (too_large || (!i_second && bad_correction));
+    assign o_bad = i_enable && (too_large || operand_wide || (!i_second && bad_correction));
     assign o_value = !i_enable ? '0 : o_bad ? {WIDTH{1'b1}} :
         i_second ? rounded[WIDTH-1:0] : difference[WIDTH-1:0];
 endmodule

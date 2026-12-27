@@ -85,7 +85,10 @@ package tile_shell_pkg;
         SHELL_ERR_VERSION = 8'd18,
         SHELL_ERR_COMPLETION = 8'd19,
         SHELL_ERR_POWER = 8'd20,
-        SHELL_ERR_POWER_LOSS = 8'd21
+        SHELL_ERR_POWER_LOSS = 8'd21,
+        // Spec 8.15: blocked elastic channel and tile disable after persistent errors.
+        SHELL_ERR_TIMEOUT = 8'd22,
+        SHELL_ERR_DISABLED = 8'd23
     } shell_error_t;
     typedef enum logic [2:0] {
         ERROR_SOURCE_CONFIGURATION = 3'd0,

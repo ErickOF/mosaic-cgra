@@ -5,7 +5,15 @@ module array_control #(
     parameter NUM_CLUSTERS = 2,
     parameter TIMEOUT_CYCLES = 65535,
     parameter logic [255:0] ARCHITECTURE_HASH = '0,
+    // Whole-cluster resizing (grow/shrink before configuration) and cold migration
+    // (allocate destination, then release source). Both default to rejected.
+    parameter ENABLE_RESIZING = 0,
+    parameter ENABLE_MIGRATION = 0,
     localparam bit VALID = ((NUM_CLUSTERS >= 1 && NUM_CLUSTERS <= 4) === 1'b1) &&
+        (((^ENABLE_RESIZING == 1'b0) || (^ENABLE_RESIZING == 1'b1)) === 1'b1) &&
+        (((^ENABLE_MIGRATION == 1'b0) || (^ENABLE_MIGRATION == 1'b1)) === 1'b1) &&
+        ((ENABLE_RESIZING == 0 || ENABLE_RESIZING == 1) === 1'b1) &&
+        ((ENABLE_MIGRATION == 0 || ENABLE_MIGRATION == 1) === 1'b1) &&
         (((^NUM_CLUSTERS == 1'b0) || (^NUM_CLUSTERS == 1'b1)) === 1'b1) && (((^ARCHITECTURE_HASH == 1'b0) || (^ARCHITECTURE_HASH == 1'b1)) === 1'b1) &&
         ((TIMEOUT_CYCLES >= 16) === 1'b1) &&
         ((64'(TIMEOUT_CYCLES) <= 64'hffffff) === 1'b1),
@@ -85,6 +93,9 @@ module array_control #(
 );
     import array_pkg::*;
 
+    localparam logic [2:0] CMP_NONE = 3'd0, CMP_MIGRATE_ALLOCATE = 3'd1, CMP_MIGRATE_RELEASE = 3'd2,
+        CMP_GROW = 3'd3, CMP_SHRINK = 3'd4;
+
     if (!VALID) begin : g_invalid
         array_control_parameters_must_be_valid invalid_parameters ();
     end else begin : g_control
@@ -122,6 +133,8 @@ module array_control #(
             logic [7:0] first_error;
             logic [3:0] response_state;
             logic rollback;
+            logic [2:0] compound;
+            logic [N-1:0] aux_mask;
         } state_t;
 
         state_t q;
@@ -156,6 +169,7 @@ module array_control #(
         logic [N*3-1:0] next_stage;
         wire [N-1:0] stored_target = q.target;
         logic [N-1:0] next_target;
+        wire [N-1:0] stored_aux = q.aux_mask;
         wire [N*96-1:0] stored_versions = q.versions;
         logic [N*96-1:0] next_versions;
         wire bad;
@@ -177,8 +191,16 @@ module array_control #(
             i_event_error === 1'b0 && i_network_error === 1'b0;
         wire fire = i_runtime_valid === 1'b1 && o_runtime_ready;
         logic [7:0] request_error;
+        logic [7:0] adaptive_error;
+        logic [N-1:0] src_group;
+        logic src_found;
+        int src_leader;
+        int copy_leader;
+        logic [N-1:0] copy_mask;
         logic [N-1:0] new_ack;
         logic [N-1:0] new_success;
+        wire allocating = q.command == ARRAY_ALLOCATE || q.compound == CMP_MIGRATE_ALLOCATE ||
+            q.compound == CMP_GROW;
         logic [N-1:0] terminals;
         logic [N-1:0] group_mask;
         logic [3:0] aggregate;
@@ -298,6 +320,60 @@ module array_control #(
             end
         end
 
+        function automatic int popcount(input logic [N-1:0] mask);
+            popcount = 0;
+            for (int c = 0; c < N; c++) if (mask[c]) popcount++;
+        endfunction
+
+        // Source allocation of a resize or migration request (identified by owner/kernel)
+        // and the complete validation of the cold relocation rules.
+        always @* begin
+            adaptive_error = ARRAY_OK;
+            src_found = 1'b0;
+            src_leader = 0;
+            for (int c = N-1; c >= 0; c--) begin
+                if (stored_allocated[c] && stored_owner[c*16+:16] == i_runtime_owner_id &&
+                    stored_kernel[c*16+:16] == i_runtime_kernel_id) begin
+                    src_found = 1'b1;
+                    src_leader = c;
+                end
+            end
+            src_group = src_found ? stored_groups[src_leader*N+:N] : '0;
+
+            if (!src_found) adaptive_error = ARRAY_ERR_OWNER;
+            else if (stored_package_id[src_leader*32+:32] != i_runtime_array_package_id)
+                adaptive_error = ARRAY_ERR_PACKAGE;
+            else if (stored_generation[src_leader*16+:16] != i_runtime_allocation_generation)
+                adaptive_error = ARRAY_ERR_GENERATION;
+            else if (stored_epoch[src_leader*8+:8] != i_runtime_execution_epoch)
+                adaptive_error = ARRAY_ERR_EPOCH;
+            else if ((stored_fatal & src_group) != 0 || (stored_running & src_group) != 0 ||
+                (i_cluster_quiescent & src_group) != src_group || i_network_idle !== 1'b1 ||
+                i_events_empty !== 1'b1)
+                adaptive_error = ARRAY_ERR_STATE;
+            else if (i_runtime_command == ARRAY_MIGRATE) begin
+                if ((i_runtime_cluster_mask & (stored_allocated | stored_fatal)) != 0 || &q.serial ||
+                    popcount(i_runtime_cluster_mask) != popcount(src_group))
+                    adaptive_error = ARRAY_ERR_RESOURCE;
+            end else begin
+                if (i_runtime_cluster_mask == src_group) adaptive_error = ARRAY_ERR_RESOURCE;
+                else begin
+                    for (int c = 0; c < N; c++)
+                        if (src_group[c] && stored_stage[c*3+:3] != ARRAY_CLUSTER_ALLOCATED)
+                            adaptive_error = ARRAY_ERR_STATE;
+
+                    if (adaptive_error == ARRAY_OK) begin
+                        if ((i_runtime_cluster_mask & src_group) == src_group) begin
+                            if ((i_runtime_cluster_mask & ~src_group &
+                                (stored_allocated | stored_fatal)) != 0)
+                                adaptive_error = ARRAY_ERR_RESOURCE;
+                        end else if ((i_runtime_cluster_mask & ~src_group) != 0)
+                            adaptive_error = ARRAY_ERR_RESOURCE;
+                    end
+                end
+            end
+        end
+
         always @* begin
             request_error = ARRAY_OK;
 
@@ -307,10 +383,13 @@ module array_control #(
                 request_error = ARRAY_ERR_PACKAGE;
             else if (i_runtime_flags != 0 || i_runtime_mapping_variant != 0 ||
                 i_runtime_qos_profile != 0 || i_runtime_power_profile != 0 ||
-                i_runtime_command == ARRAY_RESIZE || i_runtime_command == ARRAY_MIGRATE ||
+                (i_runtime_command == ARRAY_RESIZE && ENABLE_RESIZING == 0) ||
+                (i_runtime_command == ARRAY_MIGRATE && ENABLE_MIGRATION == 0) ||
                 i_runtime_command == ARRAY_POWER_REQUEST)
                 request_error = ARRAY_ERR_UNSUPPORTED;
             else if (i_runtime_cluster_mask == 0) request_error = ARRAY_ERR_RESOURCE;
+            else if (i_runtime_command == ARRAY_RESIZE || i_runtime_command == ARRAY_MIGRATE)
+                request_error = adaptive_error;
             else if (i_runtime_command == ARRAY_ALLOCATE) begin
                 if ((stored_allocated & i_runtime_cluster_mask) != 0 || &q.serial ||
                     (stored_fatal & i_runtime_cluster_mask) != 0)
@@ -436,6 +515,8 @@ module array_control #(
                 n.sent = '0;
                 n.succeeded = '0;
                 n.rollback = 1'b0;
+                n.compound = CMP_NONE;
+                n.aux_mask = '0;
 
                 if (request_error == ARRAY_OK && i_runtime_command != ARRAY_QUERY) begin
                     n.response = 1'b0;
@@ -451,6 +532,24 @@ module array_control #(
                         ARRAY_DRAIN: n.native_command = 7;
                         ARRAY_ABORT: n.native_command = 8;
                         ARRAY_RELEASE: n.native_command = 9;
+                        ARRAY_MIGRATE: begin
+                            n.native_command = 1;
+                            n.compound = CMP_MIGRATE_ALLOCATE;
+                            n.aux_mask = src_group;
+                        end
+                        ARRAY_RESIZE: begin
+                            n.aux_mask = i_runtime_cluster_mask;
+
+                            if ((i_runtime_cluster_mask & src_group) == src_group) begin
+                                n.native_command = 1;
+                                n.compound = CMP_GROW;
+                                next_target = i_runtime_cluster_mask & ~src_group;
+                            end else begin
+                                n.native_command = 9;
+                                n.compound = CMP_SHRINK;
+                                next_target = src_group & ~i_runtime_cluster_mask;
+                            end
+                        end
                         ARRAY_CLEAR_ERROR: n.native_command = 10;
                         ARRAY_COUNTER_SNAPSHOT: n.native_command = 11;
                         default: begin
@@ -461,7 +560,7 @@ module array_control #(
 
                     for (int c = 0; c < N; c++) begin
                         if (i_runtime_cluster_mask[c]) begin
-                            if (i_runtime_command == ARRAY_ALLOCATE) begin
+                            if (i_runtime_command == ARRAY_ALLOCATE || i_runtime_command == ARRAY_MIGRATE) begin
                                 next_owner[c*16+:16] = i_runtime_owner_id;
                                 next_kernel[c*16+:16] = i_runtime_kernel_id;
                                 next_package_id[c*32+:32] = i_runtime_array_package_id;
@@ -484,6 +583,17 @@ module array_control #(
                                 next_reported[c] = 1'b0;
                             end
                         end
+                    end
+                end
+            end
+
+            if (fire && request_error == ARRAY_OK && i_runtime_command == ARRAY_RESIZE &&
+                (i_runtime_cluster_mask & src_group) == src_group) begin
+                for (int c = 0; c < N; c++) begin
+                    if (i_runtime_cluster_mask[c] && !src_group[c]) begin
+                        next_owner[c*16+:16] = i_runtime_owner_id;
+                        next_kernel[c*16+:16] = i_runtime_kernel_id;
+                        next_package_id[c*32+:32] = i_runtime_array_package_id;
                     end
                 end
             end
@@ -541,7 +651,7 @@ module array_control #(
                     n.phase = ARRAY_PHASE_IDLE;
                     n.response = 1'b1;
 
-                    if (n.error_code != 0 && q.command == ARRAY_ALLOCATE && !q.rollback &&
+                    if (n.error_code != 0 && allocating && !q.rollback &&
                         new_success != 0) begin
                         next_target = new_success;
                         n.native_command = 9;
@@ -553,7 +663,58 @@ module array_control #(
                     end else if (q.rollback) begin
                         if (new_success != stored_target) next_fatal = next_fatal | stored_target;
                     end else if (n.error_code != 0) begin
-                        if (q.command != ARRAY_ALLOCATE) next_fatal = next_fatal | stored_target;
+                        if (!allocating) next_fatal = next_fatal | stored_target;
+                    end else if (q.compound != CMP_NONE) begin
+                        copy_mask = q.compound == CMP_GROW ? stored_aux & ~stored_target : stored_aux;
+                        copy_leader = 0;
+
+                        for (int c = N-1; c >= 0; c--) if (copy_mask[c]) copy_leader = c;
+
+                        for (int c = 0; c < N; c++) begin
+                            if (stored_target[c]) begin
+                                if (q.compound == CMP_MIGRATE_ALLOCATE || q.compound == CMP_GROW) begin
+                                    next_allocated[c] = 1'b1;
+                                    next_done[c] = 1'b0;
+                                    next_reported[c] = 1'b0;
+                                    next_running[c] = 1'b0;
+                                    next_stage[c*3+:3] = ARRAY_CLUSTER_ALLOCATED;
+                                    next_epoch[c*8+:8] = stored_epoch[copy_leader*8+:8];
+                                    next_generation[c*16+:16] = q.compound == CMP_GROW ?
+                                        stored_generation[copy_leader*16+:16] : q.serial + 1'b1;
+                                    next_context_id[c*8+:8] = '0;
+                                    next_local_package[c*32+:32] = '0;
+                                    next_versions[c*96+:96] = '0;
+                                end else begin
+                                    next_allocated[c] = 1'b0;
+                                    next_running[c] = 1'b0;
+                                    next_done[c] = 1'b0;
+                                    next_reported[c] = 1'b0;
+                                    next_stage[c*3+:3] = ARRAY_CLUSTER_FREE;
+                                    next_groups[c*N+:N] = '0;
+                                    next_owner[c*16+:16] = '0;
+                                    next_kernel[c*16+:16] = '0;
+                                    next_package_id[c*32+:32] = '0;
+                                end
+                            end
+                        end
+
+                        if (q.compound == CMP_GROW || q.compound == CMP_SHRINK) begin
+                            for (int c = 0; c < N; c++) begin
+                                if (stored_aux[c]) next_groups[c*N+:N] = stored_aux;
+                            end
+                        end
+
+                        if (q.compound == CMP_MIGRATE_ALLOCATE) begin
+                            n.serial = q.serial + 1'b1;
+                            // Destination exists; now retire the source in the same command.
+                            next_target = q.aux_mask;
+                            n.native_command = 9;
+                            n.compound = CMP_MIGRATE_RELEASE;
+                            n.phase = ARRAY_PHASE_SEND;
+                            n.ack = '0;
+                            n.succeeded = '0;
+                            n.response = 1'b0;
+                        end
                     end else begin
                         if (q.command == ARRAY_ALLOCATE) n.serial = q.serial + 1'b1;
 
@@ -587,6 +748,9 @@ module array_control #(
                                     next_owner[c*16+:16] = '0;
                                     next_kernel[c*16+:16] = '0;
                                     next_package_id[c*32+:32] = '0;
+                                    // A released cluster starts the next tenant from epoch 0, the
+                                    // same as the cluster and its mesh (see CLUSTER_RELEASE).
+                                    next_epoch[c*8+:8] = '0;
                                 end
                                 default: begin end
                             endcase

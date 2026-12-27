@@ -22,6 +22,8 @@ class VctCoverage(CoverageCollector):
                  'exact_latency', 'partial_slices', 'invalid_slice',
                  'reset_pending', 'suspend_resume', 'drain', 'counters', 'terminate', 'unknown_reset', 'runtime_context_rejection',
                  'atomic_destinations', 'local_mask', 'inactive_x', 'write_vacc', 'accumulator_feedback']
+        if c.REGISTER_BYPASS == 2:
+            goals += ['bypass_timing_0', 'bypass_timing_1']
         goals += [f'opcode_{op}' for op in range(20) if op not in (18,19) or c.SUPPORT_MINMAX]
         if c.SUPPORT_MUL: goals.append('opcode_20')
         if c.SUPPORT_MAC: goals.append('opcode_21')
@@ -39,9 +41,31 @@ class VctCoverage(CoverageCollector):
         if c.SUPPORT_BROADCAST: goals.append('fu_3')
         if c.SUPPORT_LANE_SELECT: goals.append('fu_4')
         if c.SYNC_PROFILE == 1: goals.append('rdu_delay')
+        if c.SYNC_PROFILE == 1 and c.parameters.get('RDU_ALLOCATION', 0): goals.append('rdu_allocation')
         if c.SUPPORT_SPATIAL_TEMPORAL and c.CONTEXT_DEPTH > 1: goals.append('temporal')
         if c.CONTROL_PROTECTION or c.VRF_PROTECTION: goals.append('fault_containment')
         if c.SUPPORT_RETENTION: goals += ['retention', 'power_off']
+        for mode in (1, 2):
+            if c.SUPPORTED_PRECISIONS >> mode & 1:
+                goals += [f'precision_{mode}_fu_0', f'precision_{mode}_boundaries',
+                          f'precision_{mode}_flags']
+                if c.FU_PROFILE: goals.append(f'precision_{mode}_fu_1')
+                if c.FU_PROFILE == 2: goals.append(f'precision_{mode}_fu_2')
+        if c.SUPPORTED_PRECISIONS != 1: goals.append('precision_rejection')
+        if c.SUPPORT_REQUANT: goals.append('requant')
+        goals.append('requant_rejection')
+        if c.SUPPORT_FP32: goals.append('fp32')
+        if c.SUPPORT_COMPLEX: goals.append('complex')
+        if c.SUPPORT_MX: goals += ['mx'] + [f'mx_{n}' for n in range(6)]
+        goals += ['fp32_rejection', 'complex_rejection', 'mx_rejection']
+        if c.FU_PROFILE == 2:
+            goals.append('fp_dot_rejection')
+            goals += [f'fp_dot_{name}' for bit, name in ((1, 'fp16'), (2, 'bf16'))
+                      if c.SUPPORT_FP_DOT & bit]
+        if c.VECTOR_EXTENSION_PROFILE:
+            goals += ['fu_6', 'extension_operations', 'extension_illegal', 'extension_rejection']
+            goals += [f'crossop_6_{op}' for op in range(9)
+                      if c.VECTOR_EXTENSION_PROFILE >> (0 if op <= 3 else 1) & 1]
         checks = {name: name in self.hits for name in goals}
         return dict(status='PASS' if all(checks.values()) else 'FAIL', framework='PyUVM',
             parameters=c.parameters, seed=c.seed, goals=checks, counts=dict(self.counts),

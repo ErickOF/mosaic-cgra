@@ -98,7 +98,8 @@ class PowerSequence(uvm_sequence):
             i_command_expected_idle_cycles=10000, i_command_state_policy_id=0,
             i_command_flags=0, i_command_tag=self.tag,
             i_command_target_state=dict(RUN=STATE['ACTIVE'], IDLE_ON=STATE['IDLE_ON'],
-                CLOCK_GATE=STATE['CLOCK_GATED'], RECOVER=STATE['IDLE_ON']).get(name,
+                CLOCK_GATE=STATE['CLOCK_GATED'], RECOVER=STATE['IDLE_ON'],
+                RETENTION=STATE['RETENTION'], OFF=STATE['OFF']).get(name,
                     self.last['o_power_state']))
         for _ in range(3000):
             item = await self.step(i_command_valid=1, **(fields | changes))
@@ -160,9 +161,68 @@ class PowerSequence(uvm_sequence):
         await self.physical_faults_and_recovery()
         await self.identity_rebind_and_revalidation()
         await self.test_and_unknowns()
+        await self.low_power_states()
         await self.phase_reset_and_qualification()
         await self.random_traffic()
         await self.protection()
+        await self.quiet_events()
+
+    async def low_power_states(self):
+        """Spec 11: retention, power gating (OFF), SRAM modes and DVFS points."""
+        p = self.p
+        if not (p['SUPPORT_POWER_GATING'] or p['SUPPORT_DVFS']):
+            self.coverage.hit('low_power_states_are_rejected_when_not_configured')
+            return
+        await self.boot()
+        states = 0x1e | (1 << STATE['RETENTION'] if p['SUPPORT_RETENTION'] else 0) | \
+            (1 << STATE['OFF'] if p['SUPPORT_POWER_GATING'] else 0)
+        await self.config(i_config_allowed_states=states)
+        await self.run()
+        full = (1 << p['NUM_POWER_SWITCH_GROUPS']) - 1
+        for name, state, supported in (('RETENTION', 'RETENTION', p['SUPPORT_RETENTION']),
+                                       ('OFF', 'OFF', p['SUPPORT_POWER_GATING'])):
+            if not supported:
+                continue
+            residency = p['MIN_RETENTION_RESIDENCY_CYCLES' if name == 'RETENTION'
+                          else 'MIN_OFF_RESIDENCY_CYCLES']
+            # The break-even check refuses a stay shorter than the residency.
+            await self.reject(name, 'RESIDENCY', i_command_expected_idle_cycles=residency - 1)
+            response = await self.command(name, i_command_expected_idle_cycles=residency)
+            assert response['state'] == STATE[state], response
+            assert self.last['o_power_switch_enable'] == 0
+            assert not self.last['o_cluster_clock_enable']
+            assert self.last['o_isolation_enable'] == (1 << p['NUM_ISOLATION_GROUPS']) - 1
+            if p['SUPPORT_SRAM_LOW_POWER']:
+                assert self.last['o_sram_power_mode'] != 0
+            await self.reject('CLOCK_GATE', 'COMMAND')
+            # Leaving early without force is refused; a forced command wakes it.
+            await self.reject('RUN', 'RESIDENCY')
+            for _ in range(residency + 4):
+                await self.step()
+            await self.step(i_wakeup_event=1, i_wakeup_identity=self.identity())
+            await self.step(i_wakeup_event=0)
+            await self.wait(lambda: not self.last['o_transition_active'] and
+                            self.last['o_cluster_clock_enable'], limit=4000)
+            assert not self.last['o_fatal_error'] and self.last['o_state_valid']
+            assert self.last['o_power_switch_enable'] == full and self.last['o_sram_power_mode'] == 0
+            await self.run()
+            await self.quiet_events()
+            # A forced command bypasses residency and break-even checks.
+            response = await self.command(name, i_command_flags=1, i_command_expected_idle_cycles=1)
+            assert response['state'] == STATE[state]
+            response = await self.command('RUN', i_command_flags=1)
+            assert response['state'] == STATE['ACTIVE']
+            assert self.last['o_power_switch_enable'] == full
+        if p['SUPPORT_POWER_GATING']:
+            self.coverage.hit('retention_and_off_save_isolate_power_down_and_restore_in_order')
+        if p['SUPPORT_DVFS']:
+            await self.reject('SET_POINT', 'UNSUPPORTED', i_command_operating_point=p['NUM_OPERATING_POINTS'])
+            for point in (p['NUM_OPERATING_POINTS'] - 1, 0):
+                response = await self.command('SET_POINT', i_command_operating_point=point)
+                assert response['state'] in (STATE['ACTIVE'], STATE['IDLE_ON']), response
+                assert self.last['o_active_operating_point'] == point
+                assert self.last['o_cluster_clock_enable'] and not self.last['o_fatal_error']
+            self.coverage.hit('dvfs_stops_clock_changes_point_and_restarts_after_stable_supply')
         await self.quiet_events()
 
     async def reject(self, name, error, **changes):
@@ -178,7 +238,11 @@ class PowerSequence(uvm_sequence):
         assert response['state'] == STATE['CLOCK_GATED']
 
     async def rejections_and_policy(self):
-        for name in ('RETENTION','OFF','SET_POINT'):
+        for name, supported in (('RETENTION', self.p['SUPPORT_RETENTION']),
+                                ('OFF', self.p['SUPPORT_POWER_GATING']),
+                                ('SET_POINT', self.p['SUPPORT_DVFS'])):
+            if supported:
+                continue
             saved = tuple(self.last[n] for n in ('o_cluster_clock_enable','o_isolation_enable',
                           'o_power_switch_enable','o_boundary_endpoint_enable'))
             await self.reject(name, 'UNSUPPORTED')
@@ -189,7 +253,8 @@ class PowerSequence(uvm_sequence):
             key = 'epoch' if field == 'execution_epoch' else field
             await self.reject('RUN','IDENTITY',**{'i_command_' + field: identity[key] ^ 1})
         for field in ('i_command_operating_point','i_command_state_policy_id','i_command_flags'):
-            await self.reject('RUN','UNSUPPORTED',**{field: 0x80 if field.endswith('flags') else 1})
+            await self.reject('RUN','UNSUPPORTED',**{field: 0x80 if field.endswith('flags') else
+                                                 self.p['NUM_OPERATING_POINTS'] if field.endswith('point') else 1})
         await self.reject('RUN','AUTHORITY',i_command_authorized=0)
         await self.step(i_command_authorized=1)
         await self.reject('RUN','AUTHORITY',i_array_transition_authorized=0)

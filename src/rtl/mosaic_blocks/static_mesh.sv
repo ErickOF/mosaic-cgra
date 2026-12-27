@@ -31,6 +31,24 @@ module static_mesh #(
     parameter CONTROL_PROTECTION = 0,
     parameter SUPPORT_LINK_EXCLUSION = 1,
     parameter ASYNC_RESET = 0,
+    // Spec 9.3.2/9.9 topology options. Bit 0 wraps east-west, bit 1 wraps
+    // north-south (torus). Diagonal and express (EXPRESS_SPAN tiles) links add
+    // directions after the cardinal ones. DIRECTION_PROFILE 1 keeps only
+    // forward (south/east-going) links, 2 keeps forward links on every channel
+    // and reverse links on channel 0 only.
+    parameter TOPOLOGY_WRAP = 0,
+    parameter DIAGONAL_LINKS = 0,
+    parameter EXPRESS_SPAN = 0,
+    parameter DIRECTION_PROFILE = 0,
+    localparam int WRAP = TOPOLOGY_WRAP >= 0 && TOPOLOGY_WRAP <= 3 &&
+        (((^TOPOLOGY_WRAP == 1'b0) || (^TOPOLOGY_WRAP == 1'b1)) === 1'b1) ? TOPOLOGY_WRAP : 0,
+    localparam int DIAG = DIAGONAL_LINKS === 1 ? 1 : 0,
+    localparam int XS = EXPRESS_SPAN >= 2 && EXPRESS_SPAN <= 7 &&
+        (((^EXPRESS_SPAN == 1'b0) || (^EXPRESS_SPAN == 1'b1)) === 1'b1) ? EXPRESS_SPAN : 0,
+    localparam int DP = DIRECTION_PROFILE >= 0 && DIRECTION_PROFILE <= 2 &&
+        (((^DIRECTION_PROFILE == 1'b0) || (^DIRECTION_PROFILE == 1'b1)) === 1'b1) ?
+        DIRECTION_PROFILE : 0,
+    localparam int DIRS = 4 + 4 * DIAG + (XS > 0 ? 4 : 0),
     localparam int R = MESH_ROWS > 0 && MESH_ROWS <= 8 && (((^MESH_ROWS == 1'b0) || (^MESH_ROWS == 1'b1)) === 1'b1) ? MESH_ROWS : 1,
     localparam int C = MESH_COLS > 0 && MESH_COLS <= 8 && (((^MESH_COLS == 1'b0) || (^MESH_COLS == 1'b1)) === 1'b1) ? MESH_COLS : 1,
     localparam int H = CHANNELS_PER_DIRECTION > 0 && CHANNELS_PER_DIRECTION <= 4 &&
@@ -40,8 +58,8 @@ module static_mesh #(
     localparam int RX = LOCAL_RX_PORTS > 0 && LOCAL_RX_PORTS <= 8 &&
         (((^LOCAL_RX_PORTS == 1'b0) || (^LOCAL_RX_PORTS == 1'b1)) === 1'b1) ? LOCAL_RX_PORTS : 1,
     localparam int N = R * C,
-    localparam int I = TX + 4 * H,
-    localparam int O = RX + 4 * H,
+    localparam int I = TX + DIRS * H,
+    localparam int O = RX + DIRS * H,
     localparam int D = LINK_DATA_WIDTH >= 16 && LINK_DATA_WIDTH <= 128 &&
         (((^LINK_DATA_WIDTH == 1'b0) || (^LINK_DATA_WIDTH == 1'b1)) === 1'b1) ? LINK_DATA_WIDTH : 16,
     localparam int M = LINK_METADATA_WIDTH >= 8 && LINK_METADATA_WIDTH <= 512 &&
@@ -62,8 +80,13 @@ module static_mesh #(
         (((^ROUTE_PROOF_ID_WIDTH == 1'b0) || (^ROUTE_PROOF_ID_WIDTH == 1'b1)) === 1'b1) ? ROUTE_PROOF_ID_WIDTH : 32,
     localparam int PM = SCHEDULE_PERIOD_MAX > 0 && SCHEDULE_PERIOD_MAX <= 256 &&
         (((^SCHEDULE_PERIOD_MAX == 1'b0) || (^SCHEDULE_PERIOD_MAX == 1'b1)) === 1'b1) ? SCHEDULE_PERIOD_MAX : 1,
-    localparam int B = 2 * H * (R + C),
-    localparam int IL = 2 * H * (R * (C - 1) + (R - 1) * C),
+    // Boundary port numbering is independent of wraparound: a wrapped side
+    // keeps its port slots, which stay absent (tied off) in LINK_PRESENT_MASK.
+    localparam int VB = C,
+    localparam int HB = R,
+    localparam int B = 2 * H * (VB + HB),
+    localparam int IL0 = 2 * H * (R * (C - 1) + (R - 1) * C),
+    localparam int IL = IL0 + extra_count(),
     localparam int L = IL + (EXPOSE_BOUNDARY_PORTS === 1 ? 2 * B : 0),
     localparam int LB = L > 0 ? L : 1,
     localparam int LI = L > 1 ? $clog2(L) : 1,
@@ -90,6 +113,7 @@ module static_mesh #(
     input wire i_enable,
     input wire i_drain,
     input wire i_flush,
+    input wire i_deactivate,
     input wire i_error_clear,
     input wire i_cfg_valid,
     input wire i_cfg_rsp_ready,
@@ -169,7 +193,11 @@ module static_mesh #(
     import static_mesh_pkg::*;
 
     // Internal edges are horizontal (east, west), then vertical (south, north).
-    // Channels increase inside each edge. Boundary input/output pairs follow.
+    // Channels increase inside each edge. Wraparound, diagonal and express links
+    // follow, one index per directed link in (node, direction, channel) order.
+    // Boundary input/output pairs come last. Direction codes: 0 north, 1 south,
+    // 2 east, 3 west, 4 north-east, 5 south-west, 6 north-west, 7 south-east,
+    // 8..11 express north, south, east, west; code ^ 1 is the opposite direction.
     function automatic int internal_link(input int rows, input int cols, input int channels,
         input int node, input int direction, input int channel);
 
@@ -202,17 +230,95 @@ module static_mesh #(
         endcase
     endfunction
 
+    // Port slot to direction code: the cardinal slots, then diagonal slots if
+    // present, then express slots.
+    function automatic int dir_code(input int slot);
+        return slot < 4 || DIAG == 1 ? slot : slot + 4;
+    endfunction
+
+    function automatic int peer_of(input int node, input int code);
+        int row;
+        int col;
+        int dr;
+        int dc;
+        logic exists;
+        row = node / C;
+        col = node % C;
+        dr = code == 0 || code == 4 || code == 6 ? -1 : code == 1 || code == 5 || code == 7 ? 1 :
+            code == 8 ? -XS : code == 9 ? XS : 0;
+        dc = code == 2 || code == 4 || code == 7 ? 1 : code == 3 || code == 5 || code == 6 ? -1 :
+            code == 10 ? XS : code == 11 ? -XS : 0;
+        exists = code >= 0 && code <= 11 && !(code >= 4 && code < 8 && DIAG == 0) &&
+            !(code >= 8 && XS == 0);
+        row = row + dr;
+        col = col + dc;
+        col = code < 4 && dc != 0 && WRAP % 2 == 1 ? (col + C) % C : col;
+        row = code < 4 && dr != 0 && WRAP / 2 == 1 ? (row + R) % R : row;
+        exists = exists && row >= 0 && row < R && col >= 0 && col < C && row * C + col != node;
+        return exists ? row * C + col : -1;
+    endfunction
+
+    // Spec 9.9: forward links move south or east (later rows, then columns).
+    function automatic logic forward(input int code);
+        return code == 1 || code == 2 || code == 5 || code == 7 || code == 9 || code == 10;
+    endfunction
+
+    function automatic logic direction_allowed(input int code, input int channel);
+        return DP == 0 || forward(code) || (DP == 2 && channel == 0);
+    endfunction
+
+    function automatic logic extra_link(input int node, input int code);
+        return peer_of(node, code) >= 0 && !(code < 4 && neighbor(R, C, node, code) >= 0);
+    endfunction
+
+    function automatic int extra_count();
+        int count;
+        int n;
+        int slot;
+        count = 0;
+
+        for (n = 0; n < N; n++)
+            for (slot = 0; slot < DIRS; slot++)
+                count = count + (extra_link(n, dir_code(slot)) ? H : 0);
+
+        return count;
+    endfunction
+
+    function automatic int link_of(input int node, input int code, input int channel);
+        int count;
+        int result;
+        int n;
+        int slot;
+        count = IL0;
+        result = -1;
+
+        for (n = 0; n < N; n++)
+            for (slot = 0; slot < DIRS; slot++) begin
+                result = extra_link(n, dir_code(slot)) && n == node && dir_code(slot) == code ?
+                    count + channel : result;
+                count = count + (extra_link(n, dir_code(slot)) ? H : 0);
+            end
+
+        return code < 4 && neighbor(R, C, node, code) >= 0 ?
+            internal_link(R, C, H, node, code, channel) : result;
+    endfunction
+
     function automatic int boundary_port(input int rows, input int cols, input int channels,
         input int node, input int direction, input int channel);
+        int result;
 
         case (direction)
-            0: return node / cols == 0 ? node % cols * channels + channel : -1;
-            1: return node / cols == rows - 1 ? (cols + node % cols) * channels + channel : -1;
-            3: return node % cols == 0 ? (2 * cols + node / cols) * channels + channel : -1;
-            2: return node % cols == cols - 1 ?
-                (2 * cols + rows + node / cols) * channels + channel : -1;
-            default: return -1;
+            0: result = node / cols == 0 ? node % cols * channels + channel : -1;
+            1: result = node / cols == rows - 1 ?
+                (VB + node % cols) * channels + channel : -1;
+            3: result = node % cols == 0 ?
+                (2 * VB + node / cols) * channels + channel : -1;
+            2: result = node % cols == cols - 1 ?
+                (2 * VB + HB + node / cols) * channels + channel : -1;
+            default: result = -1;
         endcase
+
+        return direction > 3 || peer_of(node, direction) >= 0 ? -1 : result;
     endfunction
 
     function automatic int output_link(input int node, input int output_port);
@@ -223,9 +329,9 @@ module static_mesh #(
 
         if (output_port < RX) return L;
 
-        direction = (output_port - RX) / H;
+        direction = dir_code((output_port - RX) / H);
         channel = (output_port - RX) % H;
-        link_index = internal_link(R, C, H, node, direction, channel);
+        link_index = link_of(node, direction, channel);
 
         if (link_index >= 0) return link_index;
 
@@ -243,11 +349,11 @@ module static_mesh #(
 
         if (input_port < TX) return L;
 
-        direction = (input_port - TX) / H;
+        direction = dir_code((input_port - TX) / H);
         channel = (input_port - TX) % H;
-        peer = neighbor(R, C, node, direction);
+        peer = peer_of(node, direction);
 
-        if (peer >= 0) return internal_link(R, C, H, peer, direction ^ 1, channel);
+        if (peer >= 0) return link_of(peer, direction ^ 1, channel);
 
         boundary_index = boundary_port(R, C, H, node, direction, channel);
 
@@ -265,19 +371,21 @@ module static_mesh #(
         result = '0;
 
         for (node = 0; node < N; node++) begin
-            for (d = 0; d < 4; d++) begin
-                peer = neighbor(R, C, node, d);
+            for (d = 0; d < DIRS; d++) begin
+                peer = peer_of(node, dir_code(d));
 
                 for (k = 0; k < H; k++) begin
                     link_index = output_link(node, RX + d * H + k);
 
                     if (NODE_PRESENT_MASK[node] && (peer < 0 || NODE_PRESENT_MASK[peer]) &&
-                        link_index < L) result[link_index] = 1'b1;
+                        direction_allowed(dir_code(d), k) && link_index < L)
+                        result[link_index] = 1'b1;
 
                     link_index = input_link(node, TX + d * H + k);
 
                     if (NODE_PRESENT_MASK[node] && (peer < 0 || NODE_PRESENT_MASK[peer]) &&
-                        link_index < L) result[link_index] = 1'b1;
+                        direction_allowed(dir_code(d) ^ 1, k) && link_index < L)
+                        result[link_index] = 1'b1;
                 end
             end
         end
@@ -305,8 +413,8 @@ module static_mesh #(
                     olink = output_link(node, o);
                     input_present = i < TX || (ilink < L && LINK_PRESENT_MASK[ilink]);
                     output_present = o < RX || (olink < L && LINK_PRESENT_MASK[olink]);
-                    incoming = i < TX ? -1 : (i - TX) / H;
-                    outgoing = o < RX ? -1 : (o - RX) / H;
+                    incoming = i < TX ? -1 : dir_code((i - TX) / H);
+                    outgoing = o < RX ? -1 : dir_code((o - RX) / H);
 
                     if (NODE_PRESENT_MASK[node] && input_present && output_present &&
                         (incoming < 0 || outgoing < 0 || outgoing == (incoming ^ 1) ||
@@ -382,6 +490,15 @@ module static_mesh #(
         value = (value ^ 32'(CONTROL_PROTECTION)) * 32'd16777619;
         value = (value ^ 32'(SUPPORT_LINK_EXCLUSION)) * 32'd16777619;
         value = (value ^ 32'(ASYNC_RESET)) * 32'd16777619;
+
+        // Topology options mix in only when used, so released IDs are unchanged.
+        if (TOPOLOGY_WRAP != 0 || DIAGONAL_LINKS != 0 || EXPRESS_SPAN != 0 ||
+                DIRECTION_PROFILE != 0) begin
+            value = (value ^ 32'(TOPOLOGY_WRAP)) * 32'd16777619;
+            value = (value ^ 32'(DIAGONAL_LINKS)) * 32'd16777619;
+            value = (value ^ 32'(EXPRESS_SPAN)) * 32'd16777619;
+            value = (value ^ 32'(DIRECTION_PROFILE)) * 32'd16777619;
+        end
 
         for (n = 0; n < N; n++)
             value = (value ^ 32'(NODE_PRESENT_MASK[n])) * 32'd16777619;
@@ -498,6 +615,12 @@ module static_mesh #(
         (((^BOUNDARY_BUFFER_DEPTH == 1'b0) || (^BOUNDARY_BUFFER_DEPTH == 1'b1)) === 1'b1) &&
         (BOUNDARY_BUFFER_DEPTH != 0 || FLOW_PROFILE == 1) &&
         (MAX_COMBINATIONAL_HOPS === 0) &&
+        (TOPOLOGY_WRAP === 0 || TOPOLOGY_WRAP === 1 || TOPOLOGY_WRAP === 2 ||
+            TOPOLOGY_WRAP === 3) &&
+        (DIAGONAL_LINKS === 0 || DIAGONAL_LINKS === 1) &&
+        (EXPRESS_SPAN === 0 || ((EXPRESS_SPAN >= 2 && EXPRESS_SPAN <= 7) === 1'b1)) &&
+        (DIRECTION_PROFILE === 0 || DIRECTION_PROFILE === 1 || DIRECTION_PROFILE === 2) &&
+        (DIRECTION_PROFILE != 2 || CHANNELS_PER_DIRECTION >= 2) &&
         MAX_MULTICAST_FANOUT <= O &&
         $bits(NODE_PRESENT_MASK) == N && (((^NODE_PRESENT_MASK == 1'b0) || (^NODE_PRESENT_MASK == 1'b1)) === 1'b1) &&
         $bits(LINK_PRESENT_MASK) == LB && (((^LINK_PRESENT_MASK == 1'b0) || (^LINK_PRESENT_MASK == 1'b1)) === 1'b1) &&
@@ -672,6 +795,7 @@ module static_mesh #(
             .i_enable(i_enable),
             .i_drain(i_drain),
             .i_flush(i_flush),
+            .i_deactivate(i_deactivate),
             .i_error_clear(i_error_clear),
             .i_boundary_isolate(i_boundary_isolate),
             .i_test_enable(i_test_enable),

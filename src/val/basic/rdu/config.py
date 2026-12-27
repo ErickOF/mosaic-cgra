@@ -64,4 +64,5 @@ class RduConfig:
         return dict(i_rstb=1, i_advance=1, i_channel_enable=self.channels, i_delay=self.channels*self.delay_width,
             i_input_data=self.channels*self.width, i_input_valid=self.channels, i_flush=self.channels,
             o_output_data=self.channels*self.width, o_output_valid=self.channels,
-            o_output_transfer=self.channels, o_channel_empty=self.channels, o_all_empty=1, o_config_error=self.channels)
+            o_output_transfer=self.channels, o_channel_empty=self.channels, o_all_empty=1, o_config_error=self.channels,
+            o_integrity_error=self.channels)

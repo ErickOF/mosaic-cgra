@@ -36,10 +36,12 @@ DEFAULTS = {'TILE_ID': 0,
  'TRACE_WIDTH': 64,
  'SUPPORT_TRACE': 0,
  'SUPPORT_RETENTION': 0,
- 'SUPPORT_POWER_OFF': 0,
+ 'SUPPORT_POWER_OFF': 0, 'ROOT_CLOCK_GATE': 0,
  'CONTEXT_PROTECTION': 0,
  'CONTROL_PROTECTION': 0,
  'ASYNC_RESET': 0,
+ 'CHANNEL_TIMEOUT_CYCLES': 0,
+ 'ERROR_DISABLE_THRESHOLD': 0,
  'INPUT_WIDTH': 16,
  'INPUT_FRAC_BITS': 8,
  'OUTPUT_WIDTH': 16,
@@ -53,7 +55,7 @@ DEFAULTS = {'TILE_ID': 0,
  'POLY_COEFFICIENT_WIDTH': 18,
  'POLY_MAX_DEGREE': 4,
  'POLY_BANKS': 4,
- 'POLY_EVALUATION_ARCH': 0,
+ 'POLY_EVALUATION_ARCH': 1, 'RECIP_EVALUATION_ARCH': 1, 'STREAM_ISSUE': 1, 'STREAM_DEPTH': 8, 'STREAM_DIRECT': 1, 'SUPPORT_PERFORMANCE_COUNTERS': 1,
  'RECIP_INTERNAL_WIDTH': 24,
  'RECIP_INTERNAL_FRAC_BITS': 20,
  'RECIP_SEED_ADDRESS_WIDTH': 6,
@@ -79,6 +81,8 @@ DEFAULTS = {'TILE_ID': 0,
  'MAX_INFLIGHT': 8,
  'BYPASS_PROFILE': 1,
  'SYNC_PROFILE': 2,
+ 'RDU_TOTAL_DELAY_ENTRIES': 8,
+ 'RDU_ALLOCATION': 0,
  'SUPPORT_SPATIAL_TEMPORAL': 1,
  'SUPPORT_INTERPOLATION': 1,
  'SUPPORT_SATURATION': 1,
@@ -86,7 +90,11 @@ DEFAULTS = {'TILE_ID': 0,
  'SUPPORT_LOCAL_CHAINING': 1,
  'SUPPORT_FP16': 0,
  'SUPPORT_BF16': 0,
+ 'SUPPORT_TRIG': 0,
+ 'SUPPORT_FUNCTIONS': 0,
+ 'SUPPORT_SOFTMAX': 0,
  'REQUIRE_CANONICAL_FORMAT': 1,
+ 'RESULT_ANNOTATIONS': 1,
  'TABLE_PROTECTION': 0,
  'COEFFICIENT_PROTECTION': 0,
  'CONFIG_WORD_COUNT': 74}
@@ -238,6 +246,9 @@ FIELDS = {'schema': (0, 8),
  'degree': (136, 8),
  'shift': (144, 8),
  'model': (152, 32),
+ 'input_float': (184, 2),
+ 'output_float': (186, 2),
+ 'trig': (188, 2),
  'immediate': (192, 64),
  'x_min': (256, 32),
  'x_max': (288, 32),
@@ -250,7 +261,8 @@ FIELDS = {'schema': (0, 8),
  'opcode': (408, 5),
  'dynamic_phase': (413, 1),
  'monitor': (414, 1),
- 'select_condition': (415, 1)}
+ 'select_condition': (415, 1),
+ 'delays': (416, 16)}
 
 def package_words(p):
     return (512 + (1 << p['LUT_ADDRESS_WIDTH']) * p['OUTPUT_WIDTH'] +
@@ -282,18 +294,40 @@ def validate(p):
     for key,(lo,hi) in ranges.items():
         if not lo <= p[key] <= hi: raise ValueError(f'Unsupported {key}')
     for key in ('SUPPORT_SPATIAL_TEMPORAL', 'SUPPORT_INTERPOLATION', 'SUPPORT_SATURATION',
-                'SUPPORT_PREDICATED_TOKEN', 'SUPPORT_LOCAL_CHAINING', 'REQUIRE_CANONICAL_FORMAT'):
+                'SUPPORT_PREDICATED_TOKEN', 'SUPPORT_LOCAL_CHAINING', 'REQUIRE_CANONICAL_FORMAT',
+                'RESULT_ANNOTATIONS'):
         if p[key] not in (0, 1): raise ValueError(f'Invalid boolean {key}')
     if p['ASYNC_RESET'] != 0:
         raise ValueError('The body requires synchronous reset')
+    if not 0 <= p['CHANNEL_TIMEOUT_CYCLES'] <= 1 << 20:
+        raise ValueError('Unsupported CHANNEL_TIMEOUT_CYCLES')
+    if not 0 <= p['ERROR_DISABLE_THRESHOLD'] <= 65535:
+        raise ValueError('Unsupported ERROR_DISABLE_THRESHOLD')
     if not 1 <= p['OUTPUT_BUFFER_DEPTH'] <= 4:
         raise ValueError('Elastic outputs require a registered shell buffer')
     for key in ('OWNER_ID_WIDTH', 'KERNEL_ID_WIDTH'):
         if not 1 <= p[key] <= 32: raise ValueError('Ownership width exceeds the profile')
     if not 2 <= p['CONTEXT_VERSION_WIDTH'] <= 16:
         raise ValueError('Unsupported context version width')
-    if p['SUPPORT_FP16'] or p['SUPPORT_BF16'] or p['SYNC_PROFILE'] not in (0, 2):
-        raise ValueError('FP and static RDU profiles are not characterized')
+    if p['SYNC_PROFILE'] not in (0, 1, 2):
+        raise ValueError('Unsupported synchronization profile')
+    if not 0 <= p['RDU_TOTAL_DELAY_ENTRIES'] <= 255 or (
+            p['SYNC_PROFILE'] == 1 and p['RDU_TOTAL_DELAY_ENTRIES'] < 1):
+        raise ValueError('Unsupported RDU capacity')
+    allocation = p['RDU_ALLOCATION']
+    if allocation and (p['SYNC_PROFILE'] != 1 or allocation >> 16 or
+                       (allocation & 255) + (allocation >> 8) != p['RDU_TOTAL_DELAY_ENTRIES']):
+        raise ValueError('RDU_ALLOCATION must split RDU_TOTAL_DELAY_ENTRIES between both inputs')
+    for key in ('SUPPORT_FP16', 'SUPPORT_BF16', 'SUPPORT_TRIG'):
+        if p[key] not in (0, 1): raise ValueError(f'Invalid boolean {key}')
+    if not isinstance(p['SUPPORT_FUNCTIONS'], int) or not 0 <= p['SUPPORT_FUNCTIONS'] < 32:
+        raise ValueError('SUPPORT_FUNCTIONS is a 5-bit mask: LOG, ERF, ATAN2, SIGMOID, TANH')
+    if p['SUPPORT_SOFTMAX'] not in (0, 1): raise ValueError('Invalid boolean SUPPORT_SOFTMAX')
+    if (p['SUPPORT_FUNCTIONS'] or p['SUPPORT_SOFTMAX']) and not (p['INPUT_FRAC_BITS'] <= 24 and p['OUTPUT_FRAC_BITS'] <= 24):
+        raise ValueError('Elementary functions carry at most 24 fraction bits')
+    if p['SUPPORT_TRIG'] and not (p['ENABLE_POLYNOMIAL'] and 2 <= p['INPUT_FRAC_BITS'] and
+                                  p['INPUT_FRAC_BITS'] + 2 <= p['INPUT_WIDTH']):
+        raise ValueError('Trigonometry needs the polynomial and two spare input bits')
     if p['RESULT_QUEUE_DEPTH'] < p['MAX_INFLIGHT']:
         raise ValueError('Retirement credits must cover every accepted operation')
     if p['REDUCTION_LANES'] * p['REDUCTION_ELEMENT_WIDTH'] > p['SHELL_DATA_WIDTH']:

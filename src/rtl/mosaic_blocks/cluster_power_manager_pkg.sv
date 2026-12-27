@@ -45,7 +45,14 @@ package cluster_power_manager_pkg;
         PH_TILE_IDLE = 5'd14,
         PH_CLOCK_STOP = 5'd15,
         PH_WAIT_AUTH = 5'd16,
-        PH_TEST_ISOLATE = 5'd17
+        PH_TEST_ISOLATE = 5'd17,
+        PH_SAVE = 5'd18,
+        PH_ISOLATE = 5'd19,
+        PH_SRAM_DOWN = 5'd20,
+        PH_POWER_DOWN = 5'd21,
+        PH_SRAM_UP = 5'd22,
+        PH_RESTORE = 5'd23,
+        PH_VOLTAGE = 5'd24
     } phase_t;
 
     typedef enum logic [3:0] {
@@ -175,7 +182,8 @@ package cluster_power_manager_pkg;
 
     function automatic bit stable(input logic [4:0] state);
         case (state)
-            CPM_ACTIVE, CPM_STALLED, CPM_IDLE_ON, CPM_CLOCK_GATED, CPM_ERROR, CPM_TEST:
+            CPM_ACTIVE, CPM_STALLED, CPM_IDLE_ON, CPM_CLOCK_GATED, CPM_RETENTION, CPM_OFF,
+            CPM_ERROR, CPM_TEST:
                 return 1'b1;
             default: return 1'b0;
         endcase

@@ -159,6 +159,57 @@ def profiles():
             ),
         ),
         (
+            'adaptive_credit',
+            parameters(
+                ROUTING_ALGORITHM=2, ROUTER_X=1, ROUTER_Y=1, NUM_VCS=2, STUCK_LINK_CYCLES=8
+            ),
+        ),
+        (
+            'adaptive_ready_nopipe',
+            parameters(
+                ROUTING_ALGORITHM=2,
+                MESH_X=8,
+                MESH_Y=8,
+                ROUTER_X=3,
+                ROUTER_Y=4,
+                FLOW_CONTROL=0,
+                OUTPUT_PIPELINE=0,
+                ASYNC_RESET=1,
+                STUCK_LINK_CYCLES=5,
+            ),
+        ),
+        (
+            'adaptive_corner',
+            parameters(
+                ROUTING_ALGORITHM=2,
+                ROUTER_X=0,
+                ROUTER_Y=3,
+                NUM_VCS=1,
+                FLOW_CONTROL=0,
+                BUFFER_PROTECTION=2,
+                STUCK_LINK_CYCLES=1,
+            ),
+        ),
+        (
+            'multicast_credit',
+            parameters(SUPPORT_MULTICAST=1, ROUTER_X=1, ROUTER_Y=2, NUM_VCS=2),
+        ),
+        (
+            'multicast_ready_adaptive',
+            parameters(
+                SUPPORT_MULTICAST=1,
+                ROUTING_ALGORITHM=2,
+                MESH_X=3,
+                MESH_Y=5,
+                ROUTER_X=2,
+                ROUTER_Y=0,
+                NUM_VCS=1,
+                FLOW_CONTROL=0,
+                BUFFER_PROTECTION=1,
+                ASYNC_RESET=1,
+            ),
+        ),
+        (
             'custom_class_map',
             parameters(
                 NUM_VCS=3,
@@ -216,7 +267,14 @@ INVALID = (
     ('router_x_boundary', dict(ROUTER_X=4)),
     ('router_y_boundary', dict(ROUTER_Y=4)),
     ('flow_control_reserved', dict(FLOW_CONTROL=2)),
-    ('routing_reserved', dict(ROUTING_ALGORITHM=2)),
+    ('routing_reserved', dict(ROUTING_ALGORITHM=3)),
+    ('stuck_negative', dict(STUCK_LINK_CYCLES=-1)),
+    ('multicast_two', dict(SUPPORT_MULTICAST=2)),
+    ('multicast_no_pipeline', dict(SUPPORT_MULTICAST=1, OUTPUT_PIPELINE=0)),
+    ('multicast_yx', dict(SUPPORT_MULTICAST=1, ROUTING_ALGORITHM=1)),
+    ('multicast_encoding', dict(SUPPORT_MULTICAST=1, NODE_ID_WIDTH=4)),
+    ('stuck_limit', dict(STUCK_LINK_CYCLES=65536)),
+    ('stuck_x', dict(STUCK_LINK_CYCLES="32'bx")),
     ('protection_reserved', dict(BUFFER_PROTECTION=3)),
     ('burst_zero', dict(HIGH_SERVICE_BURST_LIMIT=0)),
     ('byte_alignment', dict(FLIT_DATA_WIDTH=9)),

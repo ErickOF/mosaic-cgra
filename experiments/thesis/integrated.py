@@ -122,10 +122,13 @@ def validate_evidence(manifest, raw, trace):
             raise ValueError("Activity trace does not cover every execution cycle")
     if raw["job"].get("grouping"):
         from schedule import grouping_candidates
-        expected = next(g for g in grouping_candidates(manifest["descriptor"])
-                        if g["criterion"] == raw["job"]["grouping"])
+        # A partition supplied by the job is its own reference unless a rule has that name.
+        rule = {g["criterion"]: g["groups"] for g in grouping_candidates(manifest["descriptor"])}
+        supplied = raw["job"].get("groups")
+        expected = rule.get(raw["job"]["grouping"], supplied)
         group = raw["grouping"]
-        if group["status"] != "PASS" or group["groups"] != expected["groups"]:
+        if (group["status"] != "PASS" or expected is None or group["groups"] != expected or
+                supplied not in (None, expected)):
             raise ValueError("Executed groups differ from the frozen grouping rule")
         if not any(e["kind"] == "power" and e["state"][0] == 4 for e in trace):
             raise ValueError("No executed OFF transition for grouping")

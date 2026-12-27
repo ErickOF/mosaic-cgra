@@ -540,6 +540,7 @@ module cpt_body #(
         .i_read_enable({enable && rf_b_valid, enable && rf_a_valid}),
         .i_read_address({RF_BITS'(source_b), RF_BITS'(source_a)}),
         .o_read_data(rf_data),
+        .o_read_conflict(),
         .i_write_enable(rf_write),
         .i_write_address(RF_BITS'(destination)),
         .i_write_data(operand_a)
@@ -969,7 +970,7 @@ module cpt_body #(
     wire action_uncertain;
     wire timeout_event;
     wire legal_action = ENABLE_ACTIONS && opcode <= CPT_ACTION_RECOVER &&
-        opcode != CPT_ACTION_CHECKPOINT && targets != 0 &&
+        (opcode != CPT_ACTION_CHECKPOINT || SUPPORT_CHECKPOINT != 0) && targets != 0 &&
         (targets >> MAX_PARTICIPANTS) == 0 &&
         (opcode != CPT_ACTION_ACTIVATE_CONTEXT || SUPPORT_CONTEXT_COORDINATION &&
             package_version != 0 && route_version != 0) &&
@@ -1586,8 +1587,16 @@ module cpt_body #(
     // Counter 0 observes idle monitor cycles even when the body clock is gated.
     // Counters 1..9 cover issue, retire, decode errors, waits, barriers,
     // delivered iterations, ingress, rejected ingress and action timeouts.
-    // Counter 10 counts enabled command-engine cycles; 11..15 are disabled.
-    wire [15:0] counter_events = {5'd0, running && phase != CPT_IDLE,
+    // Counter 10 counts enabled command-engine cycles. Counters 11..15 are the
+    // spec 6.11.2 CPT counters: dispatched predicate/compare operations,
+    // accepted event posts, accepted event acknowledgements, accepted barrier
+    // arrivals and event records delivered to the event output.
+    wire predicate_operation = effects && native_ready &&
+        (command_class == CPT_CMD_PREDICATE || command_class == CPT_CMD_COMPARE);
+    wire [15:0] counter_events = {
+        i_body_event_out_valid && o_body_event_out_ready[0] === 1'b1,
+        eb_arrival_accepted, eb_ack_accepted, eb_post_accepted, predicate_operation,
+        running && phase != CPT_IDLE,
         timeout_event, ingress_fire &&!ingress_legal,
         ingress_fire, loop_token_ready, eb_release_valid && egress_ready[1],
         eb_wait_valid && egress_ready[2], execute &&!command_legal, retire, issue,
@@ -1612,7 +1621,7 @@ module cpt_body #(
         .i_rstb(reset_b),
         .i_global_enable(i_monitor_enable && known_reset),
         .i_freeze(i_execution_state == TILE_UNALLOCATED),
-        .i_counter_enable(16'h07ff),
+        .i_counter_enable(16'hffff),
         .i_clear({16{o_body_start}}),
         .i_event_select(counter_selection),
         .i_event_valid(counter_events),

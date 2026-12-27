@@ -1176,7 +1176,8 @@ module system_core #(
                             fail_operation(SYS_DESCRIPTOR_ERROR, 1'b0);
                             phase <= SYS_FINISH;
                         end else if (record_kind == SYS_RUNTIME &&
-                            record_data[517+:N] != {N{1'b1}}) begin
+                            record_data[517+:N] != {N{1'b1}} &&
+                            !(record_data[516:512] == 5'd15 && record_data[517+:N] != '0)) begin
                             fail_operation(SYS_UNSUPPORTED, 1'b0);
                             phase <= SYS_FINISH;
                         end else if (record_kind == SYS_RUNTIME &&

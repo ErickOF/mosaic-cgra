@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from pyuvm import uvm_sequence_item
 
 INPUTS = ('i_rstb', 'i_advance', 'i_channel_enable', 'i_delay', 'i_input_data', 'i_input_valid', 'i_flush')
-OUTPUTS = ('o_output_data', 'o_output_valid', 'o_output_transfer', 'o_channel_empty', 'o_all_empty', 'o_config_error')
+OUTPUTS = ('o_output_data', 'o_output_valid', 'o_output_transfer', 'o_channel_empty', 'o_all_empty', 'o_config_error',
+           'o_integrity_error')
 
 
 class RduItem(uvm_sequence_item):

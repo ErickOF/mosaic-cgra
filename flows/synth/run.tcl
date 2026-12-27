@@ -15,7 +15,8 @@
 #   MOSAIC_SYNTH_DC_SETUP     DC_SETUP_TCL: optional DC-specific setup.
 #   MOSAIC_SYNTH_BUILD        SYNTH_BUILD: directory for all generated files.
 # Other MOSAIC_SYNTH_* inputs configure constraints, clock port/period,
-# elaboration parameters, CPU count, and additional compile options.
+# elaboration parameters, CPU count, additional compile options, and the
+# optional power intent (MOSAIC_SYNTH_UPF, MOSAIC_SYNTH_UPF_SETUP).
 
 # Catch errors across the entire flow and return a failing batch exit code.
 # The Makefile also checks that each required handoff file is nonempty.
@@ -119,6 +120,26 @@ uniquify
 if {![link]} { error "Link failed; check the technology libraries." }
 
 # =============================================================
+# Power intent (optional)
+# =============================================================
+# SYNTH_UPF selects an IEEE 1801 file from src/upf. mosaic_clocked.upf fits
+# every top; mosaic_tile_pg.upf needs a BCT/VCT/SFT/MST tile elaborated with
+# SUPPORT_POWER_OFF=1 or SUPPORT_RETENTION=1 and reads MOSAIC_TILE_CLASS,
+# MOSAIC_TILE_RETENTION and MOSAIC_VDD_NOMINAL from the environment.
+# SYNTH_UPF_SETUP is the site script for set_voltage, operating conditions and
+# the isolation/retention/switch cell mapping of the selected library.
+set MOSAIC_UPF ""
+if {[info exists ::env(MOSAIC_SYNTH_UPF)]} { set MOSAIC_UPF $::env(MOSAIC_SYNTH_UPF) }
+if {$MOSAIC_UPF ne ""} {
+    if {![file readable $MOSAIC_UPF]} { error "UPF file not readable: $MOSAIC_UPF" }
+    load_upf $MOSAIC_UPF
+    if {[info exists ::env(MOSAIC_SYNTH_UPF_SETUP)] && $::env(MOSAIC_SYNTH_UPF_SETUP) ne ""} {
+        source $::env(MOSAIC_SYNTH_UPF_SETUP)
+    }
+    redirect -file "$PROJECT_HOME_SYN/reports/${DESIGN_NAME}_mv_pre.rpt" { check_mv_design -verbose }
+}
+
+# =============================================================
 # Preliminary checks
 # =============================================================
 # Validate the elaborated design before optimization and keep its diagnostics.
@@ -199,6 +220,13 @@ report_timing -max_paths 10 > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_timing.rp
 report_power           > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_power.rpt
 report_resources       > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_resources.rpt
 report_constraint -all_violators > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_constraints.rpt
+if {$MOSAIC_UPF ne ""} {
+    # Isolation, retention and switch cells are reported apart from the logic.
+    redirect -file "$PROJECT_HOME_SYN/reports/${DESIGN_NAME}_mv.rpt" { check_mv_design -verbose }
+    report_power_domain    > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_power_domains.rpt
+    report_isolation_cell  > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_isolation.rpt
+    report_retention_cell  > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_retention.rpt
+}
 if {[llength [info commands report_units]] > 0} {
     report_units > $PROJECT_HOME_SYN/reports/${DESIGN_NAME}_units.rpt
 }
@@ -216,6 +244,8 @@ write -hierarchy -format ddc -output $PROJECT_HOME_SYN/db/${DESIGN_NAME}.ddc
 write -hierarchy -format verilog -output $PROJECT_HOME_SYN/netlist/${DESIGN_NAME}_syn.v
 write_sdc $PROJECT_HOME_SYN/netlist/${DESIGN_NAME}.sdc
 write_sdf $PROJECT_HOME_SYN/netlist/${DESIGN_NAME}.sdf
+# The netlist-level UPF carries the inserted strategies to power analysis.
+if {$MOSAIC_UPF ne ""} { save_upf $PROJECT_HOME_SYN/netlist/${DESIGN_NAME}.upf }
 # Close the formal guidance stream before a successful batch exit.
 set_svf -off
 

@@ -60,6 +60,8 @@ module global_noc #(
     parameter ENABLE_TRACE = 0,
     parameter ASYNC_ENDPOINT_MASK = 0,
     parameter ASYNC_RESET = 0,
+    // Cycles without progress before a router output is reported stuck (0 = off).
+    parameter STUCK_LINK_CYCLES = 0,
     localparam int VW = NUM_VCS > 1 ? $clog2(NUM_VCS) : 1,
     parameter [8*VW-1:0] TRAFFIC_CLASS_TO_VC = default_vc_map(),
     parameter [7:0] TRAFFIC_CLASS_TO_SERVICE = 8'h30,
@@ -96,6 +98,7 @@ module global_noc #(
         ((CREDIT_RETURN_PIPELINE_STAGES >= 0 && CREDIT_RETURN_PIPELINE_STAGES <= 4) === 1'b1) &&
         ((FLOW_CONTROL == 0 || FLOW_CONTROL == 1) === 1'b1) &&
         ((ROUTING_ALGORITHM == 0 || ROUTING_ALGORITHM == 1) === 1'b1) &&
+        ((STUCK_LINK_CYCLES >= 0 && STUCK_LINK_CYCLES <= 65535) === 1'b1) &&
         ((NOC_PROFILE >= 0 && NOC_PROFILE <= 2) === 1'b1) &&
         ((ENABLE_QOS == 0 || ENABLE_QOS == 1) === 1'b1) &&
         ((ENABLE_LINK_PARITY == 0 || ENABLE_LINK_PARITY == 1) === 1'b1) &&
@@ -256,6 +259,7 @@ module global_noc #(
     output wire [NE*V*VO-1:0] o_endpoint_rx_vc_occupancy,
     output wire [NE*RX*RO-1:0] o_endpoint_rx_queue_occupancy,
     output wire [NN*5-1:0] o_fault_mask,
+    output wire [NN*5-1:0] o_link_stuck,
     output wire o_error,
     output wire [8-1:0] o_error_code,
     output wire o_fatal_error,
@@ -358,6 +362,9 @@ module global_noc #(
         value = {value[56:0], value[63:57]} ^ 64'(ASYNC_RESET);
         value = {value[56:0], value[63:57]} ^ 64'(TRAFFIC_CLASS_TO_VC);
         value = {value[56:0], value[63:57]} ^ 64'(TRAFFIC_CLASS_TO_SERVICE);
+        // Optional features enter the identity only when enabled.
+        if (STUCK_LINK_CYCLES != 0)
+            value = {value[56:0], value[63:57]} ^ 64'(STUCK_LINK_CYCLES);
 
         return value;
     endfunction
@@ -1210,6 +1217,7 @@ module global_noc #(
                 .ENABLE_LINK_PARITY(ENABLE_LINK_PARITY),
                 .BUFFER_PROTECTION(BUFFER_PROTECTION),
                 .OUTPUT_PIPELINE(ROUTER_OUTPUT_PIPELINE),
+                .STUCK_LINK_CYCLES(STUCK_LINK_CYCLES),
                 .TRAFFIC_CLASS_TO_VC(TRAFFIC_CLASS_TO_VC),
                 .TRAFFIC_CLASS_TO_SERVICE(TRAFFIC_CLASS_TO_SERVICE)
             ) u_router (
@@ -1279,7 +1287,9 @@ module global_noc #(
                 .o_output_credit_count(o_router_output_credit_count[n*5*V*CW+:5*V*CW]),
                 .o_idle(router_idle[n]),
                 .o_error(router_error[n]),
-                .o_fatal_error(router_fatal[n])
+                .o_fatal_error(router_fatal[n]),
+                .o_link_stuck(o_link_stuck[n*5+:5]),
+                .o_event_link_stuck()
             );
 
             tile_network_interface #(

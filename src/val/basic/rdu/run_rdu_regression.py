@@ -70,13 +70,19 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def assertion_define(args, name):
+    """Spec 8.18 HDL assertions run in every profile and probe."""
+    return f'+define+{name}' if args.sim == 'vcs' else f'-D{name}'
+
+
 def simulate(args, build, rtl, parameters, seed, probe=''):
     prefix = '-Prdu.' if args.sim == 'icarus' else '-pvalue+rdu.'
     width = parameters['NUM_CHANNELS'] * max(1, parameters['TOTAL_DELAY_ENTRIES'].bit_length())
     literals = parameters | dict(CHANNEL_CAPACITY=f"{width}'h{parameters['CHANNEL_CAPACITY']:x}")
     flags = ' '.join(shlex.quote(f'{prefix}{name}={value}') for name, value in literals.items())
     return run_simulation(args, ROOT, TEST_DIR, 'rdu', 'test_rdu', 'RduTest', build,
-        ' '.join(map(str, (*DEPENDENCIES, rtl))), parameters=parameters, compile_args=f'{args.compile_args} {flags}',
+        ' '.join(map(str, (*DEPENDENCIES, rtl, TEST_DIR / 'rdu_assertions.sv'))), parameters=parameters,
+        compile_args=f'{args.compile_args} {flags} {assertion_define(args, "MOSAIC_RDU_ASSERTIONS")}',
         environment={**{f'RDU_{name}': str(value) for name, value in parameters.items()},
             'RDU_SEED': str(seed), 'RDU_RANDOM_CYCLES': str(args.random_cycles),
             'RDU_CHECK_INTERNALS': '1', 'RDU_ASSERTION_PROBE': probe})

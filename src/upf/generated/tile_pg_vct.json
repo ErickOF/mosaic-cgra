@@ -1,0 +1,520 @@
+{
+ "checks": [
+  {
+   "check": "two power domains",
+   "detail": [
+    "PD_BODY",
+    "PD_TILE"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "PD_TILE includes the tile scope",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "PD_BODY element is one instance",
+   "detail": "g_vct/u_body",
+   "status": "PASS"
+  },
+  {
+   "check": "u_shell sits next to the body",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_isolate is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_power_enable is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_save is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_restore is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_power_good is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_isolation_ack is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_save_done is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_restore_done is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "switch control is o_body_power_enable",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_LOW uses o_body_isolate active high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_LOW clamps on the always-on side",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH uses o_body_isolate active high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH clamps on the always-on side",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element i_body_idle is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element i_body_safe_point is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element i_body_drain_done is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "every body output has a clamp",
+   "detail": [],
+   "status": "PASS"
+  },
+  {
+   "check": "every body output drives a parent net",
+   "detail": [],
+   "status": "PASS"
+  },
+  {
+   "check": "retention strategy present only for retention tiles",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "retention save is o_body_save high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "retention restore is o_body_restore high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "retention covers the whole body",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "power state table has TILE_ON and BODY_OFF",
+   "detail": [
+    "TILE_ON",
+    "BODY_OFF"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "every sequential element of the body is modelled",
+   "detail": [],
+   "status": "PASS"
+  }
+ ],
+ "domains": {
+  "PD_BODY": {
+   "elements": [
+    "g_vct/u_body"
+   ],
+   "state": "switchable",
+   "supply": "SS_BODY"
+  },
+  "PD_TILE": {
+   "elements": [
+    "."
+   ],
+   "state": "always_on",
+   "supply": "SS_AON"
+  }
+ },
+ "isolation": {
+  "acknowledgement": "i_body_isolation_ack",
+  "crossings": [
+   {
+    "clamp": 0,
+    "net": "vct.i_body_busy",
+    "port": "i_body_busy",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_completed",
+    "port": "i_body_completed",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_data_in_ready",
+    "port": "i_body_data_in_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_data_out_metadata",
+    "port": "i_body_data_out_metadata",
+    "strategy": "ISO_BODY_LOW",
+    "width": 128
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_data_out_payload",
+    "port": "i_body_data_out_payload",
+    "strategy": "ISO_BODY_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_data_out_valid",
+    "port": "i_body_data_out_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 1,
+    "net": "vct.i_body_drain_done",
+    "port": "i_body_drain_done",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_error",
+    "port": "i_body_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_error_code",
+    "port": "i_body_error_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_event_in_ready",
+    "port": "i_body_event_in_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_event_out_payload",
+    "port": "i_body_event_out_payload",
+    "strategy": "ISO_BODY_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_event_out_valid",
+    "port": "i_body_event_out_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_fatal_error",
+    "port": "i_body_fatal_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "net": "vct.i_body_idle",
+    "port": "i_body_idle",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_predicate_in_ready",
+    "port": "i_body_predicate_in_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_predicate_out_metadata",
+    "port": "i_body_predicate_out_metadata",
+    "strategy": "ISO_BODY_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_predicate_out_payload",
+    "port": "i_body_predicate_out_payload",
+    "strategy": "ISO_BODY_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_predicate_out_valid",
+    "port": "i_body_predicate_out_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "net": "vct.i_body_safe_point",
+    "port": "i_body_safe_point",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_stall_reasons",
+    "port": "i_body_stall_reasons",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_validate_context_id",
+    "port": "i_body_validate_context_id",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_validate_context_version",
+    "port": "i_body_validate_context_version",
+    "strategy": "ISO_BODY_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_validate_error_code",
+    "port": "i_body_validate_error_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_validate_legal",
+    "port": "i_body_validate_legal",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_validate_ready",
+    "port": "i_body_validate_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_validate_result_valid",
+    "port": "i_body_validate_result_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.i_body_wakeup_required",
+    "port": "i_body_wakeup_required",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.advance_context",
+    "port": "o_advance_context",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "vct.advance_valid",
+    "port": "o_advance_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "vct.g_vct.body_counter_data",
+    "port": "o_counter_data",
+    "strategy": "ISO_BODY_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "net": "vct.isolated_ingress",
+    "port": "o_isolated_data_payload",
+    "strategy": "ISO_BODY_LOW",
+    "width": 256
+   }
+  ],
+  "location": "parent",
+  "sense": "high",
+  "signal": "o_body_isolate"
+ },
+ "parameters": {
+  "ACC_WIDTH": 32,
+  "ARCH_VERSION_WIDTH": 16,
+  "ASYNC_RESET": 0,
+  "BYPASS_PROFILE": 1,
+  "CAPABILITY_ID_WIDTH": 32,
+  "CHANNEL_TIMEOUT_CYCLES": 0,
+  "CONFIG_ASYNC": 1,
+  "CONFIG_DATA_WIDTH": 64,
+  "CONFIG_QUEUE_DEPTH": 4,
+  "CONFIG_WORD_COUNT": 32,
+  "CONTEXT_CHECKSUM_WIDTH": 32,
+  "CONTEXT_DEPTH": 4,
+  "CONTEXT_PROTECTION": 0,
+  "CONTEXT_VERSION_WIDTH": 16,
+  "CONTROL_PROTECTION": 1,
+  "DATA_INPUT_PORTS": 2,
+  "DATA_METADATA_WIDTH": 64,
+  "DATA_OUTPUT_PORTS": 2,
+  "DOT_LATENCY": 2,
+  "ELEMENT_WIDTH": 8,
+  "ENABLE_DOT_PRODUCT": 0,
+  "ENABLE_LANE_ALU": 1,
+  "ENABLE_REDUCTION": 1,
+  "ERROR_CODE_WIDTH": 8,
+  "ERROR_DISABLE_THRESHOLD": 0,
+  "EVENT_INPUT_PORTS": 1,
+  "EVENT_OUTPUT_PORTS": 1,
+  "EVENT_WIDTH": 32,
+  "FU_PROFILE": 1,
+  "INPUT_BUFFER_DEPTH": 1,
+  "INPUT_ELASTIC_MASK": 3,
+  "INPUT_FIFO_DEPTH": 2,
+  "KERNEL_ID_WIDTH": 16,
+  "LANE_LATENCY": 1,
+  "MAC_LATENCY": 1,
+  "METADATA_PASSTHROUGH": 0,
+  "MUL_LATENCY": 1,
+  "NUM_LANES": 4,
+  "OUTPUT_BUFFER_DEPTH": 1,
+  "OUTPUT_ELASTIC_MASK": 3,
+  "OWNER_ID_WIDTH": 16,
+  "PREDICATE_DEPTH": 4,
+  "PREDICATE_INPUT_PORTS": 1,
+  "PREDICATE_METADATA_WIDTH": 16,
+  "PREDICATE_OUTPUT_PORTS": 1,
+  "RDU_ALLOCATION": 0,
+  "RDU_TOTAL_DELAY_ENTRIES": 8,
+  "REDUCTION_LATENCY": 1,
+  "REGISTER_BYPASS": 0,
+  "REQUIRE_CANONICAL_FORMAT": 1,
+  "RESULT_QUEUE_DEPTH": 2,
+  "RUNTIME_TAG_WIDTH": 8,
+  "SCALAR_ACC_DEPTH": 2,
+  "STALL_REASON_WIDTH": 8,
+  "SUPPORTED_PRECISIONS": 1,
+  "SUPPORT_BROADCAST": 1,
+  "SUPPORT_COMPLEX": 0,
+  "SUPPORT_CONTEXT_CHECKSUM": 1,
+  "SUPPORT_FP32": 0,
+  "SUPPORT_FP_DOT": 0,
+  "SUPPORT_LANE_SELECT": 1,
+  "SUPPORT_MAC": 1,
+  "SUPPORT_MINMAX": 1,
+  "SUPPORT_MUL": 1,
+  "SUPPORT_MX": 0,
+  "SUPPORT_POWER_OFF": 1,
+  "SUPPORT_PREDICATED_TOKEN": 1,
+  "SUPPORT_REQUANT": 0,
+  "SUPPORT_RETENTION": 1,
+  "SUPPORT_SATURATION": 1,
+  "SUPPORT_SPATIAL_TEMPORAL": 1,
+  "SUPPORT_TRACE": 0,
+  "SYNC_PROFILE": 1,
+  "TILE_ID": 0,
+  "TILE_ID_WIDTH": 16,
+  "TRACE_WIDTH": 64,
+  "VECTOR_ACC_DEPTH": 2,
+  "VECTOR_EXTENSION_PROFILE": 0,
+  "VRF_DEPTH": 8,
+  "VRF_PROTECTION": 1,
+  "VRF_READ_PORTS": 2,
+  "VRF_WRITE_PORTS": 1,
+  "WRITE_SLICE_WIDTH": 8
+ },
+ "power_states": {
+  "BODY_OFF": {
+   "VDD": "ON",
+   "VDD_BODY": "OFF"
+  },
+  "TILE_ON": {
+   "VDD": "ON",
+   "VDD_BODY": "ON"
+  }
+ },
+ "profile": "tile_pg",
+ "retention": true,
+ "retention_rule": {
+  "bits": 9262,
+  "elements": "all sequential elements of the body",
+  "restore": "o_body_restore",
+  "save": "o_body_save"
+ },
+ "schema": 1,
+ "sequence": [
+  "DRAINING",
+  "SAVING",
+  "ISOLATING",
+  "POWERING_DOWN",
+  "RETENTION|OFF",
+  "POWERING_UP",
+  "RESTORING|REINITIALIZING",
+  "WAKEUP",
+  "ACTIVE"
+ ],
+ "sequential_elements": 259,
+ "state_policy": {
+  "always_on": "u_shell: contexts, configuration, runtime state, stream queues, tile_power_controller",
+  "drained": "body FIFOs, RDU, result queues and pipelines before SAVING/ISOLATING",
+  "reinitialized": "every sequential element of u_body after OFF (REINITIALIZING flush)",
+  "retained": "every sequential element of u_body in RETENTION"
+ },
+ "switch": {
+  "ack": "i_body_power_good",
+  "control": "o_body_power_enable",
+  "name": "SW_BODY"
+ },
+ "tile_class": "vct",
+ "upf": "src/upf/mosaic_tile_pg.upf"
+}

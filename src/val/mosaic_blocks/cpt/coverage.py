@@ -19,11 +19,13 @@ class CptCoverage(CoverageCollector):
         goals=['activation','validation_rejection','predicate','comparison','registers',
             'events','wait_any','wait_all','barrier','loop','backpressure','random',
             'false_suppress','ownership','duplicate','saturation','suspend_resume',
-            'drain','reset_pending','unknown_ready','unknown_reset','loop_suspend','completion','bounded_loop','zero_trip']
+            'drain','reset_pending','unknown_ready','unknown_reset','loop_suspend','completion','bounded_loop','zero_trip',
+            'activity_counters']
         if self.config.LOOP_EXPORT_LEVELS>1:goals+=['multiple_exports']
         if self.config.EVENT_PROTECTION:goals+=['event_fault']
         if self.config.CONTEXT_DEPTH>1:goals+=['context_chain']
         if self.config.FU_PROFILE:goals += ['action']
+        if self.config.SUPPORT_CHECKPOINT:goals += ['checkpoint']
         if self.config.FU_PROFILE and self.config.SUPPORT_CLUSTER_LIFECYCLE:goals+=['action_drain']
         if self.config.FU_PROFILE and self.config.SUPPORT_TIMEOUT and self.config.SUPPORT_CLUSTER_LIFECYCLE:
             goals += ['rejection','timeout_query']

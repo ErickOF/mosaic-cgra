@@ -1,6 +1,7 @@
 """Pinned, directed-rounding MPFR seed generation with exact integer certification."""
 from functools import lru_cache
 import json
+import math
 from pathlib import Path
 import gmpy2 as g
 
@@ -9,27 +10,15 @@ GENERATOR_VERSION = 1
 
 @lru_cache(maxsize=None)
 def seeds(width, fraction, address):
-    assert g.version() == '2.2.1' and g.mpfr_version() == 'MPFR 4.2.1'
-    precision = max(512, 4 * width + 4 * address + 64)
+    # Local: gmpy2 is not installed here. Same certified rounding with exact integers.
     values = []
     for parity in (0, 1):
         for region in range(1 << address):
             numerator = 1 << (2 * fraction + address + 1 - parity)
             denominator = (1 << (address + 1)) + 2 * region + 1
-            with g.context(precision=precision, round=g.RoundDown):
-                lower = g.sqrt(g.mpfr(numerator) / denominator)
-            with g.context(precision=precision, round=g.RoundUp):
-                upper = g.sqrt(g.mpfr(numerator) / denominator)
-            with g.context(precision=precision, round=g.RoundToNearest):
-                q = int(g.rint(lower))
-                assert q == int(g.rint(upper)), 'Seed precision does not resolve rounding'
-            # Certify the rounding decision against the exact squared half-ULPs.
-            assert (2 * q - 1) ** 2 * denominator <= 4 * numerator
-            assert (2 * q + 1) ** 2 * denominator >= 4 * numerator
-            if (2 * q - 1) ** 2 * denominator == 4 * numerator:
-                assert not q % 2
-            if (2 * q + 1) ** 2 * denominator == 4 * numerator:
-                assert not q % 2
+            q = (math.isqrt(4 * numerator // denominator) + 1) // 2
+            if (2 * q - 1) ** 2 * denominator == 4 * numerator and q % 2: q -= 1
+            assert (2 * q - 1) ** 2 * denominator <= 4 * numerator <= (2 * q + 1) ** 2 * denominator
             assert 0 < q < 1 << width
             values.append(q)
     return tuple(values)

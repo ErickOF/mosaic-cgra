@@ -53,6 +53,7 @@ module static_mesh_control #(
     input wire i_enable,
     input wire i_drain,
     input wire i_flush,
+    input wire i_deactivate,
     input wire i_error_clear,
     input wire i_boundary_isolate,
     input wire i_test_enable,
@@ -174,10 +175,10 @@ module static_mesh_control #(
 
     localparam int CTX = $bits(context_t);
     wire run = i_reset_n === 1'b1;
-    wire global_known = ((^{i_enable, i_drain, i_flush, i_error_clear, i_boundary_isolate,
+    wire global_known = ((^{i_enable, i_drain, i_flush, i_deactivate, i_error_clear, i_boundary_isolate,
         i_test_enable, i_scan_enable, i_cfg_valid, i_cfg_rsp_ready, i_link_fault_valid} === 1'b0 ||
-        ^{i_enable, i_drain, i_flush, i_error_clear, i_boundary_isolate, i_test_enable,
-        i_scan_enable, i_cfg_valid, i_cfg_rsp_ready, i_link_fault_valid} === 1'b1));
+        ^{i_enable, i_drain, i_flush, i_deactivate, i_error_clear, i_boundary_isolate,
+        i_test_enable, i_scan_enable, i_cfg_valid, i_cfg_rsp_ready, i_link_fault_valid} === 1'b1));
     wire [CTX-1:0] contexts [CD];
     logic [CTX-1:0] context_next [CD];
     wire [CD-1:0] context_bad;
@@ -604,6 +605,19 @@ module static_mesh_control #(
 
                 if (q.tick >= tick_modulus) n.tick = q.tick + 1'b1 - 32'(active_period);
             end
+        end
+
+        // Owner release: the retired kernel's context must not stay active, or the next
+        // tenant could never rewrite that context (MESH_ERR_ACTIVE). Flush has already
+        // drained the transport; the stored images stay and are rewritten under their own
+        // monotonic version.
+        if (run && i_deactivate === 1'b1 && q.active && q.phase == MESH_CONTROL_READY) begin
+            // The epoch returns to 0 with the cluster and the array (they restart a tenant at
+            // epoch 0); the next package and commit epochs are derived from it.
+            n.active = 1'b0;
+            n.epoch = '0;
+            n.schedule_started = 1'b0;
+            n.tick = '0;
         end
 
         if (run && i_flush === 1'b0) n.flush_seen = 1'b0;

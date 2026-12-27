@@ -45,6 +45,7 @@ PROFILES=(case('balanced'),case('single',NOC_X=1,NOC_Y=1),
         ENDPOINT_DATA_WIDTH=64,ENDPOINT_RX_QUEUE_DEPTH=1),
     case('odd_width',ENDPOINT_DATA_WIDTH=40),
     case('counters_off',ENABLE_COUNTERS=0),
+    case('stuck_watch',STUCK_LINK_CYCLES=24),
 )
 POSITIVE=('NOC_X','NOC_Y','NUM_VCS','INPUT_VC_DEPTH','MAX_ACTIVE_FLOWS','MAX_PACKET_FLITS',
     'ENDPOINT_TX_QUEUE_DEPTH','ENDPOINT_RX_VC_DEPTH','ENDPOINT_RX_QUEUE_DEPTH')
@@ -58,7 +59,8 @@ INVALID=tuple((f'{k}_{label}',{k:v}) for k in POSITIVE
     ('control_protection',dict(CONTROL_PROTECTION=1)),('segmentation',dict(MAX_PACKET_FLITS=2)),
     ('fragment_width',dict(FRAGMENT_INDEX_WIDTH=1)),('unaligned_flit',dict(FLIT_DATA_WIDTH=31)),
     ('unaligned_beat',dict(ENDPOINT_DATA_WIDTH=127)),('flow_control',dict(FLOW_CONTROL=2)),
-    ('route',dict(ROUTING_ALGORITHM=2)),('stages',dict(LINK_PIPELINE_STAGES=5)),
+    ('route',dict(ROUTING_ALGORITHM=2)),('stuck_negative',dict(STUCK_LINK_CYCLES=-1)),
+    ('stuck_limit',dict(STUCK_LINK_CYCLES=65536)),('stuck_x',dict(STUCK_LINK_CYCLES="32'bx")),('stages',dict(LINK_PIPELINE_STAGES=5)),
     ('credit_stages',dict(CREDIT_RETURN_PIPELINE_STAGES=-1)),('trace',dict(ENABLE_TRACE=1)),
     ('metadata_width',dict(USER_METADATA_WIDTH=32)),('class_map',dict(TRAFFIC_CLASS_TO_VC=0)),
     ('service_map',dict(TRAFFIC_CLASS_TO_SERVICE=0)),('output_pipeline',dict(ROUTER_OUTPUT_PIPELINE=0)),

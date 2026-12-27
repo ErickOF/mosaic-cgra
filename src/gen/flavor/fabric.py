@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 from flavor.model import ROOT, generator as legacy
-from flavor.native import defaults, integer, ports
+from flavor.native import declarations, defaults, integer, ports
 from flavor.tile_catalog import effective
 
 PROFILE = "Configurable"
@@ -30,7 +30,7 @@ _sources = tuple(dict.fromkeys((*legacy.SOURCES, *load_sources("sft", "sft_sourc
     *load_sources("cpt", "cpt_sources"), "mosaic_blocks/sft", "mosaic_blocks/cpt",
     "building_blocks/vector_lane_pkg", "mosaic_blocks/vct_pkg", "basic/vector_register_file",
     "building_blocks/vector_lane", "mosaic_blocks/vct_vrf", "mosaic_blocks/vct_accumulator",
-    "mosaic_blocks/vct_body", "mosaic_blocks/vct")))
+    "mosaic_blocks/vct_body", "mosaic_blocks/vct", "building_blocks/link_width_adapter")))
 SOURCES = tuple(name for name in _sources if name.endswith("_pkg")) + tuple(
     name for name in _sources if not name.endswith("_pkg"))
 
@@ -40,6 +40,10 @@ def parameters(tile):
     p = defaults(kind) | effective(tile) | {"TILE_ID": tile["id"]}
     if kind == "BCT":
         p.update(DATA_INPUT_PORTS=2, DATA_OUTPUT_PORTS=2)
+        if "CONFIG_WORD_COUNT" not in p:
+            # The RTL default is a package function of the context geometry.
+            expressions, _ = declarations("mosaic_blocks/bct")
+            p["CONFIG_WORD_COUNT"] = integer(expressions["CONFIG_WORD_COUNT"], p.__getitem__)
     if kind == "SFT":
         p["CONFIG_WORD_COUNT"] = (512 + (1 << p["LUT_ADDRESS_WIDTH"]) * p["OUTPUT_WIDTH"] +
             ((p["POLY_MAX_DEGREE"] + 1) * p["POLY_COEFFICIENT_WIDTH"] if p["ENABLE_POLYNOMIAL"]
@@ -62,9 +66,16 @@ def validate_parameters(tile):
     if kind == "BCT":
         require(2 * p["MULTIPLY_OPERAND_WIDTH"] <= p["DATA_WIDTH"],
                 "twice the multiplier operand width must fit the tile data width")
+        formats, width = p["SUPPORTED_FORMATS"], p["DATA_WIDTH"]
+        for bit, minimum, name in ((1, 8, "INT8"), (2, 16, "INT16"), (3, 32, "INT32"),
+                                   (4, 16, "packed INT4"), (5, 16, "FP16"), (6, 16, "BF16")):
+            require(not formats >> bit & 1 or width >= minimum,
+                    f"{name} needs a data width of at least {minimum}")
+        require(not formats >> 4 & 1 or p["ENABLE_MULTIPLIER"] or p["ENABLE_MAC"],
+                "packed INT4 needs the multiplier or the MAC")
+        require(not formats >> 5 or p["ENABLE_MULTIPLIER"],
+                "FP16 and BF16 need the multiplier")
     if kind == "MST":
-        require(p["SUPPORT_CIRCULAR"] == 0,
-                "circular addressing requires an unreleased MST adapter")
         require(p["SUPPORT_WIDTH_CONVERSION"] or p["SHELL_DATA_WIDTH"] == p["MEMORY_DATA_WIDTH"],
                 "different shell and memory widths require width conversion")
     if kind == "VCT":
@@ -74,11 +85,31 @@ def validate_parameters(tile):
                 p["ELEMENT_WIDTH"] % p["WRITE_SLICE_WIDTH"] == 0 and
                 p["ACC_WIDTH"] % p["WRITE_SLICE_WIDTH"] == 0,
                 "write slices must divide both element and accumulator widths")
+        require(p["SUPPORTED_PRECISIONS"] < 4 or p["ELEMENT_WIDTH"] >= 8,
+                "quarter precision needs an element width of at least 8")
+        require(not p["VECTOR_EXTENSION_PROFILE"] or p["ACC_WIDTH"] >=
+                2 * p["ELEMENT_WIDTH"] + p["NUM_LANES"].bit_length(),
+                "the vector extension needs ACC_WIDTH of at least 2*ELEMENT_WIDTH + "
+                "clog2(NUM_LANES + 1) for exact sums of squares")
         require(max(p["MUL_LATENCY"], p["MAC_LATENCY"]) <= p["LANE_LATENCY"],
                 "lane latency must cover multiplier and MAC latency")
         require(not p["ENABLE_DOT_PRODUCT"] or p["ACC_WIDTH"] >=
                 2 * p["ELEMENT_WIDTH"] + (p["NUM_LANES"] - 1).bit_length(),
                 "dot-product accumulator is too narrow")
+        require(not p["SUPPORT_FP_DOT"] or (p["ENABLE_DOT_PRODUCT"] and
+                p["ELEMENT_WIDTH"] == 16 and p["ACC_WIDTH"] >= 32),
+                "the FP16/BF16 dot product needs the dot product, 16-bit elements and a "
+                "32-bit accumulator")
+        require(not p["SUPPORT_FP32"] or (p["ELEMENT_WIDTH"] == 32 and p["ACC_WIDTH"] >= 32),
+                "binary32 operations need 32-bit elements and a 32-bit accumulator")
+        require(p["ELEMENT_WIDTH"] != 32 or p["SUPPORT_FP32"],
+                "32-bit elements are only released with the binary32 operations")
+        require(not p["SUPPORT_COMPLEX"] or (p["ELEMENT_WIDTH"] % 2 == 0 and
+                p["ELEMENT_WIDTH"] >= 4), "complex elements need an even element width")
+        require(not p["SUPPORT_MX"] or (p["ENABLE_DOT_PRODUCT"] and p["ELEMENT_WIDTH"] >= 8 and
+                p["ACC_WIDTH"] >= 32),
+                "the microscaling dot product needs the dot product, 8-bit elements or wider "
+                "and a 32-bit accumulator")
     if kind == "SFT":
         require(p["INPUT_FRAC_BITS"] < p["INPUT_WIDTH"] and
                 p["OUTPUT_FRAC_BITS"] < p["OUTPUT_WIDTH"] and
@@ -86,6 +117,16 @@ def validate_parameters(tile):
                 "fraction bits must fit their associated number format")
         require(p["INPUT_FRAC_BITS"] < p["POLY_COEFFICIENT_WIDTH"] <= p["INTERNAL_WIDTH"],
                 "polynomial coefficients must fit the internal format")
+        require(not p["SUPPORT_TRIG"] or p["ENABLE_POLYNOMIAL"],
+                "sine and cosine need the polynomial unit")
+        require(not p["SUPPORT_TRIG"] or 2 <= p["INPUT_FRAC_BITS"] <= p["INPUT_WIDTH"] - 2,
+                "sine and cosine need 2 to INPUT_WIDTH - 2 phase fraction bits")
+        require(not p["SUPPORT_SOFTMAX"] or
+                (p["INPUT_FRAC_BITS"] <= 24 and p["OUTPUT_FRAC_BITS"] <= 24),
+                "softmax carries at most 24 fraction bits")
+        require(not p["SUPPORT_FUNCTIONS"] or
+                (p["INPUT_FRAC_BITS"] <= 24 and p["OUTPUT_FRAC_BITS"] <= 24),
+                "elementary functions carry at most 24 fraction bits")
         for prefix, headroom in (("RECIP", 2), ("RSQRT", 3)):
             require(p[f"{prefix}_INTERNAL_FRAC_BITS"] + headroom <=
                     p[f"{prefix}_INTERNAL_WIDTH"] and p[f"{prefix}_SEED_ADDRESS_WIDTH"] + 2
@@ -107,11 +148,37 @@ def validate_parameters(tile):
     return p
 
 
+SWITCH_PROFILES = ("minimal", "balanced", "flexible")
+WIDTH_POLICIES = ("uniform", "serialized")
+OPTIONAL = {"switch_connectivity", "link_width_policy", "link_width"}
+OPPOSITE_SLOT = {2: 4, 3: 5, 4: 2, 5: 3}
+
+
+def connectivity_mask(profile):
+    """Local-switch CONNECTIVITY_MASK (bit o*6+i) for a spec 9.10.1 profile.
+
+    Slots 0/1 are the native tile; 2/3/4/5 are N/E/S/W. Tile delivery (outputs 0/1)
+    accepts every input in all profiles. balanced removes U-turns; minimal keeps only
+    tile injection and straight-through neighbor paths on direction outputs.
+    """
+    mask = 0
+    for o in range(6):
+        for i in range(6):
+            if o < 2 or profile == "flexible":
+                edge = True
+            elif profile == "balanced":
+                edge = i != o
+            else:
+                edge = i < 2 or i == OPPOSITE_SLOT[o]
+            mask |= int(edge) << (o * 6 + i)
+    return mask
+
+
 def validate(d):
     required = {"schema", "profile", "cluster_id", "rows", "cols", "context_depth",
                 "scratchpad_banks", "scratchpad_bank_words", "clock_gating",
                 "lifecycle_timeout", "tiles"}
-    if not isinstance(d, dict) or set(d) != required:
+    if not isinstance(d, dict) or set(d) - OPTIONAL != required:
         raise ValueError("A configurable grid requires the standard cluster descriptor fields")
     if d["schema"] != "mosaic-cluster-v1" or d["profile"] != PROFILE:
         raise ValueError("Expected the Configurable cluster profile")
@@ -132,6 +199,13 @@ def validate(d):
     capacity = d["scratchpad_banks"] * d["scratchpad_bank_words"] * 8
     if d["scratchpad_banks"] > 16 or not 16 <= capacity <= 1048576:
         raise ValueError("Scratchpad geometry must use at most 16 banks and 16 B–1 MiB")
+    if d.get("switch_connectivity", "balanced") not in SWITCH_PROFILES:
+        raise ValueError("switch_connectivity must be minimal, balanced or flexible")
+    if d.get("link_width_policy", "uniform") not in WIDTH_POLICIES:
+        raise ValueError("link_width_policy must be uniform or serialized")
+    if "link_width" in d and (d.get("link_width_policy") != "serialized" or
+            type(d["link_width"]) is not int or d["link_width"] < 1):
+        raise ValueError("link_width is a positive integer used only with serialized links")
     tiles = d["tiles"]
     if not isinstance(tiles, list) or len(tiles) != d["rows"] * d["cols"]:
         raise ValueError("Every grid position requires an explicit tile")
@@ -156,9 +230,16 @@ def validate(d):
         native.append(dict(tile=tile, parameters=p, ports=interface,
             width=interface["i_data_in_payload"][1] // interface["i_data_in_valid"][1],
             metadata=interface["i_data_in_metadata"][1] // interface["i_data_in_valid"][1]))
-    return dict(n=len(tiles), capacity=capacity, native=native,
-                data_width=max(item["width"] for item in native),
-                metadata_width=max(item["metadata"] for item in native))
+    result = dict(n=len(tiles), capacity=capacity, native=native,
+                  data_width=max(item["width"] for item in native),
+                  metadata_width=max(item["metadata"] for item in native))
+    if d.get("link_width_policy") == "serialized":
+        # Spec 9.6 strategy 3: uniform physical links, wide tiles serialize.
+        link = d.get("link_width", min(item["width"] for item in native))
+        if link > min(item["width"] for item in native):
+            raise ValueError("link_width may not exceed the narrowest native tile width")
+        result.update(link_width=link, data_width=link + 1)
+    return result
 
 
 class Fabric(legacy.Wrapper):
@@ -181,6 +262,7 @@ def build(d, geometry, *, wrapper=None):
     else:
         w.assign("gclk", "i_clk")
     width, metadata = geometry["data_width"], geometry["metadata_width"]
+    serialized = "link_width" in geometry
     natives, routers, descriptions = [], {}, []
     for item in sorted(geometry["native"], key=lambda item:
                        (item["tile"]["row"], item["tile"]["col"])):
@@ -199,6 +281,10 @@ def build(d, geometry, *, wrapper=None):
         natives.append((tile, native))
         sp = dict(NUM_INPUTS=6, NUM_OUTPUTS=6, DATA_WIDTH=width,
                   METADATA_WIDTH=metadata, CONTEXT_ID_WIDTH=8)
+        profile = d.get("switch_connectivity", "balanced")
+        switch_parameters = dict(sp)
+        if profile != "flexible":
+            switch_parameters["CONNECTIVITY_MASK"] = f"36'h{connectivity_mask(profile):09x}"
         bindings = dict(i_clk="gclk", i_rstb="i_rstb")
         for name, (_, bits) in ports("building_blocks/local_switch", sp).items():
             if name.startswith(("i_input_", "o_input_", "i_output_", "o_output_")):
@@ -206,28 +292,38 @@ def build(d, geometry, *, wrapper=None):
         expose = {name: name[:2] + f"route_{tile['id']}_" + name[2:]
                   for name in ports("building_blocks/local_switch", sp) if name not in bindings}
         router = w.instance("building_blocks/local_switch", f"router_{tile['id']}", sp,
-                            sp, bindings, expose)
+                            switch_parameters, bindings, expose)
         routers[tile["row"], tile["col"]] = router
         # Slots 0/1 connect the native tile. Slots 2/3/4/5 are N/E/S/W.
         for channel in range(2):
             tx = channel < interface["o_data_out_valid"][1]
             rx = channel < interface["i_data_in_valid"][1]
+            if serialized and tx:
+                serialize(w, tile, channel, item, native, interface, router, width, metadata)
+                continue_tx = False
+            else:
+                continue_tx = True
             for suffix, source, count in (("data", "payload", item["width"]),
                                           ("metadata", "metadata", item["metadata"])):
+                if not continue_tx:
+                    break
                 bus = width if suffix == "data" else metadata
                 value = f"{bus}'({native['o_data_out_' + source]}[{channel*count}+:{count}])"
                 w.assign(f"{router['i_input_' + suffix]}[{channel*bus}+:{bus}]", value if tx else "'0")
             source = native['o_data_out_valid']
             if interface["o_data_out_valid"][1] > 1:
                 source += f"[{channel}]"
-            w.assign(f"{router['i_input_valid']}[{channel}]", source if tx else "1'b0")
-            if tx:
+            if continue_tx:
+                w.assign(f"{router['i_input_valid']}[{channel}]", source if tx else "1'b0")
+            if tx and continue_tx:
                 target = native['i_data_out_ready']
                 if interface["i_data_out_ready"][1] > 1:
                     target += f"[{channel}]"
                 w.assign(target, f"{router['o_input_ready']}[{channel}]")
             fit = []
-            if rx:
+            if rx and serialized:
+                deserialize(w, tile, channel, item, native, router, width, metadata)
+            elif rx:
                 for suffix, destination, count in (("data", "payload", item["width"]),
                                                    ("metadata", "metadata", item["metadata"])):
                     bus = width if suffix == "data" else metadata
@@ -276,6 +372,59 @@ def build(d, geometry, *, wrapper=None):
                 w.assign(f"{router['i_output_ready']}[{slot}]", ready)
     memory(w, d, natives)
     return w, descriptions, boundaries
+
+
+def adapter_parameters(item, link, metadata, serialize_value):
+    return dict(WIDE_WIDTH=item["width"], LINK_WIDTH=link, METADATA_WIDTH=metadata,
+                SERIALIZE=serialize_value)
+
+
+def serialize(w, tile, channel, item, native, interface, router, width, metadata):
+    """Wide tile output to LSB-first link beats; bit `link` of the switch word is last."""
+    link = width - 1
+    p = adapter_parameters(item, link, metadata, 1)
+    prefix = f"tile_{tile['id']}_serialize_{channel}"
+    valid, ready = native["o_data_out_valid"], native["i_data_out_ready"]
+    if interface["o_data_out_valid"][1] > 1:
+        valid += f"[{channel}]"
+    if interface["i_data_out_ready"][1] > 1:
+        ready += f"[{channel}]"
+    count, mcount = item["width"], item["metadata"]
+    adapter = w.instance("building_blocks/link_width_adapter", prefix, p, p, dict(
+        i_clk="gclk", i_rstb="i_rstb", i_flush="1'b0", i_error_clear="1'b0",
+        i_wide_valid=valid,
+        i_wide_data=f"{native['o_data_out_payload']}[{channel*count}+:{count}]",
+        i_wide_metadata=f"{metadata}'({native['o_data_out_metadata']}[{channel*mcount}+:{mcount}])",
+        i_link_ready=f"{router['o_input_ready']}[{channel}]"))
+    w.assign(ready, adapter["o_wide_ready"])
+    w.assign(f"{router['i_input_valid']}[{channel}]", adapter["o_link_valid"])
+    w.assign(f"{router['i_input_data']}[{channel*width}+:{width}]",
+             f"{{{adapter['o_link_last']}, {adapter['o_link_data']}}}")
+    w.assign(f"{router['i_input_metadata']}[{channel*metadata}+:{metadata}]",
+             adapter["o_link_metadata"])
+
+
+def deserialize(w, tile, channel, item, native, router, width, metadata):
+    """Link beats back to the native width; overflow or excess bits set width_error."""
+    link = width - 1
+    p = adapter_parameters(item, link, metadata, 0)
+    prefix = f"tile_{tile['id']}_deserialize_{channel}"
+    count, mcount = item["width"], item["metadata"]
+    clear = w.port(f"i_tile_{tile['id']}_width_error_clear_{channel}", "input")
+    adapter = w.instance("building_blocks/link_width_adapter", prefix, p, p, dict(
+        i_clk="gclk", i_rstb="i_rstb", i_flush="1'b0", i_error_clear=clear,
+        i_link_valid=f"{router['o_output_valid']}[{channel}]",
+        i_link_data=f"{router['o_output_data']}[{channel*width}+:{link}]",
+        i_link_last=f"{router['o_output_data']}[{channel*width+link}]",
+        i_link_metadata=f"{router['o_output_metadata']}[{channel*metadata}+:{metadata}]",
+        i_wide_ready=f"{native['o_data_in_ready']}[{channel}]"))
+    w.assign(f"{router['i_output_ready']}[{channel}]", adapter["o_link_ready"])
+    w.assign(f"{native['i_data_in_valid']}[{channel}]", adapter["o_wide_valid"])
+    w.assign(f"{native['i_data_in_payload']}[{channel*count}+:{count}]", adapter["o_wide_data"])
+    w.assign(f"{native['i_data_in_metadata']}[{channel*mcount}+:{mcount}]",
+             f"{adapter['o_wide_metadata']}[{mcount-1}:0]")
+    name = w.port(f"o_tile_{tile['id']}_width_error_{channel}", "output")
+    w.assign(name, adapter["o_error"])
 
 
 def memory(w, d, natives):
@@ -345,8 +494,16 @@ def generate(descriptor, output, artifacts):
         geometry={key: value for key, value in g.items() if key != "native"},
         tile_parameter_table=tiles, boundaries=boundaries,
         routing=dict(slots={"tile0": 0, "tile1": 1, "north": 2, "east": 3, "south": 4, "west": 5},
-                     policy="native local_switch configuration; opaque full-width payloads"),
-        width_policy="unsigned zero extension; incompatible narrowing stalls and asserts width_error",
+                     policy="native local_switch configuration; opaque full-width payloads",
+                     connectivity=d.get("switch_connectivity", "balanced"),
+                     connectivity_mask=f"{connectivity_mask(d.get('switch_connectivity', 'balanced')):09x}"),
+        width_policy=("unsigned zero extension; incompatible narrowing stalls and asserts width_error"
+                      if "link_width" not in g else
+                      f"serialized: {g['link_width']}-bit links plus a last bit; wide values are "
+                      "cut LSB-first into ceil(width/link) beats with metadata on every beat and "
+                      "rebuilt at the receiving tile; extra beats or bits set sticky width_error "
+                      "(link_width_adapter contract, spec 9.6)"),
+        link_width=g.get("link_width"),
         control="per-tile native shell configuration, runtime, predicates and events",
         scratchpad_clients=[dict(client=0, type="host")] + [dict(client=i, tile=tile["id"])
             for i, tile in enumerate((t for t in d["tiles"] if t["class"] == "MST"), 1)],

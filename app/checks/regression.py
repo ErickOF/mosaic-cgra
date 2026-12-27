@@ -35,7 +35,9 @@ def profiles():
     tiles[0]["parameters"] = {"FU_PROFILE": 2, "DATA_WIDTH": 64, "ACCUMULATOR_COUNT": 2}
     tiles[2]["parameters"] = {"FU_PROFILE": 2}
     tiles[3]["parameters"] = {"FU_PROFILE": 3, "EXP_PIPELINE_DEPTH": 7,
-                             "RECIP_INTERNAL_WIDTH": 32, "RSQRT_INTERNAL_WIDTH": 32}
+                             "RECIP_INTERNAL_WIDTH": 32, "RSQRT_INTERNAL_WIDTH": 32,
+                             "SUPPORT_TRIG": 1, "SUPPORT_FP16": 1, "SUPPORT_BF16": 1}
+    tiles[1]["parameters"] = {"SUPPORT_CIRCULAR": 1}
     tiles[4]["parameters"] = {"MAX_LOOP_DEPTH": 2, "INDEX_WIDTH": 16, "TRIP_COUNT_WIDTH": 16}
     result["rectangle"]["cluster"]["tiles"][5]["parameters"] = {"RF_DEPTH": 16}
     # These selections cannot be represented by the legacy cumulative profiles.
@@ -70,6 +72,26 @@ def profiles():
             p.update(SUPPORT_MUL=0, SUPPORT_MAC=0)
         p[enabled] = 1
     result["local_fus"] = local
+    # Spec 9.10.1 local-switch profiles; omitted descriptors default to balanced.
+    for profile in ("minimal", "flexible"):
+        document = grid(f"switch_{profile}", 2, 3, classes)
+        document["cluster"]["switch_connectivity"] = profile
+        result[f"switch_{profile}"] = document
+    # Spec 9.6 strategy 3: uniform 32-bit links, wider tiles serialize.
+    serialized = grid("serialized_links", 2, 3, classes)
+    serialized["cluster"]["link_width_policy"] = "serialized"
+    result["serialized_links"] = serialized
+    # Parameter-selected BCT formats/extension/counters and VCT precisions,
+    # including formats on tiles whose ALU or multiplier is disabled.
+    formats = grid("formats_precisions", 1, 4, ("BCT", "BCT", "BCT", "VCT"))
+    for tile, parameters in zip(formats["cluster"]["tiles"], (
+            dict(FU_PROFILE=2, SUPPORTED_FORMATS=0x7f, EXTENSION_PROFILE=3, EXTENDED_COUNTERS=1),
+            dict(ENABLE_ALU=0, ENABLE_MULTIPLIER=0, ENABLE_MAC=1, SUPPORTED_FORMATS=0x13,
+                 MULTIPLY_OPERAND_WIDTH=8),
+            dict(ENABLE_ALU=0, ENABLE_MULTIPLIER=1, ENABLE_MAC=0, SUPPORTED_FORMATS=0x61),
+            dict(FU_PROFILE=2, SUPPORTED_PRECISIONS=7, VECTOR_EXTENSION_PROFILE=3)), strict=True):
+        tile["parameters"] = parameters
+    result["formats_precisions"] = formats
     return result
 
 

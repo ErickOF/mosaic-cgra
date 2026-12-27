@@ -25,9 +25,17 @@ add("BCT", "ALU", {"DATA_WIDTH": (2, 4, 6, 8, 16, 32, 64, 128), "ALU_LATENCY": r
 add("BCT", "Multiplier", {"MULTIPLY_OPERAND_WIDTH": (1, 2, 3, 4, 8, 16, 32),
                          "MULTIPLY_LATENCY": range(5)})
 add("BCT", "MAC", {"MAC_LATENCY": range(5), "ACCUMULATOR_COUNT": (1, 2, 4, 8)})
+add("BCT", "Scalar extension", {"EXTENSION_PROFILE": range(4)})
+# Bit f of SUPPORTED_FORMATS enables format f; bit 0 (native) is mandatory.
+add("BCT", "Number formats", {"SUPPORTED_FORMATS": range(1, 128, 2)})
+add("BCT", "Counters", {"EXTENDED_COUNTERS": range(2)})
+# Spec 8.4.2: 0 multi-ported, 1 banked, 2 replicated read storage.
+add("BCT", "Register file", {"RF_ORGANIZATION": range(4), "RF_BANKS": (1, 2, 3, 4, 8)})
 add("MST", "Load engine", {"READ_DATA_FIFO_DEPTH": (2, 4, 8, 16)})
 add("MST", "Store engine", {"WRITE_DATA_FIFO_DEPTH": (2, 4, 8, 16)})
 add("MST", "Address generation", {"SUPPORT_2D": range(2), "SUPPORT_CIRCULAR": range(2)})
+# Spec 10.16.5 atomic stores and 9.15 memory-stream multicast.
+add("MST", "Memory operations", {"SUPPORT_ATOMICS": range(2), "SUPPORT_MULTICAST": range(2)})
 add("MST", "Formatter", {"SUPPORT_UNALIGNED": range(2), "SUPPORT_WIDTH_CONVERSION": range(2),
                          "SUPPORT_ELEMENT_CONVERSION": range(2)})
 
@@ -39,6 +47,16 @@ add("VCT", "Multiplier", {"SUPPORT_MUL": range(2), "MUL_LATENCY": range(5)})
 add("VCT", "MAC", {"SUPPORT_MAC": range(2), "MAC_LATENCY": range(5)})
 add("VCT", "Reduction", {"REDUCTION_LATENCY": range(9), "SCALAR_ACC_DEPTH": (1, 2, 4, 8)})
 add("VCT", "Dot product", {"DOT_LATENCY": range(9)})
+# Bit 0 native, bit 1 half and bit 2 quarter element width; native is mandatory.
+add("VCT", "Precision", {"SUPPORTED_PRECISIONS": (1, 3, 5, 7)})
+# Bit 0 extended reductions, bit 1 rearrangement (spec 7.4.2/7.4.4).
+add("VCT", "Vector extension", {"VECTOR_EXTENSION_PROFILE": range(4)})
+# Bit 0 FP16, bit 1 BF16 dot product with a binary32 result.
+add("VCT", "Floating-point dot", {"SUPPORT_FP_DOT": range(4)})
+add("VCT", "Requantization", {"SUPPORT_REQUANT": (0, 1)})
+add("VCT", "binary32 vector operations", {"SUPPORT_FP32": (0, 1)})
+add("VCT", "Complex vector operations", {"SUPPORT_COMPLEX": (0, 1)})
+add("VCT", "Microscaling dot products", {"SUPPORT_MX": (0, 1)})
 add("VCT", "Storage", {"VRF_DEPTH": (2, 4, 8, 16, 32, 64),
     "PREDICATE_DEPTH": (2, 4, 8, 16), "VECTOR_ACC_DEPTH": (1, 2, 4, 8),
     "INPUT_FIFO_DEPTH": (1, 2, 4, 8), "RESULT_QUEUE_DEPTH": (1, 2, 4, 8)})
@@ -59,6 +77,11 @@ add("SFT", "RSQRT", {"RSQRT_INTERNAL_WIDTH": (16, 24, 28, 32, 48, 64),
     "RSQRT_INTERNAL_FRAC_BITS": range(8, 31), "RSQRT_SEED_ADDRESS_WIDTH": range(1, 7)})
 add("SFT", "Exponential", {"EXP_RANGE_WIDTH": (40, 48, 64),
     "EXP_TABLE_ADDRESS_WIDTH": range(1, 7), "EXP_PIPELINE_DEPTH": range(5, 9)})
+# Spec 7.8.1 FP16/BF16 conversion and spec 7.5.7 sine/cosine on the polynomial unit.
+add("SFT", "Floating point", {"SUPPORT_FP16": range(2), "SUPPORT_BF16": range(2)})
+add("SFT", "Trigonometry", {"SUPPORT_TRIG": range(2)})
+add("SFT", "Elementary functions", {"SUPPORT_FUNCTIONS": tuple(range(32))})
+add("SFT", "Softmax primitives", {"SUPPORT_SOFTMAX": (0, 1)})
 add("SFT", "Reduction", {"REDUCTION_LANES": (1, 2, 4, 8),
     "REDUCTION_ELEMENT_WIDTH": (4, 8, 16), "REDUCTION_ACC_WIDTH": (32, 40, 48, 64),
     "MAX_REDUCTION_ELEMENTS": (16, 64, 256, 1024), "REDUCTION_STATE_DEPTH": (1, 2, 4, 8)})
@@ -156,8 +179,5 @@ def catalog():
             if name == "FU_PROFILE":
                 entry["choice_labels"] = {str(value): label
                                           for value, label in enumerate(PROFILES[kind])}
-            if kind == "MST" and name == "SUPPORT_CIRCULAR":
-                entry["unavailable_choices"] = {
-                    "1": "Circular addressing requires an unreleased MST adapter."}
             result[kind][name] = entry
     return result

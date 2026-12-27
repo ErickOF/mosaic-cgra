@@ -561,19 +561,19 @@
   ],
   "i_cluster_mst_descriptor_mode": [
     "input",
-    16
+    20
   ],
   "i_cluster_mst_descriptor_source": [
     "input",
-    292
+    420
   ],
   "i_cluster_mst_descriptor_destination": [
     "input",
-    292
+    420
   ],
   "i_cluster_mst_descriptor_format": [
     "input",
-    32
+    40
   ],
   "i_cluster_mst_descriptor_events": [
     "input",
@@ -581,7 +581,7 @@
   ],
   "i_cluster_mst_descriptor_control": [
     "input",
-    104
+    152
   ],
   "o_cluster_mst_rejection_code": [
     "output",

@@ -67,6 +67,28 @@ ARCHITECTURE = {
     'lifecycle_timeout': info('Compatibility field for the legacy Cluster-MVP lifecycle controller.',
         'Configurable exports native control interfaces and does not instantiate that controller. '
         'Changing this field therefore has no lifecycle timeout effect in the visual fabric.'),
+    'switch_connectivity': info('Selects the local-switch connectivity profile (spec 9.10.1).',
+        'minimal keeps tile delivery from every port, tile injection to every direction and '
+        'straight-through neighbor paths only; turns must relay through a tile. balanced '
+        '(default when omitted) removes only U-turns back toward the sending neighbor. flexible '
+        'keeps the full 6x6 crossbar of earlier exports.',
+        'Fewer edges shrink each output multiplexer and its select decode; configurations that '
+        'select a removed edge are rejected by the switch with a connectivity error.',
+        choices={'minimal': 'Tile delivery, tile injection and straight-through paths only.',
+                 'balanced': 'Every edge except U-turns (default).',
+                 'flexible': 'Full 6x6 crossbar.'}),
+    'link_width_policy': info('Selects how tiles of different native widths share links (spec 9.6).',
+        'uniform (default when omitted) sizes every link to the widest tile and zero-extends '
+        'narrower values. serialized keeps uniform physical links of link_width bits plus a '
+        'last bit; wider tiles cut values into least-significant-first beats and the receiving '
+        'tile rebuilds them.',
+        'Serialized links shrink switches and wires for scalar regions but add one cycle per '
+        'extra beat and a holding register per wide tile channel.',
+        choices={'uniform': 'Links as wide as the widest tile.',
+                 'serialized': 'Narrow uniform links with per-tile serializers.'}),
+    'link_width': info('Physical link width for serialized links.',
+        'Defaults to the narrowest native tile width and may not exceed it. Used only with '
+        'link_width_policy = serialized.'),
 }
 
 TILES = {
@@ -231,7 +253,8 @@ COMMON = {
         'Registered feedback adds storage and an enabled-cycle delay on that dependency. It does '
         'not add read ports or automatically pipeline the arithmetic datapath.',
         choices={0: 'Use the available unregistered feedback path.',
-                 1: 'A bypass-sourced operation includes the registered-feedback delay.'}),
+                 1: 'A bypass-sourced operation includes the registered-feedback delay.',
+                 2: 'Each context selects registered or unregistered feedback with its bypass_registered bit.'}),
     'PREDICATE_DEPTH': info('Number of local predicate register entries.',
         'More entries retain more independent masks/conditions, with additional validity and '
         'selection state. Predicate lane width is a separate setting.'),
@@ -262,6 +285,43 @@ BY_TILE = {
         'ACCUMULATOR_COUNT': info('Number of private BCT MAC accumulator entries.',
             'More entries retain more independent partial sums, with additional DATA_WIDTH-wide '
             'storage, validity and operand selection. They do not add MAC execution units.'),
+        'EXTENSION_PROFILE': info('Optional scalar_extension FU (spec 7.3.1 and 7.3.4).',
+            'Adds absolute value and negation plus the selected groups as FU 3. Profile 0 keeps the '
+            'released context ABI and capability ID.',
+            'Bit manipulation adds CLZ, popcount, bit extract/insert and rounding shifts; fused '
+            'operations add clamp, compare-select, shift-add and add-compare.',
+            choices={0: 'No extension FU.', 1: 'ABS/NEG and bit manipulation.',
+                     2: 'ABS/NEG and fused operations.', 3: 'Every extension operation.'},
+            labels={0: 'None', 1: 'Bit manipulation', 2: 'Fused', 3: 'All'}),
+        'RF_ORGANIZATION': info('Physical organization of the scalar register file (spec 8.4.2).',
+            'All organizations keep the logical two-read, one-write interface. Banked storage gives '
+            'each bank one read mux, so a context that reads two different registers of one bank is '
+            'rejected at validation; replicated storage keeps one copy per read port and writes '
+            'every copy, trading area for read-port independence. Synchronous-read storage models '
+            'an SRAM macro: each read port registers its word, so the first cycle after a read '
+            'address changes (context switch or newly valid register) stalls issue for one cycle.',
+            choices={0: 'True multi-ported flip-flop storage.',
+                     1: 'Banked: register a lives in bank a mod RF_BANKS.',
+                     2: 'Replicated: one copy per read port.',
+                     3: 'Synchronous read (SRAM-like): registered read ports, one-cycle settle.'},
+            labels={0: 'Multi-ported', 1: 'Banked', 2: 'Replicated', 3: 'Synchronous read'}),
+        'RF_BANKS': info('Bank count of a banked register file.',
+            'Only used when RF_ORGANIZATION is 1. More banks reduce structural conflicts and read '
+            'mux size per bank; the mapper must place simultaneously read registers in different '
+            'banks.'),
+        'SUPPORTED_FORMATS': info('Numeric formats this BCT implements (spec 5.1.2, 7.3.2).',
+            'Each context selects one enabled format. INTk runs ALU/extension operations on k-bit '
+            'units and multiply/MAC on the low k operand bits; packed INT4 is a dot product over the '
+            'word; FP16/BF16 are IEEE multiplies on the low 16 bits.',
+            'Each format adds hardware and a 3-bit context field. Native only keeps the released '
+            'context ABI.',
+            labels={value: ' + '.join(name for bit, name in enumerate(
+                ('Native', 'INT8', 'INT16', 'INT32', 'INT4x', 'FP16', 'BF16')) if value >> bit & 1)
+                for value in range(1, 128, 2)}),
+        'EXTENDED_COUNTERS': info('BCT-specific counters at debug 0xa0 (spec 6.11.2).',
+            'Counts compare, shift, select and extension operations, issues per format and FP '
+            'exceptions. Disabling keeps the shared shell counters only.',
+            labels={0: 'Disabled', 1: 'Enabled'}),
     },
     'MST': {
         'READ_DATA_FIFO_DEPTH': info('Buffer capacity inside memory-service read/load paths.',
@@ -273,12 +333,31 @@ BY_TILE = {
         'SUPPORT_2D': info('Permits nested 2D strided address descriptors.',
             'Useful for matrix rows, tiles and pitched image accesses. It adds row/outer-count address '
             'handling; disabling it limits accepted descriptors to the simpler address modes.'),
-        'SUPPORT_CIRCULAR': info('Circular addressing requires an unreleased MST adapter.',
-            'The current native MST rejects SUPPORT_CIRCULAR=1 at elaboration. Keep it disabled; '
-            'this is not an available ring-buffer optimization in this flavor.',
-            choices={0: 'Supported setting for the released MST.',
-                     1: 'Unavailable: the released MST has no circular-address adapter.'},
-            labels={0: 'Disabled', 1: 'Unavailable — requires adapter'}),
+        'SUPPORT_CIRCULAR': info('Permits circular (ring-buffer) address descriptors.',
+            'Address mode 4 wraps each memory endpoint inside a power-of-two byte window held in '
+            'outer_stride; the head offset comes from the base, elements stay aligned and never '
+            'straddle the wrap. Useful for DSP delay lines and streaming windows; it adds a ring '
+            'offset register per channel.',
+            choices={0: 'Circular descriptors are rejected with a mode error.',
+                     1: 'Circular descriptors are accepted on 1D memory endpoints.'},
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_ATOMICS': info('Permits atomic read-modify-write stores into scratchpad.',
+            'format.atomic_op on a stream or DMA store combines each position lane by lane with '
+            'memory: add (wrapping), min, max, and, or or xor, signed or unsigned. Each position is '
+            'read, combined and written under one MST-wide lock, so atomics never interleave; with '
+            'scatter it builds histograms in place. Positions must be aligned and fit one memory '
+            'word. It adds a read per position and a memory-word register per store channel.',
+            choices={0: 'Atomic descriptors are rejected with a mode error.',
+                     1: 'Atomic add/min/max/and/or/xor stores are accepted.'},
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_MULTICAST': info('Permits one memory stream to feed several stream outputs.',
+            'control.multicast_mask selects extra tile stream outputs for a load, DMA-to-stream or '
+            'forward command; every selected output takes each beat in the same cycle, so one '
+            'scratchpad read reaches several consumers. Backpressure on any output holds all of '
+            'them, and the outputs are reserved together.',
+            choices={0: 'A nonzero multicast mask is a channel error.',
+                     1: 'Multicast masks over the stream outputs are accepted.'},
+            labels={0: 'Disabled', 1: 'Enabled'}),
         'SUPPORT_UNALIGNED': info('Permits supported unaligned memory/stream accesses.',
             'Alignment and fragment handling can serve accesses crossing memory-word boundaries. '
             'Those accesses may need extra requests and cycles; aligned access can be cheaper.',
@@ -293,6 +372,67 @@ BY_TILE = {
             'source/destination element widths.'),
     },
     'VCT': {
+        'SUPPORTED_PRECISIONS': info('Element precisions this VCT implements (spec 6.5, 6.10.3).',
+            'A reduced-precision context runs element arithmetic, MUL/MAC, reductions and dot '
+            'products on k-bit elements and gates the upper bit slices of every operand.',
+            'Enabling a reduced precision adds a 2-bit context field; native only keeps the released '
+            'context ABI. Quarter precision needs ELEMENT_WIDTH of at least 8.',
+            labels={1: 'Native', 3: 'Native + half', 5: 'Native + quarter',
+                    7: 'Native + half + quarter'}),
+        'VECTOR_EXTENSION_PROFILE': info('Optional vector_extension FU (spec 7.4.2 and 7.4.4).',
+            'Extended reductions add sum of squares, argmax/argmin (lane index, lowest on ties) '
+            'and popcount, with optional scalar-accumulator feedback. Rearrangement adds an '
+            'inclusive prefix sum, permute, compress, expand and narrowing with saturation.',
+            'Profile 0 keeps the released context ABI and capability ID. Any other profile needs '
+            'ACC_WIDTH of at least 2*ELEMENT_WIDTH + clog2(NUM_LANES + 1). The unit is '
+            'combinational (latency 0), so it can lengthen the VCT critical path.',
+            choices={0: 'No extension FU.', 1: 'Extended reductions.', 2: 'Rearrangement.',
+                     3: 'Extended reductions and rearrangement.'},
+            labels={0: 'Disabled', 1: 'Reductions', 2: 'Rearrangement', 3: 'Both'}),
+        'SUPPORT_FP_DOT': info('Floating-point dot product on the dot FU (spec 7.4.2, ch. 12).',
+            'Opcode 1 multiplies FP16 and opcode 2 BF16 element pairs, rounds each product and '
+            'each addition to binary32 (nearest, ties to even) and returns the binary32 sum in '
+            'the low accumulator bits. It needs the dot product, 16-bit elements and ACC_WIDTH of '
+            'at least 32. 0 keeps the released capability ID.',
+            choices={0: 'Integer dot product only.', 1: 'FP16.', 2: 'BF16.', 3: 'FP16 and BF16.'},
+            labels={0: 'Disabled', 1: 'FP16', 2: 'BF16', 3: 'FP16 + BF16'}),
+        'SUPPORT_REQUANT': info('Requantization FU 7 (spec 12.14).',
+            'Multiplies accumulator lanes by per-channel unsigned scales (an element vector, '
+            'for example from the VRF or streamed by the MST), shifts right by the opcode with '
+            'rounding to nearest (ties up), adds per-lane zero points from the context '
+            'immediate and saturates or wraps to the element width. Combinational; 0 keeps the '
+            'released capability ID.',
+            choices={0: 'No requantization FU.', 1: 'Requantization FU.'},
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_FP32': info('IEEE 754 binary32 vector operations (extension FU opcodes 16-27).',
+            'Adds FADD, FSUB, FMUL, FMAC (product rounded, then the sum), FMIN, FMAX, FNEG, FABS, '
+            'I2F, F2I and the lane-order reductions FSUM and FDOT on 32-bit elements, with round '
+            'to nearest even, subnormals and a canonical quiet NaN. It needs ELEMENT_WIDTH 32 and '
+            'ACC_WIDTH of at least 32. Combinational and wide (several multipliers and adders per '
+            'lane), so it can dominate VCT area and the critical path; 0 keeps the released '
+            'capability ID.',
+            choices={0: 'No binary32 operations.', 1: 'binary32 operations.'},
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_COMPLEX': info('Complex-valued elements (extension FU opcodes 9-15).',
+            'Each element packs an imaginary and a real signed half. Adds CADD, CSUB, CMUL, CMULC '
+            '(times the conjugate), CMAC (multiply-accumulate with an element-vector addend), '
+            'CABSQ (squared magnitude) and CCONJ. The fixed-point format is the program\'s: the '
+            'products are exact and shifted right by a context constant with rounding. Four '
+            'multipliers per lane make it area-heavy at wide elements; 0 keeps the released '
+            'capability ID.',
+            'Needs an even ELEMENT_WIDTH of at least 4 bits. CMAC reads its addend on a third '
+            'input or from the vector accumulator.',
+            choices={0: 'No complex operations.', 1: 'Complex operations.'},
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_MX': info('Microscaling (OCP MX) dot products (DOT opcodes 3-8).',
+            'Adds MXFP8 (E4M3, E5M2), MXFP6 (E3M2, E2M3), MXFP4 (E2M1) and MXINT8 dot products. '
+            'Each lane carries one 8-bit element and the two shared E8M0 scales are context '
+            'constants; the result is binary32 in the scalar accumulator and accumulates through '
+            'SACC. The products are exact and rounded once, so the unit is as large as the '
+            'FP16 dot product; 0 keeps the released capability ID.',
+            'Needs the dot product FU, ELEMENT_WIDTH of at least 8 and ACC_WIDTH of at least 32.',
+            choices={0: 'No microscaling operations.', 1: 'Microscaling dot products.'},
+            labels={0: 'Disabled', 1: 'Enabled'}),
         'NUM_LANES': info('Number of parallel integer element lanes.',
             'More lanes replicate execution and storage and increase cross-lane reduction/dot work. '
             'They require enough valid elements and transport bandwidth to be useful.',
@@ -331,6 +471,41 @@ BY_TILE = {
             'the size of each entry.'),
     },
     'SFT': {
+        'SUPPORT_FP16': info('FP16 operands and results for the nonlinear FUs (spec 7.8.1).',
+            'A context can read an FP16 operand for polynomial, reciprocal, RSQRT and exponential '
+            'and return an FP16 result from those FUs and the LUT. Conversion is combinational, '
+            'rounds per context and saturates into the fixed-point formats.',
+            'Disabling rejects FP16 conversion fields; the native fixed-point path is unchanged.',
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_BF16': info('BF16 operands and results for the nonlinear FUs (spec 7.8.1).',
+            'Same conversion points as FP16 with an 8-bit exponent and 7-bit mantissa: wider '
+            'range, less precision.',
+            'Disabling rejects BF16 conversion fields.',
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_TRIG': info('Sine and cosine on the polynomial unit (spec 7.5.7).',
+            'The phase is given in turns. Range reduction and quadrant symmetry are added in front '
+            'of the programmable polynomial; the compiler programs a quarter-wave sine bank, and '
+            'its degree sets the accuracy (about 2e-4 at degree 4 before input quantization).',
+            'Needs the polynomial unit and 2 to INPUT_WIDTH - 2 phase fraction bits. Disabling '
+            'keeps the released context ABI and capability ID.',
+            labels={0: 'Disabled', 1: 'Enabled'}),
+        'SUPPORT_FUNCTIONS': info('Native elementary functions: log, erf, atan2, sigmoid and tanh (bit mask).',
+            'Bit 0 adds LOG (natural, base 2 or base 10 by opcode), bit 1 ERF, bit 2 ATAN2 '
+            '(input A is y, input B is x), bit 3 SIGMOID and bit 4 TANH as operations 10 to 14. '
+            'They use certified 24-bit tables and a 22-step CORDIC and need signed fixed-point '
+            'operands; a result takes one registered handshake and one operation is in flight '
+            'per function.',
+            'Needs at most 24 fraction bits at the input and the output. 0 keeps the released '
+            'context ABI and capability ID.',
+            labels={0: 'None', 1: 'Log', 2: 'Erf', 3: 'Log, Erf', 4: 'Atan2', 5: 'Log, Atan2', 6: 'Erf, Atan2', 7: 'Log, Erf, Atan2', 8: 'Sigmoid', 9: 'Log, Sigmoid', 10: 'Erf, Sigmoid', 11: 'Log, Erf, Sigmoid', 12: 'Atan2, Sigmoid', 13: 'Log, Atan2, Sigmoid', 14: 'Erf, Atan2, Sigmoid', 15: 'Log, Erf, Atan2, Sigmoid', 16: 'Tanh', 17: 'Log, Tanh', 18: 'Erf, Tanh', 19: 'Log, Erf, Tanh', 20: 'Atan2, Tanh', 21: 'Log, Atan2, Tanh', 22: 'Erf, Atan2, Tanh', 23: 'Log, Erf, Atan2, Tanh', 24: 'Sigmoid, Tanh', 25: 'Log, Sigmoid, Tanh', 26: 'Erf, Sigmoid, Tanh', 27: 'Log, Erf, Sigmoid, Tanh', 28: 'Atan2, Sigmoid, Tanh', 29: 'Log, Atan2, Sigmoid, Tanh', 30: 'Erf, Atan2, Sigmoid, Tanh', 31: 'All'}),
+        'SUPPORT_SOFTMAX': info('Fused softmax primitives on operation 15.',
+            'Opcode 0 computes exp(a - b), 1 does the same and adds it to a 40-bit running sum, '
+            '2 divides exp(a - b) by that sum and 3 clears the sum. Input B carries the row '
+            'maximum chosen by the program, so a softmax row is one EXPSUM pass, one NORM pass '
+            'and one CLEAR. The exponential matches within 3 ulp of Q4.12.',
+            'Needs at most 24 fraction bits at the input and the output and signed operands. 0 '
+            'keeps the released context ABI and capability ID.',
+            labels={0: 'Disabled', 1: 'Enabled'}),
         'INPUT_WIDTH': info('Number of bits in a native fixed-point input operand.',
             'Increasing width with unchanged fraction bits increases representable range, not '
             'fractional resolution. It also widens the arithmetic that consumes the operand.',

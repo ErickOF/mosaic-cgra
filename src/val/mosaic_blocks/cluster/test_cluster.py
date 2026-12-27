@@ -54,3 +54,39 @@ if os.getenv('CLUSTER_MODE') == 'partial':
                 if direction=='input' and name!='i_clk': getattr(cocotb.top,name).value=0
             await ClusterCommitFaultSequence(self.c,self.active,self.env.coverage).start(self.env.sequencer)
             self.drop_objection()
+
+if os.getenv('CLUSTER_MODE') == 'predicate':
+    @test(timeout_time=100, timeout_unit='ms')
+    class ClusterPredicateTest(ClusterTest):
+        async def run_phase(self):
+            from cluster.sequences import ClusterPredicateSequence
+            self.raise_objection()
+            cocotb.top.i_clk.value=0
+            for name,(direction,_) in self.c.ports.items():
+                if direction=='input' and name!='i_clk': getattr(cocotb.top,name).value=0
+            await ClusterPredicateSequence(self.c,self.active,self.env.coverage).start(self.env.sequencer)
+            self.drop_objection()
+
+if os.getenv('CLUSTER_MODE') == 'control':
+    @test(timeout_time=100, timeout_unit='ms')
+    class ClusterControlTest(ClusterTest):
+        async def run_phase(self):
+            from cluster.sequences import ClusterControlSequence
+            self.raise_objection()
+            cocotb.top.i_clk.value=0
+            for name,(direction,_) in self.c.ports.items():
+                if direction=='input' and name!='i_clk': getattr(cocotb.top,name).value=0
+            await ClusterControlSequence(self.c,self.active,self.env.coverage).start(self.env.sequencer)
+            self.drop_objection()
+
+if os.getenv('CLUSTER_MODE') == 'tile_power':
+    @test(timeout_time=100, timeout_unit='ms')
+    class ClusterTilePowerTest(ClusterTest):
+        async def run_phase(self):
+            from cluster.sequences import ClusterTilePowerSequence
+            self.raise_objection()
+            cocotb.top.i_clk.value=0
+            for name,(direction,_) in self.c.ports.items():
+                if direction=='input' and name!='i_clk': getattr(cocotb.top,name).value=0
+            await ClusterTilePowerSequence(self.c,self.active,self.env.coverage).start(self.env.sequencer)
+            self.drop_objection()

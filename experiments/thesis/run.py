@@ -84,6 +84,7 @@ def simulator_info(args, *, process_runner=None):
 def provenance():
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     paths = [*Path(__file__).parent.rglob("*.py"), Path(__file__).with_name("campaign.toml"),
+             *Path(__file__).parent.glob("coactivity-partition.json"),
              ROOT / "Makefile", *list((ROOT / "src/val/mosaic_blocks").glob("*/model.py")),
              *list((ROOT / "src/val/lib/mosaic_uvm").glob("*.py")),
              *list((ROOT / "flows/synth").glob("*.py")),
@@ -120,7 +121,7 @@ def plan(output):
         for role, key in (("characterization", "characterization_sizes"),
                           ("reserved", "reserved_sizes")) for count in settings[key]]
     frozen = {case["input_sha256"]: case for case in cases}
-    for experiment in ("E0", "D0", "E1", "E2", "E3", "E4", "E5", "E6", "E7"):
+    for experiment in ("E0", "D0", "Y1", "E1", "E2", "E3", "E4", "E5", "E6", "E7"):
         frozen.update({job["case"]["input_sha256"]: job["case"] for job in scenarios(experiment)})
     cases = sorted(frozen.values(), key=lambda c: (c["case_id"], c["input_sha256"]))
     record = dict(schema=config["schema"], provenance=provenance(), variants=records,
@@ -152,7 +153,8 @@ def summary(experiment, variant, job, record, bundle, origin):
                      for kind in ("BCT", "VCT", "MST")},
         scope="full_cgra", selection_role=job.get("selection_role", ""),
         geometry=manifest["geometry"],
-        domain_model="RTL with delayed supply peers" if experiment == "D0" else "not exercised",
+        domain_model="RTL with delayed supply peers" if experiment in ("D0", "D0W", "Y1")
+            else "not exercised",
         status=dict(generation="PASS", rtl="NOT_RUN", domains="NOT_RUN",
                     power_intent="NOT_RUN", energy="BLOCKED"),
         metrics=dict(kernel_cycles=None, kernel_time_s=None, verified_outputs=None,
@@ -174,7 +176,9 @@ def execute_batch(args, output, experiment, variant, jobs, origin, *, activity=F
         if len(masks) != 1:
             raise ValueError("Each immutable native bundle needs one activity mask")
         bundle, record = generate(architecture(variant), output / "bundles",
-                                  power=experiment == "D0", activity_mask=masks.pop())
+                                  power=experiment in ("D0", "D0W", "Y1"), activity_mask=masks.pop(),
+                                  power_group=dict(STAGGER_CYCLES=jobs[0].get("power_stagger", 0))
+                                  if jobs[0].get("power_request") == "group" else None)
     from activity import summary as activity_summary
 
     failures = 0
@@ -224,7 +228,8 @@ def execute_batch(args, output, experiment, variant, jobs, origin, *, activity=F
             if raw.exists():
                 data = json.loads(raw.read_text())
                 row["status"]["rtl"] = data["status"]
-                row["status"]["domains"] = data["status"] if experiment == "D0" else "NOT_RUN"
+                row["status"]["domains"] = (data["status"] if experiment in ("D0", "D0W", "Y1")
+                                            else "NOT_RUN")
                 row["metrics"].update(data["metrics"])
                 row["windows"] = data.get("windows", {})
                 row["artifacts"]["functional"] = str(raw)
@@ -320,8 +325,20 @@ def run(args, output):
                 jobs = [job for job in jobs if job["case"]["case_id"] in args.case]
             if not jobs:
                 raise ValueError(f"No matching runnable cases for {experiment}/{variant}")
-            for mask in dict.fromkeys(job.get("activity_mask") for job in jobs):
-                tasks.append((variant, [job for job in jobs if job.get("activity_mask") == mask]))
+            if experiment in ("D0", "Y1") and getattr(args, "power_request", None):
+                # Defaults add no key, so the historical D0 scenarios keep their identity.
+                extra = {key: value for key, value in (("supply_delay", args.supply_delay),
+                    ("power_stagger", args.power_stagger)) if value is not None}
+                jobs = [job | extra | ({} if mode == "serial" else dict(power_request=mode))
+                        for mode in args.power_request for job in jobs
+                        if mode == "serial" or job["policy"] == "phase_aware"]
+            if getattr(args, "batch", None):
+                jobs = [job for job in jobs if job.get("batch") in args.batch]
+            # One immutable bundle per activity mask and power request hardware.
+            split = lambda job: (job.get("activity_mask"), job.get("batch"),
+                                 job.get("power_request") == "group")
+            for key in dict.fromkeys(map(split, jobs)):
+                tasks.append((variant, [job for job in jobs if split(job) == key]))
         def execute(task):
             variant, jobs = task
             return execute_batch(args, output, experiment, variant, jobs, origin)[1]
@@ -347,9 +364,19 @@ def main():
     parser.add_argument("--variant", action="append", choices=("H", "M", *(
         f"M{n}_{p}" for n in (2, 4, 6) for p in ("near", "far"))))
     parser.add_argument("--case", action="append")
+    parser.add_argument("--batch", action="append",
+                        help="D0W only: run the named batches with their always-on reference")
     parser.add_argument("--all", action="store_true", help="Run all available simulation scenarios")
     parser.add_argument("--component-activity", action="store_true",
                         help="Run the auxiliary common-cell E1/E2 harness instead of the native grid")
+    parser.add_argument("--power-request", action="append",
+                        choices=("serial", "parallel", "group"),
+                        help="D0 and Y1: one native request per tile (default), the same requests "
+                             "offered in one cycle, or one request per domain")
+    parser.add_argument("--supply-delay", type=int,
+                        help="D0 and Y1 with --power-request: modeled supply/isolation delay in cycles")
+    parser.add_argument("--power-stagger", type=int,
+                        help="D0 and Y1 with --power-request group: cycles between tile wake-ups")
     parser.add_argument("--jobs", type=int, default=1, help="Concurrent independent RTL batches; default 1 for license limits")
     parser.add_argument("--estimate-model", type=Path,
                         help="Architectural cost model for E8/E9; never physical power evidence")

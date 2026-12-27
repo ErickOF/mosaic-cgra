@@ -24,6 +24,15 @@ class ArrayCoverage(CoverageCollector):
             names = ['reset', 'manifest_discovery', 'runtime_exact_once', 'runtime_held',
                      'hierarchical_config', 'prepare_before_commit', 'atomic_commit',
                      'noc_configuration', 'concurrent_kernels', 'completion_exact_once']
+        if os.getenv('ARRAY_MODE') == 'migrate':
+            names = ['reset', 'manifest_discovery', 'runtime_exact_once', 'runtime_held',
+                     'hierarchical_config', 'prepare_before_commit', 'atomic_commit',
+                     'noc_configuration', 'resize', 'migrate_local', 'migrate_run', 'completion_exact_once']
+        if os.getenv('ARRAY_MODE') == 'balanced':
+            names = ['reset', 'manifest_discovery', 'runtime_exact_once', 'runtime_held',
+                     'hierarchical_config', 'prepare_before_commit', 'atomic_commit',
+                     'noc_configuration', 'balanced_pairs', 'completion_exact_once',
+                     'concurrent_allocations', 'test_mode', 'unknown_fail_closed', 'fault_containment']
         self.goals = dict.fromkeys(names, False)
 
     def hit(self, name):

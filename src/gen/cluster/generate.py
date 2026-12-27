@@ -14,7 +14,10 @@ from pathlib import Path
 import re
 import tomllib
 
-from sources import SOURCES
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src/val/mosaic_blocks"))
+from bct.defaults import context_words as bct_context_words, resolve as bct_resolve  # noqa: E402
+from sources import CPT_SOURCES, SFT_SOURCES, SOURCES, VCT_SOURCES
 from tile_parameters import tile_parameters
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,6 +70,84 @@ def ports(module: str, aliases: dict[str, int]) -> dict[str, tuple[str, int]]:
     return result
 
 
+# Cluster SFT adapter. The SFT shell is at least 48 bits wide; the cluster stream
+# carries 32-bit words, zero-extended into the SFT and truncated to the low 32
+# bits on the way out (SFT fixed-point results are OUTPUT_WIDTH=16 bits). Result
+# annotations are off: the common metadata of the MST command passes through. 16-entry LUT banks of 16-bit words and degree-4 polynomials
+# of 18-bit coefficients fit (512 + 16*16 + 5*18) bits in 14 configuration words.
+SFT_ADAPTER = dict(SHELL_DATA_WIDTH=64, DATA_INPUT_PORTS=2, DATA_OUTPUT_PORTS=2,
+                   EVENT_WIDTH=32, LUT_ADDRESS_WIDTH=4, OUTPUT_WIDTH=16,
+                   POLY_MAX_DEGREE=4, POLY_COEFFICIENT_WIDTH=18, CONFIG_WORD_COUNT=14,
+                   RESULT_ANNOTATIONS=0)
+SFT_WORDS = SFT_ADAPTER["CONFIG_WORD_COUNT"]
+
+# Cluster VCT adapter. Two 16-bit element lanes span the 32-bit cluster word; the
+# VCT shell is NUM_LANES * ACC_WIDTH = 64 bits wide, zero-extended in and
+# truncated out like the SFT. Lane arithmetic does not carry between lanes. With
+# METADATA_PASSTHROUGH the common metadata of the MST command passes through the
+# VCT (no lane fields; the context formats apply). A 357-bit context fits 8
+# configuration words.
+VCT_ADAPTER = dict(NUM_LANES=2, ELEMENT_WIDTH=16, ACC_WIDTH=32, DATA_INPUT_PORTS=2,
+                   DATA_OUTPUT_PORTS=2, EVENT_WIDTH=32, CONFIG_WORD_COUNT=8,
+                   METADATA_PASSTHROUGH=1)
+VCT_WORDS = VCT_ADAPTER["CONFIG_WORD_COUNT"]
+# Spec 5.4/9.2 control tile. The CPT takes command tokens on data input 0
+# (operands in the payload, the command overlay in metadata bits 32..120) and
+# returns one result per command on its single data output. Its 64-bit shell
+# sits behind the 32-bit cluster word like the SFT, its 128-bit metadata is
+# zero-extended into the 256-bit common field, its full 256-bit event records
+# reach cluster_events, and its 8-bit runtime tag carries the low byte of the
+# cluster tag. One loop level of 16-bit indices fits ten configuration words.
+CPT_ADAPTER = dict(SHELL_DATA_WIDTH=64, DATA_METADATA_WIDTH=128, DATA_INPUT_PORTS=2,
+                   DATA_OUTPUT_PORTS=1, PREDICATE_WIDTH=1, PREDICATE_LANES=1,
+                   PREDICATE_INPUT_PORTS=1, PREDICATE_OUTPUT_PORTS=1, EVENT_WIDTH=256,
+                   RUNTIME_TAG_WIDTH=8, TILE_ID_WIDTH=16, CONTROL_PROTECTION=0, MAX_LOOP_DEPTH=1,
+                   INDEX_WIDTH=16, TRIP_COUNT_WIDTH=16, CONFIG_WORD_COUNT=10)
+CPT_WORDS = CPT_ADAPTER["CONFIG_WORD_COUNT"]
+SHELL_WIDTH = dict(SFT=64, VCT=64, CPT=64)
+METADATA_WIDTH = dict(CPT=128)
+
+MESH_TOPOLOGY = dict(topology_wrap="TOPOLOGY_WRAP", diagonal_links="DIAGONAL_LINKS",
+                     express_span="EXPRESS_SPAN", direction_profile="DIRECTION_PROFILE")
+# Direction steps in static_mesh slot order: N, S, E, W, NE, SW, NW, SE, express N, S, E, W.
+STEPS = ((-1, 0), (1, 0), (0, 1), (0, -1), (-1, 1), (1, -1), (-1, -1), (1, 1),
+         (-1, 0), (1, 0), (0, 1), (0, -1))
+
+
+def mesh_topology(descriptor):
+    """Nonzero static_mesh topology parameters requested by the descriptor."""
+    return {rtl: int(descriptor[key]) for key, rtl in MESH_TOPOLOGY.items()
+            if int(descriptor.get(key, 0))}
+
+
+def mesh_links(rows, cols, t):
+    """Direction codes and the count of wrap/diagonal/express links (static_mesh v1)."""
+    codes = [*range(4), *(range(4, 8) if t.get("DIAGONAL_LINKS") else ()),
+             *(range(8, 12) if t.get("EXPRESS_SPAN") else ())]
+    extra = 0
+    for node in range(rows * cols):
+        row, col = divmod(node, cols)
+        for code in codes:
+            dr, dc = STEPS[code]
+            if code >= 8:
+                dr, dc = dr * t["EXPRESS_SPAN"], dc * t["EXPRESS_SPAN"]
+            r2, c2 = row + dr, col + dc
+            if code < 4 and dc and t.get("TOPOLOGY_WRAP", 0) & 1: c2 %= cols
+            if code < 4 and dr and t.get("TOPOLOGY_WRAP", 0) & 2: r2 %= rows
+            base = code < 4 and (row > 0, row + 1 < rows, col + 1 < cols, col > 0)[code]
+            if 0 <= r2 < rows and 0 <= c2 < cols and r2 * cols + c2 != node and not base:
+                extra += 1
+    return codes, extra
+
+
+def bct_word_count(descriptor):
+    """Configuration words of one BCT context: the largest over the cluster's BCT tiles."""
+    base = dict(DATA_INPUT_PORTS=2, DATA_OUTPUT_PORTS=2, EVENT_WIDTH=32)
+    counts = [bct_context_words(bct_resolve(base | tile_parameters(t)))
+              for t in descriptor["tiles"] if t["class"] == "BCT"]
+    return max(counts, default=bct_context_words(bct_resolve(base)))
+
+
 def geometry(descriptor):
     rows, cols = descriptor["rows"], descriptor["cols"]
     n = rows * cols
@@ -77,13 +158,17 @@ def geometry(descriptor):
     words = descriptor["scratchpad_bank_words"]
     capacity = b * words * 8
     a = bits(capacity)
-    mesh = dict(R=rows, C=cols, N=n, H=1, TX=2, RX=2, I=6, O=6, D=32,
+    codes, extra = mesh_links(rows, cols, mesh_topology(descriptor))
+    ports = 2 + len(codes)
+    mesh = dict(R=rows, C=cols, N=n, H=1, TX=2, RX=2, I=ports, O=ports, D=32,
                 M=512, CD=c, W=64, CI=8, V=16, K=16, EP=4, P=32, PM=16)
-    mesh.update(B=2 * (rows + cols), IL=2 * (rows * (cols - 1) + (rows - 1) * cols),
-                NI=bits(n), S=3, OS=3, RW=bits(n * 6), AW=bits((n * 6 + 1) * 17 + 4), PW=5)
+    mesh.update(B=2 * (rows + cols), IL=2 * (rows * (cols - 1) + (rows - 1) * cols) + extra,
+                NI=bits(n), S=bits(ports), OS=bits(ports), RW=bits(n * ports),
+                AW=bits((n * ports + 1) * 17 + 4), PW=5)
     mesh["L"] = mesh["IL"] + 2 * mesh["B"]
     mesh.update(LB=max(1, mesh["L"]), LI=bits(mesh["L"]))
-    mesh["IMAGE"] = 110 + n * 6 * 4 + n * 6 * (mesh["RW"] + mesh["AW"])
+    mesh["IMAGE"] = (8 + 32 + 16 + 16 + 32 + 5 + 1 + n * ports * (1 + mesh["S"]) +
+                     n * ports * (mesh["RW"] + mesh["AW"]))
     mesh["WORDS"] = (mesh["IMAGE"] + 63) // 64
     mesh["WI"] = bits(mesh["WORDS"])
     mesh["COUNTERS"] = 16 + 8 * n + 3 * mesh["LB"] + 4 * mesh["B"] + 4 * n
@@ -91,12 +176,19 @@ def geometry(descriptor):
     common = dict(TI=8, AV=16, CP=32, D=32, M=256, NI=2, NO=2, BI=1, BO=1,
                   P=1, PM=16, PI=1, PO=1, E=256, EI=1, EO=1, C=c, NC=c,
                   W=64, Q=4, O=16, K=16, V=16, T=16, S=8, ER=8, TR=64, CI=2, BY=8)
-    bct = common | dict(N=8, WI=3, IM=512, E=32)
+    bct_words = bct_word_count(descriptor)
+    bct = common | dict(N=bct_words, WI=bits(bct_words), IM=64 * bct_words, E=32)
+    # Spec 9.2 heterogeneous clusters: the SFT shares the BCT port set; its
+    # package carries one 16-entry LUT bank and one coefficient bank, so every
+    # SFT uses the same fixed SFT_WORDS slot whatever its function units.
+    sft = common | dict(D=64, N=SFT_WORDS, WI=bits(SFT_WORDS), IM=64 * SFT_WORDS, E=32)
+    vct = common | dict(D=64, N=VCT_WORDS, WI=bits(VCT_WORDS), IM=64 * VCT_WORDS, E=32,
+                        P=VCT_ADAPTER["NUM_LANES"])
     mst = common | dict(N=16, WI=4, IM=1024, A=32, MD=64, NL=1, NS=1, NM=1,
                        NDI=1, NDO=1, NR=8, NB=2, NE=16, RI=4, BU=8, PK=32,
                        J=16, DG=16, AL=16, EP=4, SP=4, ST=8, DT=6, PR=3, C=16,
                        SY=4, MY=8, H=2, HCI=1, LCI=1, SCI=1, CH=1, IDW=134,
-                       MOW=8, ENW=146, FOW=16, EVW=88, CTW=52, RGW=142, BUW=175,
+                       MOW=10, ENW=210, FOW=20, EVW=88, CTW=76, RGW=142, BUW=175,
                        MT=76, MSZ=2, MBW=4, BC=37, OC=3, INE=1)
     sp = dict(D=64, B=b, C=4, N=8, R=8, T=76, O=16, K=16, G=16, BG=4,
               A=a, Y=8, Z=4, RI=3, CI=2, BI=bits(b), SI=3, CO=4, RO=6, BO=4)
@@ -104,16 +196,62 @@ def geometry(descriptor):
     root = dict(NM=1, NE=n + 2, NT=n, NF=2, D=64, F=64, EI=8, ET=4,
                 C=5, CI=8, V=16, OW=16, K=16, P=32, EP=4, TI=8, TG=16,
                 WI=16, BY=8, OC=3)
-    return dict(n=n, contexts=c, capacity=capacity, bct=bct, mst=mst,
-                mesh=mesh, sp=sp, root=root)
+    cpt = common | dict(D=64, M=128, NO=1, P=1, PM=64, PI=1, PO=1, N=CPT_WORDS,
+                        WI=bits(CPT_WORDS), IM=64 * CPT_WORDS, T=8, TI=16)
+    result = dict(n=n, contexts=c, capacity=capacity, bct=bct, mst=mst, sft=sft, vct=vct,
+                  cpt=cpt, mesh=mesh, sp=sp, root=root)
+    if descriptor.get("predicate_network"):
+        result["pred"] = predicate_geometry(rows, cols)
+    return result
+
+
+# Spec 9.16 hybrid baseline: one-bit tile predicates travel on the dedicated
+# sideband predicate_network; cluster events keep the cluster_events collector.
+PREDICATE_NETWORK_SOURCES = ("mosaic_blocks/predicate_network_pkg",
+                             "mosaic_blocks/predicate_network_schedule",
+                             "mosaic_blocks/predicate_network_control",
+                             "mosaic_blocks/predicate_network")
+PREDICATE_PARAMETERS = dict(CHANNELS_PER_DIRECTION=1, LOCAL_TX_PORTS=1, LOCAL_RX_PORTS=1,
+                            PREDICATE_WIDTH=1, PREDICATE_METADATA_WIDTH=80, CHECK_CONTEXT=0,
+                            EXPOSE_BOUNDARY_PORTS=1, SCHEDULE_PERIOD_MAX=16, CONTROL_PROTECTION=1)
+
+
+def predicate_geometry(rows, cols):
+    n = rows * cols
+    p = dict(R=rows, C=cols, N=n, H=1, TX=1, RX=1, PV=1, M=80, CI=8, V=16, K=16, T=8, PR=8,
+             EP=2, CL=4, ER=2, P=32, PM=16)
+    p.update(I=p["TX"] + 4, O=p["RX"] + 4, D=2 * p["PV"], B=2 * (rows + cols),
+             IL=2 * (rows * (cols - 1) + (rows - 1) * cols))
+    p["L"] = p["IL"] + 2 * p["B"]
+    p.update(LB=max(1, p["L"]), LI=bits(p["L"]), LX=(max(1, p["L"])).bit_length(), NI=bits(n),
+             S=bits(p["I"]), OS=bits(p["O"]), PW=(p["PM"]).bit_length())
+    p.update(RES=n * p["I"], RI=n * p["O"] * (1 + p["S"]), TW=(n * p["RX"]).bit_length())
+    p["HW"] = (p["RES"] + 2).bit_length()
+    p["COUNTERS"] = 32 + 4 * n * (p["TX"] + p["RX"]) + 4 * p["LB"] + 4 * n + n * p["RX"]
+    p["CW"] = (p["COUNTERS"] + n).bit_length()
+    return p
 
 
 def validate(d):
     allowed = {"schema", "profile", "cluster_id", "rows", "cols", "context_depth",
                "scratchpad_banks", "scratchpad_bank_words", "clock_gating",
                "lifecycle_timeout", "tiles"}
-    if set(d) != allowed:
-        raise ValueError(f"Unknown/missing descriptor fields: {set(d) ^ allowed}")
+    optional = {"predicate_network", "power_domains", *MESH_TOPOLOGY}
+    if set(d) - optional != allowed:
+        raise ValueError(f"Unknown/missing descriptor fields: {(set(d) - optional) ^ allowed}")
+    for key, legal in dict(topology_wrap=range(4), diagonal_links=range(2),
+                           direction_profile=range(3)).items():
+        if key in d and (type(d[key]) is not int or d[key] not in legal):
+            raise ValueError(f"{key} must be one of {list(legal)}")
+    if "express_span" in d and (type(d["express_span"]) is not int or
+            d["express_span"] not in (0, 2, 3, 4, 5, 6, 7)):
+        raise ValueError("express_span must be 0 or from 2 to 7")
+    if type(d.get("predicate_network", False)) is not bool:
+        raise ValueError("predicate_network must be a boolean")
+    if type(d.get("power_domains", False)) is not bool:
+        raise ValueError("power_domains must be a boolean")
+    if d.get("power_domains") and (d["rows"] != 2 or d["cols"] != 2):
+        raise ValueError("power_domains defines four retention/reset groups for the 2 by 2 cluster")
     if d["schema"] != "mosaic-cluster-v1" or d["profile"] != "Cluster-MVP":
         raise ValueError("Only the released synchronous Cluster-MVP profile is supported")
     for name in ("cluster_id", "rows", "cols", "context_depth", "lifecycle_timeout"):
@@ -147,7 +285,7 @@ def validate(d):
             raise ValueError("Tile identity and coordinates must be integers")
         if not isinstance(tile["class"], str):
             raise ValueError("Tile class must be a string")
-        if tile["class"] not in ("BCT", "MST"):
+        if tile["class"] not in ("BCT", "MST", "SFT", "VCT", "CPT"):
             raise ValueError(f"Unsupported Cluster-MVP tile class or adapter: {tile['class']}")
         coordinate = tile["row"], tile["col"]
         if (not 0 <= tile["id"] < 240 or tile["id"] in ids or
@@ -157,6 +295,12 @@ def validate(d):
         ids.add(tile["id"])
         coordinates.add(coordinate)
         tile_parameters(tile)
+    if d.get("predicate_network") and any(t["class"] == "VCT" for t in tiles):
+        raise ValueError("The scalar predicate network does not carry VCT lane predicates")
+    if d.get("predicate_network") and any(t["class"] == "CPT" for t in tiles):
+        raise ValueError("The 16-bit predicate network word cannot carry CPT predicate metadata")
+    if any(t["class"] == "CPT" and t["id"] >= 16 for t in tiles):
+        raise ValueError("A CPT tile ID must be below its 16 event sources")
     if sum(t["class"] == "MST" for t in tiles) != 1:
         raise ValueError("MVP v1 qualifies exactly one MST and its dedicated scratchpad client")
     return geometry(d)
@@ -240,6 +384,49 @@ class Wrapper:
                          "endmodule", "`default_nettype wire", ""])
 
 
+# Per-tile power-domain hooks of a cluster built with power_domains = true:
+# public name -> (width per tile, direction, tile_shell port it carries).
+TILE_POWER_HOOKS = {
+    "i_tile_power_request_valid": (1, "input", "i_power_request_valid"),
+    "o_tile_power_request_ready": (1, "output", "o_power_request_ready"),
+    "i_tile_power_request_state": (3, "input", "i_power_request_state"),
+    "o_tile_power_response_valid": (1, "output", "o_power_response_valid"),
+    "i_tile_power_response_ready": (1, "input", "i_power_response_ready"),
+    "o_tile_power_response_state": (3, "output", "o_power_response_state"),
+    "o_tile_power_response_error": (1, "output", "o_power_response_error"),
+    "o_tile_power_state": (3, "output", "o_status_power_state"),
+    "o_tile_body_power_enable": (1, "output", "o_body_power_enable"),
+    "i_tile_body_power_good": (1, "input", "i_body_power_good"),
+    "o_tile_body_save": (1, "output", "o_body_save"),
+    "i_tile_body_save_done": (1, "input", "i_body_save_done"),
+    "o_tile_body_restore": (1, "output", "o_body_restore"),
+    "i_tile_body_restore_done": (1, "input", "i_body_restore_done"),
+    "o_tile_body_isolate": (1, "output", "o_body_isolate"),
+    "i_tile_body_isolation_ack": (1, "input", "i_body_isolation_ack"),
+}
+# Retention/reset group of each generated instance (spec 11.12.3, 11.13.2), matched by
+# src/upf/mosaic_cluster_pg.upf: tiles of the first and second half with the resource
+# proxy of the same index, then interconnect and adapters; everything else is group 3.
+RESET_GROUP_INSTANCES = (
+    (re.compile(r"u_(mesh|cfg|adapter\d+|stream\d+)$"), lambda m, n: 2),
+    (re.compile(r"u_tile(\d+)$"), lambda m, n: 0 if int(m[1]) < n // 2 else 1),
+    (re.compile(r"u_infra(\d+)$"), lambda m, n: int(m[1]) % 2),
+)
+
+
+def group_resets(text, n):
+    """Bind the instances of retention groups 0-2 to their own reset (power_domains)."""
+    def rewrite(match):
+        block = match.group(0)
+        name = re.search(r"\) (u_\w+) \($", block, re.M)[1]
+        for pattern, group in RESET_GROUP_INSTANCES:
+            found = pattern.match(name)
+            if found:
+                return re.sub(r"\(i_rstb\)", f"(i_rstb_g{group(found, n)})", block)
+        return block
+    return re.sub(r"^    \w+ #\(\n.*?\n    \) u_\w+ \(\n.*?\n    \);", rewrite, text, flags=re.S | re.M)
+
+
 def packed(values, width):
     return f"{len(values) * width}'h{sum(v << (i * width) for i, v in enumerate(values)):x}"
 
@@ -249,6 +436,9 @@ def build(d, g):
     n, ne = g["n"], g["n"] + 2
     for name in ("i_clk", "i_rstb", "i_test_mode", "i_scan_enable"):
         w.port(name, "input")
+    if d.get("power_domains"):
+        # i_rstb resets retention group 3; groups 0-2 have their own reset (selective retention).
+        for group in range(3): w.port(f"i_rstb_g{group}", "input")
     def wire(name, width=1): return w.wire(name, width)
     for name, width in dict(allocated=1, running=1, boundary_enable=1, configuration_enable=1,
         owner=16, kernel=16, package_id=32, context_id=8, epoch=4, allocation_generation=16,
@@ -269,7 +459,8 @@ def build(d, g):
         wire(name, width)
     tiles = sorted(d["tiles"], key=lambda t: (t["row"], t["col"]))
     tile_ids = [t["id"] for t in tiles]
-    words = [8 if t["class"] == "BCT" else 16 for t in tiles] + [g["mesh"]["WORDS"], 2]
+    words = [dict(BCT=g["bct"]["N"], MST=16, SFT=SFT_WORDS, VCT=VCT_WORDS, CPT=CPT_WORDS)[t["class"]]
+             for t in tiles] + [g["mesh"]["WORDS"], 2]
     root_public = {name: name for name in ports("configuration_network", g["root"])
                    if name.startswith(("i_cfg_", "o_cfg_"))}
     # Gate offers without rewriting owner or package identity. Ready follows exactly
@@ -334,8 +525,8 @@ def build(d, g):
         w.ties["cfg"].pop(p, None)
 
     mesh_params = dict(CONTROL_PROTECTION=1, MESH_ROWS=d["rows"], MESH_COLS=d["cols"], LINK_METADATA_WIDTH=512,
-                       LINK_EPOCH_WIDTH=4, SCHEDULE_PERIOD_MAX=16)
-    mesh_bind = dict(i_clk="gclk", i_reset_n="i_rstb", i_enable="running",
+                       LINK_EPOCH_WIDTH=4, SCHEDULE_PERIOD_MAX=16, **mesh_topology(d))
+    mesh_bind = dict(i_clk="gclk", i_reset_n="i_rstb", i_enable="running", i_deactivate="cfg_flush",
         i_error_clear="error_clear", i_test_enable="i_test_mode", i_scan_enable="i_scan_enable")
     mesh = w.instance("static_mesh", "mesh", g["mesh"], mesh_params, mesh_bind)
     # Endpoint proxy drives these native configuration pins, not the host.
@@ -398,13 +589,37 @@ def build(d, g):
         i_region_contents_valid="1'b1", i_region_state="3'd5",
         i_region_expected_state_a="3'd5").items(): w.assign(sp[p], value)
 
+    pred = None
+    if "pred" in g:
+        pb = g["pred"]["B"]
+        pred_bind = dict(i_clk="gclk", i_reset_n="i_rstb", i_enable="fabrics_enable",
+            i_error_clear="error_clear", i_test_enable="i_test_mode", i_scan_enable="i_scan_enable")
+        tile_facing = ("i_pred_tx_", "o_pred_tx_", "o_pred_rx_", "i_pred_rx_",
+                       "i_endpoint_alignment_")
+        pred_expose = {name: name[:2] + "prednet_" + name[2:] for name in
+                       ports("predicate_network", g["pred"]) if name not in pred_bind and
+                       not name.startswith(tile_facing)}
+        pred = w.instance("predicate_network", "prednet", g["pred"],
+                          dict(PREDICATE_PARAMETERS, NETWORK_ROWS=d["rows"], NETWORK_COLS=d["cols"],
+                               MAX_TREE_DESTINATIONS=g["n"]),
+                          pred_bind, pred_expose)
+        for name in list(pred):
+            if name.startswith(("i_pred_tx_", "i_pred_rx_")):
+                w.statements.remove(f"    assign {pred[name]} = '0;")
+                w.ties["prednet"].pop(name, None)
+
     native_tiles = []
     proxies = []
     for index, tile in enumerate(tiles):
         module = tile["class"].lower()
         params = dict(TILE_ID=tile["id"], TILE_ID_WIDTH=8, RUNTIME_TAG_WIDTH=16,
                       EVENT_WIDTH=256, DATA_METADATA_WIDTH=256, CONTROL_PROTECTION=1)
-        if module == "bct": params.update(DATA_INPUT_PORTS=2, DATA_OUTPUT_PORTS=2, EVENT_WIDTH=32)
+        if module == "bct":
+            params.update(DATA_INPUT_PORTS=2, DATA_OUTPUT_PORTS=2, EVENT_WIDTH=32,
+                          CONFIG_WORD_COUNT=g["bct"]["N"])
+        elif module == "sft": params.update(SFT_ADAPTER)
+        elif module == "vct": params.update(VCT_ADAPTER)
+        elif module == "cpt": params.update(CPT_ADAPTER)
         else: params.update(SHELL_DATA_WIDTH=32, EXECUTION_EPOCH_WIDTH=4, MAX_ELEMENT_BYTES=8)
         params.update(tile_parameters(tile))
         bind = dict(i_clk="gclk", i_rstb="i_rstb", i_cfg_clk="gclk", i_cfg_rstb="i_rstb",
@@ -413,28 +628,45 @@ def build(d, g):
             o_runtime_request_ready=f"tile_runtime_ready[{index}]",
             i_runtime_request_command="tile_runtime_command", i_runtime_request_owner_id="owner",
             i_runtime_request_kernel_id="kernel", i_runtime_request_context_id="context_id[1:0]",
-            i_runtime_request_tag="control_o_runtime_response_tag",
+            i_runtime_request_tag="control_o_runtime_response_tag" if module != "cpt"
+                else "control_o_runtime_response_tag[7:0]",
             o_runtime_response_valid=f"tile_response_valid[{index}]",
             i_runtime_response_ready=f"tile_response_ready[{index}]",
             o_runtime_response_error=f"tile_response_error[{index}]",
             o_runtime_response_command=f"tile_response_command[{index*3}+:3]",
-            o_runtime_response_tag=f"tile_response_tag[{index*16}+:16]",
+            o_runtime_response_tag=f"tile_response_tag[{index*16}+:16]" if module != "cpt"
+                else f"tile_response_tag[{index*16}+:8]",
             o_status_execution_state=f"tile_state[{index*4}+:4]",
             o_status_busy=f"tile_busy[{index}]", o_status_idle=f"tile_idle[{index}]",
             o_status_quiescent=f"tile_quiescent[{index}]", o_status_error=f"tile_error[{index}]",
             o_status_fatal_error=f"tile_fatal[{index}]", o_status_stall_reasons=f"tile_stalls[{index*8}+:8]",
             o_status_context_version=f"tile_versions[{index*16}+:16]",
             o_event_out_valid=f"tile_events[{index}]", i_event_out_ready=f"tile_events_ready[{index}]",
-            o_event_out_payload=f"tile_event_payload[{index*256}+:{32 if module == 'bct' else 256}]",
+            o_event_out_payload=f"tile_event_payload[{index*256}+:"
+                                f"{256 if module in ('mst', 'cpt') else 32}]",
             i_body_power_good="1'b1", i_body_save_done="1'b1", i_body_restore_done="1'b1",
             i_power_response_ready="1'b1", i_trace_ready="1'b1")
+        if d.get("power_domains"):
+            # Tile body power domain hooks (spec 11.4): the platform owns the switch and the
+            # acknowledgements, a request names the architectural power state of one tile.
+            if module != "cpt":
+                params.update(SUPPORT_RETENTION=1, SUPPORT_POWER_OFF=1)
+            for hook, (width, direction, shell) in TILE_POWER_HOOKS.items():
+                public = w.port(hook, direction, n * width)
+                sel = f"{public}[{index}]" if width == 1 else f"{public}[{index * width}+:{width}]"
+                bind[shell] = sel
         # The one MST exposes its released descriptor, region, DMA, cancellation,
         # rejection and completion interfaces. It does not expose scratchpad wires.
         expose = {}
         if module == "mst":
+            # The cluster has a single clock domain: the MST scratchpad and DMA bridge
+            # domains are tied to it (synchronous profile).
+            bind.update(i_scratchpad_clk="gclk", i_scratchpad_rstb="i_rstb",
+                        i_dma_clk="gclk", i_dma_rstb="i_rstb")
             common_ports = set(ports("bct", g["bct"]))
             for p in ports("mst", g["mst"]):
-                if p not in common_ports and "scratchpad" not in p:
+                if p not in common_ports and "scratchpad" not in p and p not in (
+                        "i_dma_clk", "i_dma_rstb"):
                     expose[p] = p if p.startswith(("o_mst_", "i_mst_")) else p[:2] + "mst_" + p[2:]
             for p in ("i_drain", "i_flush", "i_error_clear", "i_descriptor_valid",
                       "o_descriptor_ready", "o_descriptor_accepted", "o_descriptor_rejected"):
@@ -460,14 +692,37 @@ def build(d, g):
             wire("store_channel")
             w.assign("descriptor_is_store", "i_mst_descriptor_mode[2:0] == 1 || "
                      "i_mst_descriptor_mode[2:0] == 4")
+        if pred is not None:
+            # One scalar predicate lane per tile. The 80-bit network word keeps the
+            # 64-bit request header (producer = tile slot, scalar class, context
+            # fields zero because CHECK_CONTEXT=0) and carries the tile's 16-bit
+            # predicate metadata in bits [64+:16].
+            meta = wire(f"prednet_tile_meta_{index}", 16)
+            bind.update(
+                i_predicate_in_valid=f"{pred['o_pred_rx_valid']}[{index}]",
+                i_predicate_in_payload=f"{pred['o_pred_rx_value']}[{index}] && "
+                                       f"{pred['o_pred_rx_lane_valid']}[{index}]",
+                i_predicate_in_metadata=f"{pred['o_pred_rx_metadata']}[{index*80+64}+:16]",
+                o_predicate_in_ready=f"{pred['i_pred_rx_ready']}[{index}]",
+                o_predicate_out_valid=f"{pred['i_pred_tx_valid']}[{index}]",
+                i_predicate_out_ready=f"{pred['o_pred_tx_ready']}[{index}]",
+                o_predicate_out_payload=f"{pred['i_pred_tx_value']}[{index}]",
+                o_predicate_out_metadata=meta)
+            w.assign(f"{pred['i_pred_tx_lane_valid']}[{index}]", "1'b1")
+            w.assign(f"{pred['i_pred_tx_metadata']}[{index*80}+:80]",
+                     f"{{{meta}, 16'd0, 8'd{index}, 42'd0}}")
         native = w.instance(module, f"tile{index}", g[module], params, bind, expose)
         for p in list(native):
             if p.startswith(("i_cfg_", "i_data_")) and p not in ("i_cfg_clk", "i_cfg_rstb"):
                 w.statements.remove(f"    assign {native[p]} = '0;")
                 w.ties[f"tile{index}"].pop(p, None)
         native_tiles.append(native)
-        if module == "bct":
+        if module not in ("mst", "cpt"):
             w.assign(f"tile_event_payload[{index*256+32}+:224]", "224'd0")
+        if module == "cpt":
+            # The cluster control holds its tag for the whole operation, so the
+            # CPT echo of the low byte rebuilds the full 16-bit tag.
+            w.assign(f"tile_response_tag[{index*16+8}+:8]", "o_runtime_response_tag[15:8]")
         if module == "mst":
             mst = native
             mst_index = index
@@ -478,7 +733,7 @@ def build(d, g):
         a = dict(N=count, C=4, CI=2, WI=bits(count), A=g["sp"]["A"], P=4)
         bind = dict(i_clk="gclk", i_rstb="i_rstb", i_owner_id="owner", i_kernel_id="kernel",
             i_activation_epoch=f"{root['o_endpoint_commit_epoch']}[{ep*4}+:4]",
-            i_quiescent="transport_idle", i_release="memory_release" if kind else "1'b0")
+            i_quiescent="transport_idle", i_release="memory_release")
         if kind:
             bind.update(o_release_done="memory_release_done", o_release_error="memory_release_error")
             for p, sp_port in dict(o_region_cmd_valid="i_region_cmd_valid",
@@ -508,8 +763,11 @@ def build(d, g):
         proxies.append(proxy)
     for ep, native in enumerate(native_tiles + proxies):
         count = words[ep]
+        # The CPT shell keeps an 8-bit configuration tag; the adapter's own
+        # token counter is sized to match.
+        shell_tag = 8 if ep < n and tiles[ep]["class"] == "CPT" else 16
         a = dict(D=64, C=5, CI=8, V=16, OW=16, K=16, P=32, EP=4, TI=8,
-                 TG=16, WI=16, CTX=4, WORDS=count, ST=16, ID=8, BY=8, SC=2, SW=bits(count))
+                 TG=16, WI=16, CTX=4, WORDS=count, ST=shell_tag, ID=8, BY=8, SC=2, SW=bits(count))
         bind = dict(i_clk="gclk", i_reset_n="i_rstb", i_power_safe="1'b1",
                     i_quiescent=f"commit_inflight || tile_quiescent[{ep}]" if ep < n else "commit_inflight || transport_idle")
         for p, (_, width) in ports("configuration_network_tile_adapter", a).items():
@@ -534,7 +792,12 @@ def build(d, g):
         for p in ports("configuration_network_tile_adapter", a):
             if p.startswith("o_shell_request_"):
                 np = "i_cfg_request_" + p.removeprefix("o_shell_request_")
-                if np in native: bind[p] = native[np]
+                if np == "i_cfg_request_tile_id" and shell_tag == 8:
+                    # The CPT shell compares a 16-bit tile ID; extend the 8-bit one.
+                    narrow = w.wire(f"adapter{ep}_tile_id", 8)
+                    w.assign(native[np], f"{{8'd0, {narrow}}}")
+                    bind[p] = narrow
+                elif np in native: bind[p] = native[np]
             elif p.startswith("i_shell_response_"):
                 np = "o_cfg_response_" + p.removeprefix("i_shell_response_")
                 if np in native: bind[p] = native[np]
@@ -554,7 +817,7 @@ def build(d, g):
                 i_shell_owner_id="owner", i_shell_kernel_id="kernel",
                 i_shell_validated=native["o_context_valid"])
         adapter = w.instance("configuration_network_tile_adapter", f"adapter{ep}", a,
-            dict(CONFIG_WORD_COUNT=count, SHELL_TAG_WIDTH=16, TILE_ID_WIDTH=8,
+            dict(CONFIG_WORD_COUNT=count, SHELL_TAG_WIDTH=shell_tag, TILE_ID_WIDTH=8,
                  TILE_ID=tile_ids[ep] if ep < n else 240 + ep - n), bind)
     # All remaining integration logic is generated from these concrete public maps.
     finish(w, d, g, root, mesh, sp, native_tiles, proxies, mst, mst_index)
@@ -659,7 +922,7 @@ def finish(w, d, g, root, mesh, sp, tiles, proxies, mst, mst_index):
         NUM_TILES=n, TIMEOUT_CYCLES=d["lifecycle_timeout"]), control_bind, expose)
     # Registered response tag is the native fanout correlation ID as well.
     for tile in tiles:
-        assert tile["i_runtime_request_tag"] == "control_o_runtime_response_tag"
+        assert tile["i_runtime_request_tag"].startswith("control_o_runtime_response_tag")
     for k, inst in enumerate(w.instances):
         w.instances[k] = inst.replace("control_o_runtime_response_tag", "o_runtime_response_tag")
     wire("fabrics_enable")
@@ -669,9 +932,14 @@ def finish(w, d, g, root, mesh, sp, tiles, proxies, mst, mst_index):
         if "u_mesh (" in inst: w.instances[k] = inst.replace(".i_enable(running)", ".i_enable(fabrics_enable)")
     w.port("o_cluster_clock_enable", "output")
     w.port("o_boundary_isolation_enable", "output")
+    # A tile power request, its response and a tile in transition (architectural WAKEUP) need clock edges.
+    tile_power_activity = (" || (|i_tile_power_request_valid) || (|o_tile_power_response_valid) || " +
+        " || ".join(f"o_tile_power_state[{3*i}+:3] == 3'd5 || !o_tile_power_request_ready[{i}]"
+                    for i, t in enumerate(sorted(d["tiles"], key=lambda t: (t["row"], t["col"])))
+                    if t["class"] != "CPT")) if d.get("power_domains") else ""
     w.assign("o_cluster_clock_enable", "1'b1" if not d["clock_gating"] else
         "i_rstb !== 1'b1 || allocated || i_runtime_valid === 1'b1 || o_runtime_response_valid || "
-        "!cfg_idle || !event_empty || i_test_mode === 1'b1 || i_scan_enable === 1'b1")
+        "!cfg_idle || !event_empty || i_test_mode === 1'b1 || i_scan_enable === 1'b1" + tile_power_activity)
     w.assign("o_boundary_isolation_enable", "!boundary_enable")
     w.instances.append("""    clock_gate u_clock_gate (
         .i_clk(i_clk),
@@ -712,20 +980,39 @@ def finish(w, d, g, root, mesh, sp, tiles, proxies, mst, mst_index):
         "            if (o_mst_completion_valid && i_mst_completion_ready === 1'b1 &&",
         "                o_mst_completion_identity == store_identity) store_bound <= 1'b0;",
         "        end", "    end"]
+    ordered = sorted(d["tiles"], key=lambda t: (t["row"], t["col"]))
     for t, tile in enumerate(tiles):
         is_mst = int(t == mst_index)
+        dw = SHELL_WIDTH.get(ordered[t]["class"], 32)
+        mw = METADATA_WIDTH.get(ordered[t]["class"], 256)
+        outputs = 1 if ordered[t]["class"] == "CPT" else 2
         for p in range(2):
             idx = t * 2 + p
+            if dw != 32:
+                w.assign(f"{tile['i_data_in_payload']}[{p*dw+32}+:{dw-32}]", f"{dw-32}'d0")
+            tx_metadata = f"{tile['o_data_out_metadata']}[{p*256}+:256]"
+            rx_metadata = f"{tile['i_data_in_metadata']}[{p*256}+:256]"
+            if mw != 256:
+                # Narrow native metadata is zero-extended into the common field.
+                tx_metadata = f"{{{256-mw}'d0, {tile['o_data_out_metadata']}[{p*mw}+:{mw}]}}"
+                rx_metadata = wire(f"stream{idx}_rx_metadata", 256)
+                w.assign(f"{tile['i_data_in_metadata']}[{p*mw}+:{mw}]", f"{rx_metadata}[{mw-1}:0]")
+            bit = f"[{p}]" if outputs > 1 else ""
+            tx = dict(valid=f"{tile['o_data_out_valid']}{bit}",
+                      ready=f"{tile['i_data_out_ready']}{bit}",
+                      data=f"{tile['o_data_out_payload']}[{p*dw}+:32]")
+            if p >= outputs:
+                # Absent native output: the mesh side of this slot never offers.
+                tx = dict(valid="1'b0", ready=wire(f"stream{idx}_tx_unused"), data="32'd0")
+                tx_metadata = "256'd0"
             bind = dict(i_enable="fabrics_enable", i_context_id="context_id",
                 i_native_version=f"tile_versions[{t*16}+:16]",
                 i_route_version=mesh["o_active_context_version"], i_owner_id="owner",
                 i_kernel_id="kernel", i_package_id="package_id",
                 i_allocation_generation="allocation_generation", i_epoch="epoch",
                 i_mst_epoch=mst["o_execution_epoch"],
-                i_native_tx_valid=f"{tile['o_data_out_valid']}[{p}]",
-                o_native_tx_ready=f"{tile['i_data_out_ready']}[{p}]",
-                i_native_tx_data=f"{tile['o_data_out_payload']}[{p*32}+:32]",
-                i_native_tx_metadata=f"{tile['o_data_out_metadata']}[{p*256}+:256]",
+                i_native_tx_valid=tx["valid"], o_native_tx_ready=tx["ready"],
+                i_native_tx_data=tx["data"], i_native_tx_metadata=tx_metadata,
                 o_mesh_tx_valid=f"{mesh['i_tile_tx_valid']}[{idx}]",
                 i_mesh_tx_ready=f"{mesh['o_tile_tx_ready']}[{idx}]",
                 o_mesh_tx_data=f"{mesh['i_tile_tx_data']}[{idx*32}+:32]",
@@ -736,13 +1023,14 @@ def finish(w, d, g, root, mesh, sp, tiles, proxies, mst, mst_index):
                 i_mesh_rx_metadata=f"{mesh['o_tile_rx_metadata']}[{idx*512}+:512]",
                 o_native_rx_valid=f"{tile['i_data_in_valid']}[{p}]",
                 i_native_rx_ready=f"{tile['o_data_in_ready']}[{p}]",
-                o_native_rx_data=f"{tile['i_data_in_payload']}[{p*32}+:32]",
-                o_native_rx_metadata=f"{tile['i_data_in_metadata']}[{p*256}+:256]",
+                o_native_rx_data=f"{tile['i_data_in_payload']}[{p*dw}+:32]",
+                o_native_rx_metadata=rx_metadata,
                 i_store_valid=f"store_bound && store_channel == 1'd{p}" if is_mst else "1'b0",
                 i_store_identity="store_identity", i_store_format="store_format",
                 o_error=f"metadata_error[{idx}]")
             w.instance("cluster_stream_adapter", f"stream{idx}", {},
-                       dict(IS_MST=is_mst, TILE_ID=sorted(d["tiles"], key=lambda t: (t["row"], t["col"]))[t]["id"]), bind)
+                       dict(IS_MST=is_mst, TILE_ID=ordered[t]["id"],
+                            STREAM_FIELDS=int(ordered[t]["class"] != "CPT")), bind)
 
     bridge_bind = dict(i_clk="gclk", i_rstb="i_rstb")
     for kind in ("read", "write"):
@@ -958,20 +1246,29 @@ def format_rtl(text):
     return "\n".join(lines) + "\n"
 
 
-def generate(descriptor: Path, output: Path, artifacts: Path):
+def generate(descriptor: Path, output: Path, artifacts: Path, module: str = "cluster"):
     raw = descriptor.read_bytes()
     d = tomllib.loads(raw.decode("utf-8"))
     g = validate(d)
-    for name in SOURCES:
+    sources = SOURCES + (PREDICATE_NETWORK_SOURCES if "pred" in g else ())
+    for kind, closure in (("SFT", SFT_SOURCES), ("VCT", VCT_SOURCES), ("CPT", CPT_SOURCES)):
+        if any(t["class"] == kind for t in d["tiles"]):
+            # Packages first, then the remaining closure; shared files appear once.
+            packages = tuple(s for s in closure if s.endswith("_pkg"))
+            sources = tuple(dict.fromkeys(packages + sources + closure +
+                                          (f"mosaic_blocks/{kind.lower()}",)))
+    for name in sources:
         if not (RTL / f"{name}.sv").is_file():
             raise ValueError(f"Missing released dependency: {name}")
     wrapper, tiles, word_counts = build(d, g)
     hashes = {f"src/rtl/{name}.sv": hashlib.sha256((RTL / f"{name}.sv").read_bytes()).hexdigest()
-              for name in SOURCES}
+              for name in sources}
     contract = dict(schema="mosaic-cluster-contract-v1", descriptor=d, geometry=g,
         tile_parameter_table=[dict(id=t["id"], parameters=tile_parameters(t)) for t in tiles],
         tile_present_mask=(1 << g["n"]) - 1,
-        tile_class_table=[0 if t["class"] == "BCT" else 3 for t in tiles],
+        tile_power_gating_mask=(sum(1 << i for i, t in enumerate(tiles) if t["class"] != "CPT")
+                                if d.get("power_domains") else 0),
+        tile_class_table=[dict(BCT=0, VCT=1, SFT=2, MST=3, CPT=4)[t["class"]] for t in tiles],
         tile_id_table=[t["id"] for t in tiles], tile_coordinate_table=[
             [t["row"], t["col"]] for t in tiles],
         config_endpoint_table=[dict(id=t["id"], type=t["class"], slot=i, words=word_counts[i])
@@ -979,10 +1276,15 @@ def generate(descriptor: Path, output: Path, artifacts: Path):
                                            dict(id=241, type="scratchpad", words=2)],
         scratchpad_client_table=[dict(client=2, tile=next(t["id"] for t in tiles if t["class"] == "MST"))]
             + [dict(client=c, boundary=i) for i,c in enumerate((0,1,3))],
-        domain_table=dict(clock="i_clk", reset="i_rstb", always_on="cluster_control/events/counters",
-                          power="single always-powered domain", isolation="ready/valid containment"),
-        features=dict(predicate_network=False, express_links=False, global_noc=False,
-                      power_gating=False, retention=False, dvfs=False, async_clocks=False,
+        domain_table=(dict(clock="i_clk", reset="i_rstb (group 3), i_rstb_g0..g2 (groups 0-2)",
+                           power="switchable cluster domain with per-tile body domains (CPT stays on)",
+                           isolation="UPF clamps at the cluster boundary and at each tile body")
+                      if d.get("power_domains") else
+                      dict(clock="i_clk", reset="i_rstb", always_on="cluster_control/events/counters",
+                           power="single always-powered domain", isolation="ready/valid containment")),
+        features=dict(predicate_network=bool(d.get("predicate_network")), express_links=False, global_noc=False,
+                      power_gating=bool(d.get("power_domains")), retention=bool(d.get("power_domains")),
+                      dvfs=False, async_clocks=False,
                       partitioning=False, dma="released MST streaming ingress/egress"),
         event_transport=dict(arbitration="fault, terminal, memory, then held round-robin tile grant",
             queue="released parity-protected event_barrier_queue",
@@ -1001,6 +1303,8 @@ def generate(descriptor: Path, output: Path, artifacts: Path):
     identity = hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
     contract["manifest_sha256"] = identity
     text = wrapper.render(identity).replace("256'hMANIFEST_HASH", "256'h"+identity)
+    if d.get("power_domains"): text = group_resets(text, g["n"])
+    if module != "cluster": text = text.replace("module cluster (", f"module {module} (", 1)
     for name in getattr(wrapper, "registers", ()):
         text = re.sub(r"    wire (\[[^\]]+\] )?"+name+r";",
                       lambda m: "    logic "+(m[1] or "")+name+";", text)
@@ -1010,7 +1314,7 @@ def generate(descriptor: Path, output: Path, artifacts: Path):
     contract["generated_rtl_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
     (artifacts/"manifest.json").write_text(json.dumps(contract, indent=2)+"\n")
     # Relative file lists remain usable after moving the checkout to the DC server.
-    (artifacts/"sources.f").write_text("\n".join(f"src/rtl/{n}.sv" for n in SOURCES)+
+    (artifacts/"sources.f").write_text("\n".join(f"src/rtl/{n}.sv" for n in sources)+
                                       "\n"+str(output.relative_to(ROOT) if output.is_relative_to(ROOT) else output)+"\n")
     (artifacts/"ports.json").write_text(json.dumps(wrapper.public, indent=2)+"\n")
     return contract
@@ -1021,8 +1325,10 @@ def main():
     parser.add_argument("--descriptor", type=Path, default=HERE/"mvp.toml")
     parser.add_argument("--output", type=Path, default=RTL/"mosaic_blocks/cluster.sv")
     parser.add_argument("--artifacts", type=Path, default=HERE/"generated")
+    parser.add_argument("--module", default="cluster", help="name of the generated module")
     args = parser.parse_args()
-    contract = generate(args.descriptor.resolve(), args.output.resolve(), args.artifacts.resolve())
+    contract = generate(args.descriptor.resolve(), args.output.resolve(), args.artifacts.resolve(),
+                        args.module)
     print(f"Generated {args.output}: {contract['manifest_sha256']}")
 
 

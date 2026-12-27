@@ -737,19 +737,19 @@
         ],
         [
           "i_cluster_mst_descriptor_mode",
-          8
+          10
         ],
         [
           "i_cluster_mst_descriptor_source",
-          146
+          210
         ],
         [
           "i_cluster_mst_descriptor_destination",
-          146
+          210
         ],
         [
           "i_cluster_mst_descriptor_format",
-          16
+          20
         ],
         [
           "i_cluster_mst_descriptor_events",
@@ -757,7 +757,7 @@
         ],
         [
           "i_cluster_mst_descriptor_control",
-          52
+          76
         ]
       ],
       "valid": "i_cluster_mst_descriptor_valid",
@@ -778,35 +778,35 @@
         {
           "name": "i_cluster_mst_descriptor_mode",
           "offset": 134,
-          "width": 8
+          "width": 10
         },
         {
           "name": "i_cluster_mst_descriptor_source",
-          "offset": 142,
-          "width": 146
+          "offset": 144,
+          "width": 210
         },
         {
           "name": "i_cluster_mst_descriptor_destination",
-          "offset": 288,
-          "width": 146
+          "offset": 354,
+          "width": 210
         },
         {
           "name": "i_cluster_mst_descriptor_format",
-          "offset": 434,
-          "width": 16
+          "offset": 564,
+          "width": 20
         },
         {
           "name": "i_cluster_mst_descriptor_events",
-          "offset": 450,
+          "offset": 584,
           "width": 88
         },
         {
           "name": "i_cluster_mst_descriptor_control",
-          "offset": 538,
-          "width": 52
+          "offset": 672,
+          "width": 76
         }
       ],
-      "payload_bits": 590,
+      "payload_bits": 748,
       "response_payload": [
         {
           "name": "o_cluster_mst_rejection_code",

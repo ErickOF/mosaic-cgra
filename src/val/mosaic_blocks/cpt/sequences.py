@@ -135,7 +135,30 @@ class CptSequence(TileShellSequence):
         await self.idle(16)
         return raw
 
+    async def activity_counters(self):
+        """Spec 6.11.2 CPT counters 11..15, read back through STATUS opcode 5."""
+        await self.setup()
+        lanes=self.ctx['lane_mask']
+        await self.send(0,1,write_enable=1,expected=lanes)
+        await self.send(0,2,0x55,write_enable=1,destination=1)
+        await self.send(1,0,1,1,expected=lanes)
+        for _ in range(2):await self.send(4,0,object_id=0)
+        await self.incoming(event_id=0,sequence=0)
+        await self.send(4,1,object_id=0)
+        await self.send(5,0,1,object_id=0,tag=81)
+        await self.send(5,1,object_id=0,participant=0,generation=0)
+        await self.idle(12)
+        await self.send(7,5,object_id=11,expected=3)
+        await self.send(7,5,object_id=12,expected=3)
+        await self.send(7,5,object_id=13,expected=1)
+        await self.send(7,5,object_id=14,expected=1)
+        emitted=len(self.active['events'])
+        assert emitted>=1,emitted
+        await self.send(7,5,object_id=15,expected=emitted)
+        self.coverage.hit('activity_counters')
+
     async def body(self):
+        await self.activity_counters()
         await self.setup()
         await self.send(0,1,write_enable=1,expected=self.ctx['lane_mask'])
         self.coverage.hit('predicate')
@@ -246,7 +269,8 @@ class CptSequence(TileShellSequence):
         self.coverage.hit('suspend_resume')
         if self.c.FU_PROFILE:
             seq=2
-            for op in (0,1,2,3,4,5,6,8):
+            for op in (0,1,2,3,4,5,6,7,8):
+                if op==7 and not self.c.SUPPORT_CHECKPOINT:continue
                 if op==5 and not self.c.SUPPORT_CONTEXT_COORDINATION:continue
                 if op!=5 and not self.c.SUPPORT_CLUSTER_LIFECYCLE:continue
                 atag=100+op
@@ -261,6 +285,7 @@ class CptSequence(TileShellSequence):
                 seq+=1
                 await self.idle(20)
                 assert any(e>>32&15==9 and e>>128&255==atag for e in self.active['events'])
+                if op==7:self.coverage.hit('checkpoint')
             self.coverage.hit('action')
         # Bounded, signed multi-level loops and fully delivered token framing.
         depth=self.c.MAX_LOOP_DEPTH

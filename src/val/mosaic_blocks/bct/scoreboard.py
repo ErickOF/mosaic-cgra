@@ -1,6 +1,6 @@
 """Check accepted tokens, independent arithmetic, atomic commits and conservation."""
 from pyuvm import ConfigDB, uvm_subscriber
-from bct.model import Architecture, arithmetic, unpack, pack
+from bct.model import Architecture, arithmetic, operand_use, unpack, pack
 
 
 def number(value):
@@ -31,7 +31,7 @@ class BctScoreboard(uvm_subscriber):
             m.reset()
             self.holds.clear()
             return
-        if b['o_body_flush'] and not p['o_body_isolate']:
+        if b['o_body_flush'] and not (p['o_body_isolate'] or p['o_status_fatal_error']):
             self.discard()
             m.reset()
             self.holds.clear()
@@ -63,18 +63,17 @@ class BctScoreboard(uvm_subscriber):
             ctx = m.context
             assert ctx is not None
             assert pack(c.parameters, ctx) == b['o_body_context_image'], 'Corrupt context issued'
-            use_a = ctx['fu'] != 0 or ctx['opcode'] != 17 and (ctx['opcode'] != 15 or ctx['select_condition'])
-            use_b = ctx['fu'] != 0 or ctx['opcode'] not in (5, 16) and (ctx['opcode'] != 15 or not ctx['select_condition'])
+            use_a, use_b, use_c = operand_use(ctx)
             indices = [ctx['source_a']] if use_a else []
             if use_b: indices.append(ctx['source_b'])
-            if ctx['fu'] == 2: indices.append(ctx['source_c'])
+            if use_c: indices.append(ctx['source_c'])
             required = sorted(set(index for index in indices if index < c.DATA_INPUT_PORTS))
             a = m.source(ctx['source_a'], ctx) if use_a else 0
             right = m.source(ctx['source_b'], ctx) if use_b else 0
-            acc = m.source(ctx['source_c'], ctx) if ctx['fu'] == 2 else 0
+            acc = m.source(ctx['source_c'], ctx) if use_c else 0
             assert not use_a or b['a'] == a, ('operand_a', b['a'], a)
             assert not use_b or b['b'] == right, ('operand_b', b['b'], right)
-            assert ctx['fu'] != 2 or b['c'] == acc
+            assert not use_c or b['c'] == acc, ('operand_c', b['c'], acc)
             mode = ctx['predicate_mode']
             predicate = 1 if mode == 0 else m.predicates.popleft() if mode == 1 else m.pred[ctx['predicate_read']] if mode == 2 else 0
             predicate ^= ctx['predicate_invert']
@@ -87,18 +86,30 @@ class BctScoreboard(uvm_subscriber):
             for index in required:
                 m.inputs[index].popleft()
                 self.coverage.counts['consumed_inputs'] += 1
-            latency = (c.ALU_LATENCY, c.MULTIPLY_LATENCY, c.MAC_LATENCY)[ctx['fu']]
+            latency = (c.ALU_LATENCY, c.MULTIPLY_LATENCY, c.MAC_LATENCY, c.ALU_LATENCY)[ctx['fu']]
             from bct.model import sources
-            if c.REGISTER_BYPASS and sources(c.parameters)['bypass'] in indices:
-                latency += 1
+            # Spec 8.9.3: fixed or per-context registered bypass timing.
+            if sources(c.parameters)['bypass'] in indices:
+                registered = c.REGISTER_BYPASS == 1 or (
+                    c.REGISTER_BYPASS == 2 and ctx.get('bypass_registered', 0))
+                latency += int(bool(registered))
+                if c.REGISTER_BYPASS == 2:
+                    self.coverage.hit(f'bypass_timing_{int(bool(registered))}')
             assert b['latency'] == latency
             operation = dict(data=value, metadata=metadata, predicate=flags[ctx['flag_select']] if ctx['flag_select'] < 7 else 0,
                 ctx=ctx.copy(), true=predicate, tick=self.tick, latency=latency,
                 first=not m.operations, uncongested=p['i_data_out_ready'] == (1 << c.DATA_OUTPUT_PORTS) - 1)
             m.operations.append(operation)
             self.coverage.hit(f'fu_{ctx["fu"]}')
+            if ctx.get('format', 0):
+                self.coverage.hit(f'format_{ctx["format"]}_fu_{ctx["fu"]}')
+                self.coverage.hit(f'format_{ctx["format"]}_flag_{ctx["flag_select"]}')
             if ctx['fu'] == 0:
                 self.coverage.hit(f'opcode_{ctx["opcode"]}')
+            elif ctx['fu'] == 3:
+                self.coverage.hit(f'extension_opcode_{ctx["opcode"]}')
+                if flags[0]:
+                    self.coverage.hit(f'extension_predicate_{ctx["opcode"]}')
             self.coverage.hit(f'predicate_{mode}')
             if not predicate:
                 self.coverage.hit('false_token' if ctx['false_token'] else 'false_suppress')

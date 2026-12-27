@@ -9,7 +9,10 @@ class ClusterCoverage(CoverageCollector):
         self.cycles = 0
         self.bins = Counter()
         required=('coordinated_reset','runtime_exact_once','runtime_held',
-            'generated_four_by_four_control') if os.getenv('CLUSTER_MODE')=='smoke' else (
+            'generated_four_by_four_control') if os.getenv('CLUSTER_MODE')=='smoke' else ((
+            'coordinated_reset','runtime_exact_once','predicate_network_prepared',
+            'predicate_network_committed','predicate_network_boundary_transfer')
+            if os.getenv('CLUSTER_MODE')=='predicate' else (
             'coordinated_reset','runtime_exact_once','runtime_held','config_held','event_held',
             'completion_held','package_held','kernel_completion_exact_once',
             'architecture_topology_manifest','bad_image_crc_rejected','package_binding_rejected',
@@ -20,10 +23,18 @@ class ClusterCoverage(CoverageCollector):
             'boundary_metadata_all_bits_preserved','optional_power_rejected','orderly_drain',
             'native_fault_containment','protected_controller_fail_stop','random_clock_wakeup',
             'unknown_runtime_fail_closed','new_owner_has_no_stale_snapshot_or_region',
-            'abort_preserves_accepted_stores','protected_event_collector_fail_stop')
+            'abort_preserves_accepted_stores','protected_event_collector_fail_stop'))
         if not self.config.parameters['clock_gating']:
             required=tuple('compute_abort_at_empty_boundary' if n=='orderly_drain' else n
                            for n in required)
+        if os.getenv('CLUSTER_MODE')=='control':
+            required=('coordinated_reset','runtime_exact_once','architecture_topology_manifest',
+                'real_endpoint_images_validated','coordinated_native_commit',
+                'control_tile_configured','control_tile_command_results')
+        if os.getenv('CLUSTER_MODE')=='tile_power':
+            required=('coordinated_reset','runtime_exact_once','real_endpoint_images_validated',
+                'coordinated_native_commit','load_compute_store_real_sram','exact_committed_bytes',
+                'tile_power_rejected','tile_off_compute','tile_retention_compute')
         if os.getenv('CLUSTER_MODE')=='partial':
             required=('coordinated_reset','runtime_exact_once','runtime_held','config_held',
                 'package_held','architecture_topology_manifest','bad_image_crc_rejected',

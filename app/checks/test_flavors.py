@@ -91,14 +91,11 @@ class DocumentTests(unittest.TestCase):
                     self.assertTrue(set(spec.get("unavailable_choices", {})) <=
                                     {str(value) for value in spec["choices"]})
 
-    def test_unreleased_circular_mst_mode_is_rejected(self):
+    def test_circular_mst_mode_is_available(self):
         self.document["cluster"]["tiles"][3]["parameters"] = {"SUPPORT_CIRCULAR": 1}
-        result = validate(self.document)
-        self.assertFalse(result["valid"])
-        self.assertEqual(result["issues"][0]["tile_id"], 3)
-        self.assertIn("unreleased MST adapter", result["issues"][0]["message"])
+        self.assertTrue(validate(self.document)["valid"])
         tile = next(t for t in catalog()["tile_classes"] if t["id"] == "MST")
-        self.assertIn("1", tile["parameters"]["SUPPORT_CIRCULAR"]["unavailable_choices"])
+        self.assertNotIn("unavailable_choices", tile["parameters"]["SUPPORT_CIRCULAR"])
 
     def test_parameter_errors_locate_the_tile(self):
         for parameters in ({"RF_DEPTH": True}, {"RF_DEPTH": 3}, {"TYPO": 8},
@@ -146,7 +143,7 @@ class DocumentTests(unittest.TestCase):
                     candidate["cluster"]["tiles"][tile["id"]]["parameters"] = {name: value}
                     report = validate(candidate)
                     if not report["valid"]:
-                        self.assertIn((name, value), (("SUPPORT_WIDTH_CONVERSION", 0), ("SUPPORT_CIRCULAR", 1),
+                        self.assertIn((name, value), (("SUPPORT_WIDTH_CONVERSION", 0),
                             ("MULTIPLY_OPERAND_WIDTH", 32), ("DATA_WIDTH", 2), ("DATA_WIDTH", 4),
                             ("DATA_WIDTH", 6), ("DATA_WIDTH", 8), ("DATA_WIDTH", 16)))
 

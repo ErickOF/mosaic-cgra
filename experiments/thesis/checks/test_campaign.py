@@ -19,7 +19,7 @@ from flavor.model import resolve
 class CampaignTests(unittest.TestCase):
     def test_inventory_covers_all_experiments(self):
         self.assertEqual({e["id"] for e in campaign()["experiments"]},
-                         {"D0", *(f"E{i}" for i in range(11))})
+                         {"D0", "D0W", "Y1", *(f"E{i}" for i in range(11))})
 
     def test_compositions_and_memory_are_comparable(self):
         for variant, counts in (("H", (14, 0, 2)), ("M", (10, 4, 2)),
@@ -89,8 +89,8 @@ class CampaignTests(unittest.TestCase):
 
     def test_grouping_rules_keep_composition_and_group_sizes_fixed(self):
         candidates = grouping_candidates(architecture()["cluster"])
-        self.assertEqual(len(candidates), 2)
-        a, b = candidates
+        a, b = candidates[:2]
+        self.assertEqual({g["criterion"] for g in candidates[2:]} - {"coactivity"}, set())
         self.assertNotEqual(a["criterion"], b["criterion"])
         self.assertEqual(sorted(map(len, a["groups"])), [7, 7])
         self.assertEqual({x for group in a["groups"] for x in group},

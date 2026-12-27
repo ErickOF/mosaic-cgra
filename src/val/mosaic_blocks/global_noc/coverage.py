@@ -16,6 +16,7 @@ class NocCoverage(CoverageCollector):
             'all_pairs','all_classes','selected_drain','held_response','binding']
         if self.config.parameters['ENABLE_LINK_PARITY']:goals+=['parity_containment']
         if self.config.parameters['DRAIN_TIMEOUT_CYCLES']<=256:goals+=['timeout']
+        if self.config.parameters.get('STUCK_LINK_CYCLES',0):goals+=['link_stuck_backpressure_clean']
         if self.config.parameters['NOC_PROFILE']!=0:goals+=['request_reservation','critical_progress']
         return dict(status='PASS' if all(n in self.hits for n in goals) else 'FAIL',
             framework='PyUVM',parameters=self.config.parameters,seed=self.config.seed,

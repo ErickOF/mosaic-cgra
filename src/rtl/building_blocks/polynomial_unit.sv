@@ -631,13 +631,21 @@ module polynomial_unit #(
                     assign stage_saturated[stage] = 1'b0;
                 end else begin : g_horner
                     token_t source;
+                    token_t source_stored;
                     wire [A-1:0] accumulator;
+                    // Stage 0 only ever holds coefficient 0 sign extended from K bits,
+                    // so stage 1 keeps the K low bits and rebuilds the sign copies.
+                    localparam int SOURCE_WIDTH = (stage == 1 && K < A) ? K : A;
+                    always_comb begin
+                        source = source_stored;
+                        source.accumulator = A'($signed(source_stored.accumulator[SOURCE_WIDTH-1:0]));
+                    end
                     wire inexact;
                     wire saturated;
                     wire active_stage = running && healthy && pipe_valid[stage-1] &&
                         ready[stage] && !source.error && !source.predicated &&
                         32'(source.degree) >= stage;
-                    assign source = pipe_data[stage-1];
+                    assign source_stored = pipe_data[stage-1];
                     assign input_valid = running && healthy && pipe_valid[stage-1];
                     assign read_enable[stage] = active_stage && !bank_fault[source.bank];
                     assign read_bank[stage] = source.bank;
@@ -649,7 +657,8 @@ module polynomial_unit #(
                         .INPUT_WIDTH(I),
                         .COEFFICIENT_WIDTH(K),
                         .ACCUMULATOR_WIDTH(A),
-                        .FRACTION_WIDTH(F)
+                        .FRACTION_WIDTH(F),
+                        .SIGNIFICANT_WIDTH(SOURCE_WIDTH)
                     ) u_horner (
                         .i_enable(stage_commit[stage]),
                         .i_x(source.x),

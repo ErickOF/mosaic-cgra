@@ -14,6 +14,45 @@ ROOT = Path(__file__).resolve().parents[3]
 RTL = ROOT / "src/rtl"
 
 
+@lru_cache(maxsize=32)
+def package_function(package, name):
+    """Return the arguments and statements of a constant function of an RTL package.
+
+    Only straight-line integer functions are supported: assignments and one return.
+    """
+    source = re.sub(r"//[^\n]*", "", (RTL / f"mosaic_blocks/{package}.sv").read_text())
+    match = re.search(rf"\bfunction\s+automatic\s+int\s+{name}\s*\((.*?)\)\s*;(.*?)\bendfunction",
+                      source, re.S)
+    if match is None:
+        raise ValueError(f"Unknown package function: {package}::{name}")
+    arguments = re.findall(r"\binput\s+int\s+(\w+)", match[1])
+    statements = []
+    for text in filter(None, (" ".join(part.split()) for part in match[2].split(";"))):
+        if text.startswith("int "):
+            continue
+        if text.startswith("return "):
+            statements.append((None, text[7:]))
+            break
+        assignment = re.fullmatch(r"(\w+) = (.+)", text)
+        if assignment is None:
+            raise ValueError(f"Unsupported statement in {package}::{name}: {text}")
+        statements.append((assignment[1], assignment[2]))
+    return arguments, statements
+
+
+def call_package(package, name, values):
+    arguments, statements = package_function(package, name)
+    if len(arguments) != len(values):
+        raise ValueError(f"Wrong argument count for {package}::{name}")
+    scope = dict(zip(arguments, values, strict=True))
+    for target, expression in statements:
+        result = integer(expression, scope.__getitem__)
+        if target is None:
+            return result
+        scope[target] = result
+    raise ValueError(f"{package}::{name} does not return a value")
+
+
 def integer(expression, lookup):
     expression = " ".join(expression.split())
     expression = re.sub(r"\b\d+'\(", "(", expression)
@@ -59,6 +98,7 @@ def integer(expression, lookup):
     expression = re.sub(r"(\d+)'([bhd])([0-9a-fA-F_]+)",
         lambda m: str(int(m[3].replace("_", ""), {"b": 2, "h": 16, "d": 10}[m[2]])),
         expression)
+    expression = re.sub(r"\b(\w+_pkg)::(\w+)(?=\s*\()", r"\1__\2", expression)
     expression = expression.replace("$clog2", "clog2").replace("===", "==")
     expression = expression.replace("!==", "!=").replace("&&", " and ").replace("||", " or ")
 
@@ -70,6 +110,9 @@ def integer(expression, lookup):
                 return lookup(name)
             case ast.Call(func=ast.Name(id="clog2"), args=[arg], keywords=[]):
                 return max(0, (visit(arg) - 1).bit_length())
+            case ast.Call(func=ast.Name(id=name), args=args, keywords=[]) if "_pkg__" in name:
+                package, _, function = name.partition("_pkg__")
+                return call_package(package + "_pkg", function, [visit(arg) for arg in args])
             case ast.BinOp(left=left, op=op, right=right):
                 a, b = visit(left), visit(right)
                 match op:

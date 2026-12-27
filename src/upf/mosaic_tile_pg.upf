@@ -1,0 +1,171 @@
+# =============================================================
+# mosaic_tile_pg.upf
+# MOSAIC tile body power gating and retention intent (IEEE 1801-2013, UPF 2.1)
+# =============================================================
+# Spec 11.4, 11.12 and 11.13. One BCT, VCT, SFT or MST tile is split into:
+#
+#   PD_TILE  always-on (relative to the tile): tile wrapper glue and u_shell.
+#            The shell keeps the committed contexts, the runtime and
+#            configuration interfaces, the stream queues and the
+#            tile_power_controller that sequences the body.
+#   PD_BODY  switchable: <class>/u_body, the datapath (FUs, RF, RDU, FIFOs,
+#            accumulators, predicate and control state).
+#
+# The shell drives every power control from PD_TILE. The sequence is
+# implemented by tile_power_controller and is the one this file assumes:
+#
+#   power down: DRAINING -> SAVING (o_body_save=1, clock running)
+#               -> ISOLATING (o_body_isolate=1 for ISOLATION_SETUP_CYCLES)
+#               -> POWERING_DOWN (o_body_power_enable=0 after the isolation
+#                  acknowledgement) -> RETENTION or OFF
+#   power up:   POWERING_UP (o_body_power_enable=1, wait i_body_power_good)
+#               -> RESTORING (o_body_restore=1, retention only) or
+#                  REINITIALIZING (o_body_flush clears private state)
+#               -> WAKEUP (isolation released) -> ACTIVE
+#
+# Inputs, as Tcl or environment variables (defaults below):
+#   MOSAIC_TILE_CLASS      bct | vct | sft | mst. CPT has no switchable body:
+#                          cpt.sv rejects SUPPORT_RETENTION and
+#                          SUPPORT_POWER_OFF, so use mosaic_clocked.upf.
+#   MOSAIC_TILE_RETENTION  1 when the tile is elaborated with
+#                          SUPPORT_RETENTION=1, else 0. The tile must always
+#                          be elaborated with SUPPORT_POWER_OFF=1 or
+#                          SUPPORT_RETENTION=1 for this file to apply.
+#   MOSAIC_VDD_NOMINAL     nominal supply in volts for the power state table
+#                          (default 0.70, the ASAP7 typical corner).
+#
+# Load it with the tile as the current scope, for example in Design Compiler:
+#   set MOSAIC_TILE_CLASS bct; set MOSAIC_TILE_RETENTION 1
+#   load_upf $PROJECT_HOME/src/upf/mosaic_tile_pg.upf
+# or from a parent UPF with load_upf -scope <tile instance>.
+#
+# Integration contract (not expressible inside the tile scope, checked by
+# src/upf/check_upf.py and exercised by the power-aware emulation test):
+#   i_body_power_good    driven by the acknowledgement of SW_BODY (last cell
+#                        of the switch chain), synchronized by the shell.
+#   i_body_isolation_ack driven by the distributed isolation enable after
+#                        the last isolation cell, so it rises only when every
+#                        clamp of ISO_BODY_* is active.
+#   i_body_save_done     driven by the retention save completion (or tied to
+#   i_body_restore_done  o_body_save / o_body_restore for single-cycle cells).
+# =============================================================
+
+upf_version 2.1
+
+# A Tcl variable set before load_upf wins; otherwise the environment
+# variable of the same name (exported by make synth/power-report); otherwise
+# the default.
+proc mosaic_upf_input {name default} {
+    upvar 1 $name value
+    if {[info exists value]} { return }
+    if {[info exists ::env($name)] && $::env($name) ne ""} {
+        set value $::env($name)
+    } else {
+        set value $default
+    }
+}
+mosaic_upf_input MOSAIC_TILE_CLASS bct
+mosaic_upf_input MOSAIC_TILE_RETENTION 0
+mosaic_upf_input MOSAIC_VDD_NOMINAL 0.70
+# 1 when the tile is loaded inside a cluster UPF (mosaic_cluster_pg.upf). The cluster then owns
+# what depends on the cluster supply: the tile body retention strategy (its save and restore
+# nets combine the cluster group signal with o_body_save/o_body_restore) and the power state
+# table. The tile still owns its switch, isolation and supply sets.
+mosaic_upf_input MOSAIC_TILE_NESTED 0
+
+# Body instance and the outputs whose protocol-safe clamp is 1. Every other
+# body output clamps to 0: valid, ready, admit and error signals cannot create
+# a transfer or an error while the body is off, and payloads read as zero.
+# The idle-type outputs clamp to 1 because a powered-off body was drained and
+# is quiescent; a 0 there would hold the shell in a false busy state.
+set MOSAIC_BODY_IDLE_PORTS {i_body_idle i_body_safe_point i_body_drain_done}
+switch -- $MOSAIC_TILE_CLASS {
+    bct { set MOSAIC_BODY g_bct/u_body; set MOSAIC_BODY_HIGH $MOSAIC_BODY_IDLE_PORTS }
+    vct { set MOSAIC_BODY g_vct/u_body; set MOSAIC_BODY_HIGH $MOSAIC_BODY_IDLE_PORTS }
+    sft { set MOSAIC_BODY g_sft/u_body; set MOSAIC_BODY_HIGH $MOSAIC_BODY_IDLE_PORTS }
+    mst {
+        set MOSAIC_BODY g_mst/u_body
+        set MOSAIC_BODY_HIGH [concat $MOSAIC_BODY_IDLE_PORTS {o_mst_idle o_mst_quiescent o_drain_done}]
+    }
+    default {
+        error "MOSAIC_TILE_CLASS must be bct, vct, sft or mst (got '$MOSAIC_TILE_CLASS')"
+    }
+}
+if {$MOSAIC_TILE_RETENTION != 0 && $MOSAIC_TILE_RETENTION != 1} {
+    error "MOSAIC_TILE_RETENTION must be 0 or 1"
+}
+set MOSAIC_BODY_HIGH_ELEMENTS {}
+foreach port $MOSAIC_BODY_HIGH { lappend MOSAIC_BODY_HIGH_ELEMENTS $MOSAIC_BODY/$port }
+
+# ----------- Supply network -----------
+# VDD is the tile's always-on supply; VDD_BODY is the switched body supply.
+create_supply_port VDD -direction in
+create_supply_port VSS -direction in
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net VDD_BODY
+connect_supply_net VDD -ports VDD
+connect_supply_net VSS -ports VSS
+
+create_supply_set SS_AON  -function {power VDD}      -function {ground VSS}
+create_supply_set SS_BODY -function {power VDD_BODY} -function {ground VSS}
+
+# ----------- Power domains -----------
+create_power_domain PD_TILE -include_scope -supply {primary SS_AON}
+create_power_domain PD_BODY -elements [list $MOSAIC_BODY] \
+    -supply {primary SS_BODY} \
+    -supply {default_isolation SS_AON} \
+    -supply {default_retention SS_AON}
+
+# ----------- Power switch -----------
+# o_body_power_enable is a registered level from tile_power_controller. It
+# falls only after the shell has seen i_body_isolation_ack.
+create_power_switch SW_BODY -domain PD_BODY \
+    -input_supply_port  {vin VDD} \
+    -output_supply_port {vout VDD_BODY} \
+    -control_port       {sw_en o_body_power_enable} \
+    -on_state           {on vin {sw_en}} \
+    -off_state          {off {!sw_en}}
+
+# ----------- Isolation (spec 11.13.1) -----------
+# The clamps sit in PD_TILE (location parent) and are powered by SS_AON.
+# o_body_isolate rises before o_body_power_enable falls and falls only in
+# WAKEUP, after power good and after restore or reinitialization.
+set_isolation ISO_BODY_LOW -domain PD_BODY -applies_to outputs \
+    -isolation_supply_set SS_AON -clamp_value 0 \
+    -isolation_signal o_body_isolate -isolation_sense high -location parent
+set_isolation ISO_BODY_HIGH -domain PD_BODY -elements $MOSAIC_BODY_HIGH_ELEMENTS \
+    -isolation_supply_set SS_AON -clamp_value 1 \
+    -isolation_signal o_body_isolate -isolation_sense high -location parent
+
+# ----------- Retention (spec 11.12.3 and 11.13.2) -----------
+# State policy of the current RTL (also published in the generated intent):
+#   always-on               committed contexts, configuration, runtime state,
+#                           stream queues and power controller (u_shell)
+#   drained before shutdown FIFOs, RDU, result queues and pipelines (DRAINING)
+#   retained (RETENTION)    every sequential element of u_body. A suspended
+#                           kernel resumes from the body state it had, and the
+#                           body has no restore-time reconstruction, so a
+#                           partial list would lose architectural state.
+#   lost and reinitialized  every element of u_body after OFF: REINITIALIZING
+#                           flushes the body before isolation is released.
+if {$MOSAIC_TILE_RETENTION == 1 && $MOSAIC_TILE_NESTED == 0} {
+    set_retention RET_BODY -domain PD_BODY \
+        -retention_supply_set SS_AON \
+        -save_signal    {o_body_save high} \
+        -restore_signal {o_body_restore high}
+}
+
+if {$MOSAIC_TILE_NESTED == 0} {
+    # ----------- Power state table -----------
+    # BODY_OFF covers both the RETENTION and the OFF architectural states: the
+    # body supply is off in both and only the retention supply (SS_AON) differs
+    # in use. Level shifters are not needed: both domains share one voltage.
+    add_port_state VDD -state [list ON $MOSAIC_VDD_NOMINAL]
+    add_port_state VSS -state {GND 0.0}
+    add_port_state SW_BODY/vout -state [list ON $MOSAIC_VDD_NOMINAL] -state {OFF off}
+
+    create_pst PST_TILE -supplies {VDD VSS SW_BODY/vout}
+    add_pst_state TILE_ON  -pst PST_TILE -state {ON GND ON}
+    add_pst_state BODY_OFF -pst PST_TILE -state {ON GND OFF}
+}

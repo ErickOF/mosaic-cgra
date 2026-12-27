@@ -25,10 +25,44 @@ class SystemSequence(uvm_sequence):
         self.input_address=high+0x200000
         self.output_address=high+0x300000
         self.record_tag=0
+        self.rail_settled={}
+        self.rail_timer={}
+        self.saved={}
+
+    def platform(self):
+        """Physical acknowledgements of the per-cluster power domains (power_gating profiles)."""
+        if 'i_platform_pg_power_good' not in self.ports or not self.last: return
+        n=self.c.parameters['clusters']
+        g=self.last.get
+        switch=g('o_platform_pg_power_switch_enable',0)
+        ready=0
+        for k in range(n):
+            point=(g('o_platform_pg_rail_point',0)>>(4*k))&15
+            if point!=self.rail_settled.get(k,0):
+                self.rail_timer[k]=self.rail_timer.get(k,0)+1
+                if self.rail_timer[k]>=6: self.rail_settled[k],self.rail_timer[k]=point,0
+            else:
+                self.rail_timer[k]=0
+                ready|=1<<k
+        self.ports.update(i_platform_pg_power_good=switch,i_platform_pg_power_switch_ack=switch,
+            i_platform_pg_isolation_ack=g('o_platform_pg_isolation_enable',0),
+            i_platform_pg_retention_save_ack=g('o_platform_pg_retention_save',0),
+            i_platform_pg_retention_restore_ack=g('o_platform_pg_retention_restore',0),
+            i_platform_pg_sram_power_ack=(1<<n)-1,i_platform_pg_clock_source_ready=(1<<n)-1,
+            i_platform_pg_voltage_ready=ready)
+        if 'i_platform_pg_tile_body_power_good' in self.ports:
+            # Tile body hooks follow the requests within the same clock.
+            self.ports.update(i_platform_pg_tile_body_power_good=g('o_platform_pg_tile_body_power_enable',0),
+                i_platform_pg_tile_body_save_done=g('o_platform_pg_tile_body_save',0),
+                i_platform_pg_tile_body_restore_done=g('o_platform_pg_tile_body_restore',0),
+                i_platform_pg_tile_body_isolation_ack=g('o_platform_pg_tile_body_isolate',0))
+        for k in range(n):
+            self.saved[k]=self.saved.get(k,0)|((g('o_platform_pg_retention_save',0)>>(4*k))&15)
 
     async def cycle(self,label='idle',fault=None,**changes):
         self.ports.update(changes)
         self.ports.update(self.memory.drive())
+        self.platform()
         item=ClusterItem(f'{label}_{self.serial}',self.ports,fault)
         self.serial+=1
         if self.serial%2000==0: print(f'System cycle {self.serial}: {label}',flush=True)
@@ -246,8 +280,100 @@ class SystemSequence(uvm_sequence):
         await self.reset()
         await self.control_checks()
         if self.c.mode=='full': await self.workload()
+        if self.c.mode=='power': await self.power_workload()
         await self.service_events()
         await self.idle(3,i_ctrl_valid=0,i_ctrl_response_ready=1)
+
+    def power_record(self,code,mask,point=0,*,generation=0,epoch=0,tiles=0,groups=0):
+        n=self.c.parameters['clusters']
+        return self.native(0,dict(i_runtime_command=15,i_runtime_cluster_mask=mask,
+            i_runtime_allocation_generation=generation,i_runtime_execution_epoch=epoch,
+            i_runtime_mapping_variant=tiles,i_runtime_flags=groups,
+            i_runtime_power_profile=code|(point<<4)),epoch=epoch)
+
+    def tile_state(self,k,t):
+        return (self.last['o_platform_pg_tile_power_state']>>(3*(4*k+t)))&7
+
+    def power_state(self,k):
+        return (self.last['o_platform_pg_power_state']>>(5*k))&31
+
+    async def power_workload(self):
+        """ARRAY_POWER_REQUEST through the memory-resident host program (spec 11.12 host path)."""
+        n=self.c.parameters['clusters']
+        RUN,RETENTION,OFF,SET_POINT=1,4,5,6
+        for _ in range(400): await self.cycle('power_boot')
+        assert self.last['o_array_cluster_usable']==(1<<n)-1,self.last
+        free=1<<(n-1)
+        await self.submit([self.power_record(RETENTION,free)])
+        await self.wait_program()
+        assert self.power_state(n-1)==9 and not (self.last['o_array_cluster_usable']>>(n-1))&1
+        self.coverage.hit('power_retention')
+        await self.submit([self.power_record(RUN,free)])
+        await self.wait_program()
+        assert (self.last['o_array_cluster_usable']>>(n-1))&1
+        await self.submit([self.power_record(OFF,free)])
+        await self.wait_program()
+        assert self.power_state(n-1)==10
+        self.coverage.hit('power_off')
+        await self.submit([self.power_record(RUN,free),self.power_record(SET_POINT,free,2)])
+        await self.wait_program()
+        assert (self.last['o_platform_pg_rail_point']>>(4*(n-1)))&15==2
+        self.coverage.hit('power_request')
+        if 'o_platform_pg_tile_power_state' in self.last:
+            await self.tile_power_workload(free)
+        # An allocated cluster cannot be switched off: the program ends with the array error.
+        await self.submit([self.runtime_record(1)])
+        await self.wait_program()
+        for _ in range(400): await self.cycle('power_rebind')
+        await self.submit([self.power_record(OFF,(1<<n)-1,generation=1)])
+        await self.wait_program(error=12)  # SYS_ARRAY: the array answered ARRAY_ERR_STATE
+        assert all(self.power_state(k) in (1,3) for k in range(n)),self.last
+        self.coverage.hit('power_rejected')
+        await self.submit([self.runtime_record(12)])
+        await self.wait_program()
+
+    async def tile_power_workload(self,free):
+        """Tile power gating and selective retention through command 15 (codes 9-11, flags[3:0])."""
+        n=self.c.parameters['clusters']
+        k=n-1
+        RUN,RETENTION,SET_POINT=1,4,6
+        TILE_ON,TILE_RETENTION,TILE_OFF=9,10,11
+        await self.submit([self.power_record(TILE_OFF,free,tiles=0b0011)])
+        await self.wait_program()
+        assert [self.tile_state(k,t) for t in range(2)]==[4,4],self.last
+        assert (self.last['o_array_cluster_usable']>>k)&1,'the cluster stays usable with tiles off'
+        # Tiles off: a whole-cluster retention is refused until they are back on.
+        await self.submit([self.power_record(RETENTION,free)])
+        await self.wait_program(error=12)
+        await self.submit([self.power_record(TILE_ON,free,tiles=0b0011),
+            self.power_record(TILE_RETENTION,free,tiles=0b1100)])
+        await self.wait_program()
+        assert all(self.tile_state(k,t)<=2 for t in (0,1)) and all(self.tile_state(k,t)==3 for t in (2,3)),self.last
+        await self.submit([self.power_record(TILE_ON,free,tiles=0b1100)])
+        await self.wait_program()
+        assert all(self.tile_state(k,t)<=2 for t in range(4)),self.last
+        self.coverage.hit('power_tile')
+        # Selective retention: groups 0 and 1 dropped, groups 2 and 3 kept.
+        self.saved[k]=0
+        await self.submit([self.power_record(RETENTION,free,groups=0b1100)])
+        await self.wait_program()
+        assert self.power_state(k)==9 and self.saved[k]==0b1100,(self.saved,self.last)
+        await self.submit([self.power_record(RUN,free)])
+        await self.wait_program()
+        self.coverage.hit('power_retention_mask')
+        # A mask without the fabric and control groups is refused, and a tile command needs tiles.
+        await self.submit([self.power_record(RETENTION,free,groups=0b0100)])
+        await self.wait_program(error=12)
+        await self.submit([self.power_record(TILE_OFF,free)])
+        await self.wait_program(error=12)
+        # Only command 15 may name part of the array; every other command needs the whole mask.
+        partial=self.native(0,dict(i_runtime_command=1,i_runtime_cluster_mask=free,
+            i_runtime_allocation_generation=0,i_runtime_execution_epoch=0))
+        await self.submit([partial])
+        await self.wait_program(error=15)  # SYS_UNSUPPORTED
+        await self.submit([self.power_record(RUN,free)])
+        await self.wait_program()
+        self.coverage.hit('power_partial_mask')
 
     async def workload(self):
         from cluster.model import crc32c, descriptor, mst_pack, MST_PARAMETERS

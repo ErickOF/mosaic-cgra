@@ -5,6 +5,7 @@ DEPENDENCIES = (
  'basic/context_sequencer_pkg',
  'building_blocks/tile_power_controller_pkg',
  'common/dff',
+ 'common/clock_gate',
  'common/counter',
  'common/decoder',
  'common/operand_isolation',
@@ -36,6 +37,12 @@ DEPENDENCIES = (
  'building_blocks/scalar_alu',
  'building_blocks/multiplier',
  'building_blocks/dot_product',
+ 'building_blocks/vector_extension',
+ 'building_blocks/fp_dot_product',
+ 'building_blocks/vector_requant',
+ 'building_blocks/vector_fp32',
+ 'building_blocks/vector_complex',
+ 'building_blocks/vector_mx',
  'building_blocks/mac',
  'building_blocks/accumulator',
  'building_blocks/predicate_unit',
@@ -50,4 +57,4 @@ DEPENDENCIES = (
  'mosaic_blocks/vct_pkg',
  'mosaic_blocks/vct_vrf',
  'mosaic_blocks/vct_accumulator',
- 'mosaic_blocks/vct_body')
+ 'mosaic_blocks/body_clock_root', 'mosaic_blocks/vct_body')

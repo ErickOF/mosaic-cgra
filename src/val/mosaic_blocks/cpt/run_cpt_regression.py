@@ -35,6 +35,7 @@ LOCAL=dict(FU_PROFILE=0,SUPPORT_CONTEXT_COORDINATION=0,
 PROFILES=(
     profile('default'),
     profile('local',**LOCAL),
+    profile('checkpoint',SUPPORT_CHECKPOINT=1),
     profile('small',PREDICATE_LANES=3,PREDICATE_DEPTH=3,MAX_LOOP_DEPTH=2,INDEX_WIDTH=8,
         TRIP_COUNT_WIDTH=8,NUM_EVENTS=3,NUM_WAIT_SLOTS=1,NUM_BARRIERS=1,MAX_PARTICIPANTS=3,
         EVENT_COUNT_WIDTH=2,MAX_OUTSTANDING_ACTIONS=1,CONTROL_REGISTER_DEPTH=4),
@@ -54,7 +55,7 @@ POSITIVE=('PREDICATE_DEPTH','PREDICATE_LANES','MAX_LOOP_DEPTH','NUM_EVENTS',
 INVALID=(
     *((f'{key.lower()}_{label}',{key:value}) for key in POSITIVE
       for label,value in (('zero',0),('negative',-1),('x',"32'bx"),('z',"32'bz"))),
-    ('adaptive',dict(FU_PROFILE=2)),('checkpoint',dict(SUPPORT_CHECKPOINT=1)),
+    ('adaptive',dict(FU_PROFILE=2)),('checkpoint_lifecycle',dict(SUPPORT_CHECKPOINT=1,SUPPORT_CLUSTER_LIFECYCLE=0)),('checkpoint_bool',dict(SUPPORT_CHECKPOINT=2)),
     ('namespaces',dict(NUM_EVENT_NAMESPACES=2)),('event_record',dict(EVENT_RECORD_WIDTH=64)),
     ('predicate_protection',dict(PREDICATE_PROTECTION=1)),
     ('control_protection',dict(CONTROL_PROTECTION=1)),

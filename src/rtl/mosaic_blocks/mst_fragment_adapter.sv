@@ -16,10 +16,14 @@ module mst_fragment_adapter #(
     parameter int WRITE = 0,
     parameter int PROTECTION = 0,
     parameter int ASYNC_RESET = 0,
+    // Without unaligned support every element sits inside one aligned window, so each
+    // entry keeps one window of D bits instead of two.
+    parameter int SUPPORT_UNALIGNED = 1,
     localparam int A = ADDR_WIDTH,
     localparam int D = ELEMENT_DATA_WIDTH,
     localparam int MD = MEMORY_DATA_WIDTH,
     localparam int Y = D / 8,
+    localparam int WD = SUPPORT_UNALIGNED != 0 ? 2 * D : D,
     localparam int MY = MD / 8,
     localparam int N = MAX_OUTSTANDING,
     localparam int SI = SLOT_WIDTH,
@@ -81,7 +85,7 @@ module mst_fragment_adapter #(
         logic [SG-1:0] generation;
         logic [A-1:0] address;
         logic [SZ-1:0] size;
-        logic [2*D-1:0] window_data;
+        logic [WD-1:0] window_data;
         logic [F-1:0] issued;
         logic [F-1:0] returned;
     } entry_t;
@@ -216,6 +220,7 @@ module mst_fragment_adapter #(
     );
 
     logic [Y-1:0] requested_mask;
+    wire [2*D-1:0] completed_window = (2 * D)'(completed.window_data);
 
     always @* begin
         requested_mask = '0;
@@ -230,9 +235,9 @@ module mst_fragment_adapter #(
         .i_flush(1'b0),
         .i_valid(o_logical_response_valid && WRITE == 0 &&!completed.error),
         .o_ready(),
-        .i_data_lo(completed.window_data[D-1:0]),
+        .i_data_lo(completed_window[D-1:0]),
         .i_strb_lo(Y'(({Y{1'b0}} | {{Y{1'b0}}, requested_mask}) << (completed.address % Y))),
-        .i_data_hi(completed.window_data[D+:D]),
+        .i_data_hi(completed_window[D+:D]),
         .i_strb_hi(Y'((2 * Y)'(requested_mask) << (completed.address % Y) >> Y)),
         .i_offset(($clog2(Y) > 0 ? $clog2(Y) : 1)'(completed.address % Y)),
         .i_shift_high(1'b0),
@@ -387,7 +392,7 @@ module mst_fragment_adapter #(
 
             p = plan(x, f);
             useful = '0;
-            window_data = x.window_data;
+            window_data = (2 * D)'(x.window_data);
             active_unknown = 1'b0;
 
             if ((!(^{i_response_tag, i_response_identity, i_response_error} === 1'b0 ||
@@ -426,7 +431,7 @@ module mst_fragment_adapter #(
                     else n.bytes = n.bytes + BC'(useful);
                 end
 
-                x.window_data = window_data;
+                x.window_data = WD'(window_data);
                 x.error |= i_response_error || active_unknown;
                 next_entries[s] = x;
                 n.outstanding = n.outstanding - 1'b1;
@@ -449,7 +454,7 @@ module mst_fragment_adapter #(
             x.generation = old.generation + 1'b1;
             x.address = i_logical_address;
             x.size = i_logical_size;
-            x.window_data = WRITE == 1 ? write_window : {2 * D{1'b0}};
+            x.window_data = WD'(WRITE == 1 ? write_window : {2 * D{1'b0}});
             next_entries[i_logical_tag] = x;
 
             if (&old.generation) n.error = MST_ERR_GENERATION;
@@ -463,6 +468,7 @@ module mst_fragment_adapter #(
     end
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(control_t)),
         .PROTECTION(PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -474,18 +480,44 @@ module mst_fragment_adapter #(
         .o_bad(control_bad)
     );
 
+    // An entry changes only when one of the four handshakes above names it. Without
+    // protection it is a plain register whose enable is that condition, so the clock
+    // gating of synthesis stops it while nothing touches it. An unknown condition
+    // still loads, so an unknown slot is stored and detected as before.
     for (genvar s = 0; s < N; s++) begin : g_entry
-        banked_scratchpad_state #(
-            .WIDTH(ENTRY),
-            .PROTECTION(PROTECTION),
-            .ASYNC_RESET(ASYNC_RESET)
-        ) u_state (
-            .i_clk(i_clk),
-            .i_reset_n(i_rstb),
-            .i_data(next_entries[s]),
-            .o_data(entries[s]),
-            .o_bad(bad[s])
-        );
+        wire write_condition = run && (
+            (take_request && int'(q.offer_slot) == s) ||
+            (take_response && int'(i_response_tag[FI+:SI]) == s) ||
+            (take_result && int'(complete_slot) == s) ||
+            (take_logical && int'(i_logical_tag) == s));
+
+        if (PROTECTION == 0) begin : g_plain
+            dff #(
+                .WIDTH(ENTRY),
+                .ASYNC_RESET(ASYNC_RESET),
+                .HAS_ENABLE(1)
+            ) u_entry (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb),
+                .i_enable(write_condition !== 1'b0),
+                .i_d(next_entries[s]),
+                .o_q(entries[s])
+            );
+            assign bad[s] = !(^entries[s] === 1'b0 || ^entries[s] === 1'b1);
+        end else begin : g_protected
+            banked_scratchpad_state #(
+                .RESET_PAYLOAD(1),
+                .WIDTH(ENTRY),
+                .PROTECTION(PROTECTION),
+                .ASYNC_RESET(ASYNC_RESET)
+            ) u_state (
+                .i_clk(i_clk),
+                .i_reset_n(i_rstb),
+                .i_data(next_entries[s]),
+                .o_data(entries[s]),
+                .o_bad(bad[s])
+            );
+        end
     end
 endmodule
 `default_nettype wire

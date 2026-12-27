@@ -5,6 +5,8 @@ module mst #(
     // Explicit enables override the legacy profile without coupling peer FUs.
     parameter ENABLE_LOAD = 1,
     parameter ENABLE_STORE = 1,
+    // 0 removes the shell and body performance counters (they read as zero).
+    parameter SUPPORT_PERFORMANCE_COUNTERS = 1,
     parameter TILE_ID = 0,
     parameter ADDR_WIDTH = 32,
     parameter SHELL_DATA_WIDTH = 128,
@@ -68,6 +70,10 @@ module mst #(
     parameter ASYNC_SCRATCHPAD_CLOCK = 0,
     parameter ASYNC_DMA_CLOCK = 0,
     parameter ASYNC_RESET = 0,
+    // Spec 8.15 shell options (0 disables): blocked-channel timeout in cycles
+    // and the error-episode count that disables the tile.
+    parameter CHANNEL_TIMEOUT_CYCLES = 0,
+    parameter ERROR_DISABLE_THRESHOLD = 0,
     parameter TILE_ID_WIDTH = 16,
     parameter ARCH_VERSION_WIDTH = 16,
     parameter CAPABILITY_ID_WIDTH = 32,
@@ -91,6 +97,10 @@ module mst #(
     parameter SUPPORT_TRACE = 0,
     parameter SUPPORT_RETENTION = 0,
     parameter SUPPORT_POWER_OFF = 0,
+    // 1 puts one clock gate at the root of the body clock (body_clock_root.sv). The body then
+    // gets no clock while nothing in it can change. 0, the default, keeps the free clock.
+    // It changes no result, no cycle and no capability identity.
+    parameter ROOT_CLOCK_GATE = 0,
     parameter CONTEXT_PROTECTION = 0,
     parameter EVENT_WIDTH = 256,
     parameter DATA_METADATA_WIDTH = 256,
@@ -301,11 +311,12 @@ module mst #(
     localparam int ER = PARAMETERS_VALID ? ERROR_CODE_WIDTH : 1,
     localparam int TR = PARAMETERS_VALID ? TRACE_WIDTH : 1,
     localparam int IDW = (J) + (DG) + (O) + (K) + (PK) + (CI) + (V) + (AL) + (EP),
-    localparam int MOW = (3) + (3) + (LCI) + (SCI),
-    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A),
-    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1),
+    localparam int MOW = (3) + (3) + (LCI) + (SCI) + (2),
+    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A) + (A) +
+        (A),
+    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1) + (1) + (3),
     localparam int EVW = (2) + (NE) + (J) + (DG) + (1) + (EI) + (1) + (J) + (DG),
-    localparam int CTW = (C) + (C) + (PR) + (TW) + (1),
+    localparam int CTW = (C) + (C) + (PR) + (TW) + (1) + (C) + (8),
     localparam int RGW = (1) + (DG) + (SP) + (A) + (A + 1) + (O) + (K) + (AL) + (1) + (1) + (1) +
         (1) + (1 << CH) + (NB),
     localparam int BUW = (1) + (DG) + (3) + (SP) + (RI) + (A) + (A + 1) + (O) + (K) + (PK) + (CI) +
@@ -321,6 +332,11 @@ module mst #(
     input wire i_rstb,
     input wire i_cfg_clk,
     input wire i_cfg_rstb,
+    // Used only when ASYNC_SCRATCHPAD_CLOCK / ASYNC_DMA_CLOCK select a separate domain.
+    input wire i_scratchpad_clk,
+    input wire i_scratchpad_rstb,
+    input wire i_dma_clk,
+    input wire i_dma_rstb,
     input wire i_test_enable,
     input wire i_scan_enable,
     output wire o_body_clock_enable,
@@ -536,80 +552,8 @@ module mst #(
     output wire [NDO*D-1:0] o_dma_out_data,
     output wire [NDO*M-1:0] o_dma_out_metadata
 );
-    if (!PARAMETERS_VALID || IM < CONTEXT_BITS || M < STREAM_BITS || E < EVENT_BITS ||
-        H > 8 || SP < 2 || ST < CH || PREDICATE_INPUT_PORTS != 1 || PREDICATE_OUTPUT_PORTS != 1 ||
-        EVENT_INPUT_PORTS != 1 || EVENT_OUTPUT_PORTS != 1) begin : g_bad_parameters
-        mst_parameters_must_be_valid invalid_parameters ();
-    end else if (SUPPORT_3D || SUPPORT_CIRCULAR || SUPPORT_GATHER || SUPPORT_SCATTER ||
-        SUPPORT_ATOMICS || SUPPORT_MULTICAST || SUPPORT_DIRECT_MEMORY_PROXY ||
-        ASYNC_SCRATCHPAD_CLOCK || ASYNC_DMA_CLOCK) begin : g_unreleased_profile
-        mst_profile_requires_released_adapter invalid_profile ();
-    end else begin : g_mst
-
-    wire [CI-1:0] o_body_context_id;
-    wire [V-1:0] o_body_context_version;
-    wire [IM-1:0] o_body_context_image;
-    wire [N-1:0] o_body_context_word_valid;
-    wire o_body_context_active;
-    wire o_body_validate_valid;
-    wire i_body_validate_ready;
-    wire [CI-1:0] o_body_validate_context_id;
-    wire [V-1:0] o_body_validate_context_version;
-    wire [IM-1:0] o_body_validate_context_image;
-    wire [N-1:0] o_body_validate_word_valid;
-    wire i_body_validate_result_valid;
-    wire o_body_validate_result_ready;
-    wire [CI-1:0] i_body_validate_context_id;
-    wire [V-1:0] i_body_validate_context_version;
-    wire i_body_validate_legal;
-    wire [ER-1:0] i_body_validate_error_code;
-    wire o_body_start;
-    wire o_body_suspend_request;
-    wire o_body_resume;
-    wire o_body_drain_request;
-    wire o_body_flush;
-    wire [NI-1:0] o_body_data_in_valid;
-    wire [NI-1:0] i_body_data_in_ready;
-    wire [NI*D-1:0] o_body_data_in_payload;
-    wire [NI*M-1:0] o_body_data_in_metadata;
-    wire [PI-1:0] o_body_predicate_in_valid;
-    wire [PI-1:0] i_body_predicate_in_ready;
-    wire [PI*P-1:0] o_body_predicate_in_payload;
-    wire [PI*PM-1:0] o_body_predicate_in_metadata;
-    wire [INE-1:0] o_body_event_in_valid;
-    wire [INE-1:0] i_body_event_in_ready;
-    wire [E*INE-1:0] o_body_event_in_payload;
-    wire [NO-1:0] i_body_data_out_valid;
-    wire [NO-1:0] o_body_data_out_ready;
-    wire [NO*D-1:0] i_body_data_out_payload;
-    wire [NO*M-1:0] i_body_data_out_metadata;
-    wire [PO-1:0] i_body_predicate_out_valid;
-    wire [PO-1:0] o_body_predicate_out_ready;
-    wire [PO*P-1:0] i_body_predicate_out_payload;
-    wire [PO*PM-1:0] i_body_predicate_out_metadata;
-    wire [EO-1:0] i_body_event_out_valid;
-    wire [EO-1:0] o_body_event_out_ready;
-    wire [E*EO-1:0] i_body_event_out_payload;
-    wire i_body_busy;
-    wire i_body_idle;
-    wire i_body_safe_point;
-    wire i_body_drain_done;
-    wire i_body_completed;
-    wire [S-1:0] i_body_stall_reasons;
-    wire i_body_error;
-    wire i_body_fatal_error;
-    wire [ER-1:0] i_body_error_code;
-    wire i_body_wakeup_required;
-    wire [CP-1:0] shell_capability;
-    wire advance_valid;
-    wire advance_ready;
-    wire [CI-1:0] advance_context;
-
-    assign advance_valid = 1'b0;
-    assign advance_context = '0;
-
-    // Versioned body fingerprint includes every independently configurable
-    // capability. It is an identity, not a bit mask of operation encodings.
+    // Declared at module scope: IEEE 1800 constant functions may not live
+    // in a generate block.
     function automatic logic [31:0] body_fingerprint();
         logic [31:0] value;
         value = 32'h4d535401;
@@ -709,6 +653,241 @@ module mst #(
         return value;
     endfunction
 
+    if (!PARAMETERS_VALID || IM < CONTEXT_BITS || M < STREAM_BITS || E < EVENT_BITS ||
+        H > 8 || SP < 2 || ST < CH || PREDICATE_INPUT_PORTS != 1 || PREDICATE_OUTPUT_PORTS != 1 ||
+        EVENT_INPUT_PORTS != 1 || EVENT_OUTPUT_PORTS != 1) begin : g_bad_parameters
+        mst_parameters_must_be_valid invalid_parameters ();
+    end else begin : g_mst
+
+    // Clock-domain bridge. The body and shell always run on i_clk; with an asynchronous
+    // scratchpad or DMA domain each channel crosses through a dual-clock FIFO and the
+    // scratchpad conflict input is resynchronized.
+    wire [NM-1:0] core_scratchpad_read_valid, core_scratchpad_read_ready;
+    wire [NM*A-1:0] core_scratchpad_read_address;
+    wire [NM*MSZ-1:0] core_scratchpad_read_size_log2;
+    wire [NM*MT-1:0] core_scratchpad_read_tag;
+    wire [NM*IDW-1:0] core_scratchpad_read_identity;
+    wire [NM*RI-1:0] core_scratchpad_read_region_id;
+    wire [NM*DG-1:0] core_scratchpad_read_generation;
+    wire [NM*PR-1:0] core_scratchpad_read_priority;
+    wire [NM-1:0] core_scratchpad_read_response_valid, core_scratchpad_read_response_error;
+    wire [NM-1:0] core_scratchpad_read_response_ready;
+    wire [NM*MT-1:0] core_scratchpad_read_response_tag;
+    wire [NM*IDW-1:0] core_scratchpad_read_response_identity;
+    wire [NM*MD-1:0] core_scratchpad_read_response_data;
+    wire [NM-1:0] core_scratchpad_write_valid, core_scratchpad_write_ready;
+    wire [NM*A-1:0] core_scratchpad_write_address;
+    wire [NM*MSZ-1:0] core_scratchpad_write_size_log2;
+    wire [NM*MT-1:0] core_scratchpad_write_tag;
+    wire [NM*IDW-1:0] core_scratchpad_write_identity;
+    wire [NM*RI-1:0] core_scratchpad_write_region_id;
+    wire [NM*DG-1:0] core_scratchpad_write_generation;
+    wire [NM*PR-1:0] core_scratchpad_write_priority;
+    wire [NM*MD-1:0] core_scratchpad_write_data;
+    wire [NM*MY-1:0] core_scratchpad_write_strobe;
+    wire [NM-1:0] core_scratchpad_write_response_valid, core_scratchpad_write_response_error;
+    wire [NM-1:0] core_scratchpad_write_response_ready;
+    wire [NM*MT-1:0] core_scratchpad_write_response_tag;
+    wire [NM*IDW-1:0] core_scratchpad_write_response_identity;
+    wire [NM*MBW-1:0] core_scratchpad_write_response_bytes_committed;
+    wire [NM-1:0] core_scratchpad_conflict;
+    wire [NDI-1:0] core_dma_in_valid, core_dma_in_ready;
+    wire [NDI*D-1:0] core_dma_in_data;
+    wire [NDI*M-1:0] core_dma_in_metadata;
+    wire [NDO-1:0] core_dma_out_valid, core_dma_out_ready;
+    wire [NDO*D-1:0] core_dma_out_data;
+    wire [NDO*M-1:0] core_dma_out_metadata;
+
+    localparam int RQ_W = A + MSZ + MT + IDW + RI + DG + PR;
+    localparam int RS_W = 1 + MT + IDW + MD;
+    localparam int WQ_W = RQ_W + MD + MY;
+    localparam int WS_W = 1 + MT + IDW + MBW;
+    localparam int DM_W = D + M;
+    wire scratchpad_clk = ASYNC_SCRATCHPAD_CLOCK ? i_scratchpad_clk : i_clk;
+    wire scratchpad_rstb = ASYNC_SCRATCHPAD_CLOCK ? i_scratchpad_rstb : i_rstb;
+    wire dma_clk = ASYNC_DMA_CLOCK ? i_dma_clk : i_clk;
+    wire dma_rstb = ASYNC_DMA_CLOCK ? i_dma_rstb : i_rstb;
+    wire [NM*RQ_W-1:0] rq_core, rq_ext;
+    wire [NM*RS_W-1:0] rs_ext, rs_core;
+    wire [NM*WQ_W-1:0] wq_core, wq_ext;
+    wire [NM*WS_W-1:0] ws_ext, ws_core;
+    wire [NDI*DM_W-1:0] dma_in_ext, dma_in_core;
+    wire [NDO*DM_W-1:0] dma_out_core, dma_out_ext;
+
+    for (genvar m = 0; m < NM; m++) begin : g_scratchpad_lane
+        assign rq_core[m*RQ_W+:RQ_W] = {core_scratchpad_read_priority[m*PR+:PR],
+            core_scratchpad_read_generation[m*DG+:DG], core_scratchpad_read_region_id[m*RI+:RI],
+            core_scratchpad_read_identity[m*IDW+:IDW], core_scratchpad_read_tag[m*MT+:MT],
+            core_scratchpad_read_size_log2[m*MSZ+:MSZ], core_scratchpad_read_address[m*A+:A]};
+        assign {o_scratchpad_read_priority[m*PR+:PR], o_scratchpad_read_generation[m*DG+:DG],
+            o_scratchpad_read_region_id[m*RI+:RI], o_scratchpad_read_identity[m*IDW+:IDW],
+            o_scratchpad_read_tag[m*MT+:MT], o_scratchpad_read_size_log2[m*MSZ+:MSZ],
+            o_scratchpad_read_address[m*A+:A]} = rq_ext[m*RQ_W+:RQ_W];
+        assign rs_ext[m*RS_W+:RS_W] = {i_scratchpad_read_response_error[m],
+            i_scratchpad_read_response_tag[m*MT+:MT],
+            i_scratchpad_read_response_identity[m*IDW+:IDW],
+            i_scratchpad_read_response_data[m*MD+:MD]};
+        assign {core_scratchpad_read_response_error[m],
+            core_scratchpad_read_response_tag[m*MT+:MT],
+            core_scratchpad_read_response_identity[m*IDW+:IDW],
+            core_scratchpad_read_response_data[m*MD+:MD]} = rs_core[m*RS_W+:RS_W];
+        assign wq_core[m*WQ_W+:WQ_W] = {core_scratchpad_write_strobe[m*MY+:MY],
+            core_scratchpad_write_data[m*MD+:MD], core_scratchpad_write_priority[m*PR+:PR],
+            core_scratchpad_write_generation[m*DG+:DG],
+            core_scratchpad_write_region_id[m*RI+:RI],
+            core_scratchpad_write_identity[m*IDW+:IDW], core_scratchpad_write_tag[m*MT+:MT],
+            core_scratchpad_write_size_log2[m*MSZ+:MSZ], core_scratchpad_write_address[m*A+:A]};
+        assign {o_scratchpad_write_strobe[m*MY+:MY], o_scratchpad_write_data[m*MD+:MD],
+            o_scratchpad_write_priority[m*PR+:PR], o_scratchpad_write_generation[m*DG+:DG],
+            o_scratchpad_write_region_id[m*RI+:RI], o_scratchpad_write_identity[m*IDW+:IDW],
+            o_scratchpad_write_tag[m*MT+:MT], o_scratchpad_write_size_log2[m*MSZ+:MSZ],
+            o_scratchpad_write_address[m*A+:A]} = wq_ext[m*WQ_W+:WQ_W];
+        assign ws_ext[m*WS_W+:WS_W] = {i_scratchpad_write_response_error[m],
+            i_scratchpad_write_response_tag[m*MT+:MT],
+            i_scratchpad_write_response_identity[m*IDW+:IDW],
+            i_scratchpad_write_response_bytes_committed[m*MBW+:MBW]};
+        assign {core_scratchpad_write_response_error[m],
+            core_scratchpad_write_response_tag[m*MT+:MT],
+            core_scratchpad_write_response_identity[m*IDW+:IDW],
+            core_scratchpad_write_response_bytes_committed[m*MBW+:MBW]} = ws_core[m*WS_W+:WS_W];
+    end
+
+    for (genvar i = 0; i < NDI; i++) begin : g_dma_in_lane
+        assign dma_in_ext[i*DM_W+:DM_W] = {i_dma_in_metadata[i*M+:M], i_dma_in_data[i*D+:D]};
+        assign {core_dma_in_metadata[i*M+:M], core_dma_in_data[i*D+:D]} =
+            dma_in_core[i*DM_W+:DM_W];
+    end
+
+    for (genvar i = 0; i < NDO; i++) begin : g_dma_out_lane
+        assign dma_out_core[i*DM_W+:DM_W] = {core_dma_out_metadata[i*M+:M],
+            core_dma_out_data[i*D+:D]};
+        assign {o_dma_out_metadata[i*M+:M], o_dma_out_data[i*D+:D]} = dma_out_ext[i*DM_W+:DM_W];
+    end
+
+    mst_cdc_channel #(.WIDTH(RQ_W), .COUNT(NM), .ASYNC(ASYNC_SCRATCHPAD_CLOCK)) u_read_request (
+        .i_w_clk(i_clk), .i_w_rstb(i_rstb), .i_w_valid(core_scratchpad_read_valid),
+        .o_w_ready(core_scratchpad_read_ready), .i_w_payload(rq_core),
+        .i_r_clk(scratchpad_clk), .i_r_rstb(scratchpad_rstb),
+        .o_r_valid(o_scratchpad_read_valid), .i_r_ready(i_scratchpad_read_ready),
+        .o_r_payload(rq_ext));
+
+    mst_cdc_channel #(.WIDTH(RS_W), .COUNT(NM), .ASYNC(ASYNC_SCRATCHPAD_CLOCK)) u_read_response (
+        .i_w_clk(scratchpad_clk), .i_w_rstb(scratchpad_rstb),
+        .i_w_valid(i_scratchpad_read_response_valid),
+        .o_w_ready(o_scratchpad_read_response_ready), .i_w_payload(rs_ext),
+        .i_r_clk(i_clk), .i_r_rstb(i_rstb), .o_r_valid(core_scratchpad_read_response_valid),
+        .i_r_ready(core_scratchpad_read_response_ready), .o_r_payload(rs_core));
+
+    mst_cdc_channel #(.WIDTH(WQ_W), .COUNT(NM), .ASYNC(ASYNC_SCRATCHPAD_CLOCK)) u_write_request (
+        .i_w_clk(i_clk), .i_w_rstb(i_rstb), .i_w_valid(core_scratchpad_write_valid),
+        .o_w_ready(core_scratchpad_write_ready), .i_w_payload(wq_core),
+        .i_r_clk(scratchpad_clk), .i_r_rstb(scratchpad_rstb),
+        .o_r_valid(o_scratchpad_write_valid), .i_r_ready(i_scratchpad_write_ready),
+        .o_r_payload(wq_ext));
+
+    mst_cdc_channel #(.WIDTH(WS_W), .COUNT(NM), .ASYNC(ASYNC_SCRATCHPAD_CLOCK)) u_write_response (
+        .i_w_clk(scratchpad_clk), .i_w_rstb(scratchpad_rstb),
+        .i_w_valid(i_scratchpad_write_response_valid),
+        .o_w_ready(o_scratchpad_write_response_ready), .i_w_payload(ws_ext),
+        .i_r_clk(i_clk), .i_r_rstb(i_rstb), .o_r_valid(core_scratchpad_write_response_valid),
+        .i_r_ready(core_scratchpad_write_response_ready), .o_r_payload(ws_core));
+
+    mst_cdc_channel #(.WIDTH(DM_W), .COUNT(NDI), .ASYNC(ASYNC_DMA_CLOCK)) u_dma_in (
+        .i_w_clk(dma_clk), .i_w_rstb(dma_rstb), .i_w_valid(i_dma_in_valid),
+        .o_w_ready(o_dma_in_ready), .i_w_payload(dma_in_ext),
+        .i_r_clk(i_clk), .i_r_rstb(i_rstb), .o_r_valid(core_dma_in_valid),
+        .i_r_ready(core_dma_in_ready), .o_r_payload(dma_in_core));
+
+    mst_cdc_channel #(.WIDTH(DM_W), .COUNT(NDO), .ASYNC(ASYNC_DMA_CLOCK)) u_dma_out (
+        .i_w_clk(i_clk), .i_w_rstb(i_rstb), .i_w_valid(core_dma_out_valid),
+        .o_w_ready(core_dma_out_ready), .i_w_payload(dma_out_core),
+        .i_r_clk(dma_clk), .i_r_rstb(dma_rstb), .o_r_valid(o_dma_out_valid),
+        .i_r_ready(i_dma_out_ready), .o_r_payload(dma_out_ext));
+
+    // The conflict level is sampled from the scratchpad domain; it only throttles requests,
+    // so a two-stage synchronizer is sufficient.
+    if (ASYNC_SCRATCHPAD_CLOCK) begin : g_conflict_sync
+        (* ASYNC_REG = "TRUE", SHREG_EXTRACT = "NO", DONT_TOUCH = "TRUE" *)
+        logic [NM-1:0] conflict_sync [2];
+        always @(posedge i_clk or negedge i_rstb) begin
+            if (!i_rstb) begin
+                conflict_sync[0] <= '0;
+                conflict_sync[1] <= '0;
+            end else begin
+                conflict_sync[0] <= i_scratchpad_conflict;
+                conflict_sync[1] <= conflict_sync[0];
+            end
+        end
+        assign core_scratchpad_conflict = conflict_sync[1];
+    end else begin : g_conflict_direct
+        assign core_scratchpad_conflict = i_scratchpad_conflict;
+    end
+
+    wire [CI-1:0] o_body_context_id;
+    wire [V-1:0] o_body_context_version;
+    wire [IM-1:0] o_body_context_image;
+    wire [N-1:0] o_body_context_word_valid;
+    wire o_body_context_active;
+    wire o_body_validate_valid;
+    wire i_body_validate_ready;
+    wire [CI-1:0] o_body_validate_context_id;
+    wire [V-1:0] o_body_validate_context_version;
+    wire [IM-1:0] o_body_validate_context_image;
+    wire [N-1:0] o_body_validate_word_valid;
+    wire i_body_validate_result_valid;
+    wire o_body_validate_result_ready;
+    wire [CI-1:0] i_body_validate_context_id;
+    wire [V-1:0] i_body_validate_context_version;
+    wire i_body_validate_legal;
+    wire [ER-1:0] i_body_validate_error_code;
+    wire o_body_start;
+    wire o_body_suspend_request;
+    wire o_body_resume;
+    wire o_body_drain_request;
+    wire o_body_flush;
+    wire [NI-1:0] o_body_data_in_valid;
+    wire [NI-1:0] i_body_data_in_ready;
+    wire [NI*D-1:0] o_body_data_in_payload;
+    wire [NI*M-1:0] o_body_data_in_metadata;
+    wire [PI-1:0] o_body_predicate_in_valid;
+    wire [PI-1:0] i_body_predicate_in_ready;
+    wire [PI*P-1:0] o_body_predicate_in_payload;
+    wire [PI*PM-1:0] o_body_predicate_in_metadata;
+    wire [INE-1:0] o_body_event_in_valid;
+    wire [INE-1:0] i_body_event_in_ready;
+    wire [E*INE-1:0] o_body_event_in_payload;
+    wire [NO-1:0] i_body_data_out_valid;
+    wire [NO-1:0] o_body_data_out_ready;
+    wire [NO*D-1:0] i_body_data_out_payload;
+    wire [NO*M-1:0] i_body_data_out_metadata;
+    wire [PO-1:0] i_body_predicate_out_valid;
+    wire [PO-1:0] o_body_predicate_out_ready;
+    wire [PO*P-1:0] i_body_predicate_out_payload;
+    wire [PO*PM-1:0] i_body_predicate_out_metadata;
+    wire [EO-1:0] i_body_event_out_valid;
+    wire [EO-1:0] o_body_event_out_ready;
+    wire [E*EO-1:0] i_body_event_out_payload;
+    wire i_body_busy;
+    wire i_body_idle;
+    wire i_body_safe_point;
+    wire i_body_drain_done;
+    wire i_body_completed;
+    wire [S-1:0] i_body_stall_reasons;
+    wire i_body_error;
+    wire i_body_fatal_error;
+    wire [ER-1:0] i_body_error_code;
+    wire i_body_wakeup_required;
+    wire [CP-1:0] shell_capability;
+    wire advance_valid;
+    wire advance_ready;
+    wire [CI-1:0] advance_context;
+
+    assign advance_valid = 1'b0;
+    assign advance_context = '0;
+
+    // Versioned body fingerprint includes every independently configurable
+    // capability. It is an identity, not a bit mask of operation encodings.
+
     localparam logic [31:0] BODY_CAPABILITY = body_fingerprint();
     assign o_status_capability_id = shell_capability ^ CP'(BODY_CAPABILITY);
     wire [NI-1:0] o_shell_input_admit;
@@ -754,7 +933,18 @@ module mst #(
     assign o_debug_response_error = o_debug_response_valid &&
         (body_debug_valid ? body_debug_error : shell_debug_error);
 
+    // Shell and body cut: execution state for the body, without the stall decoding.
+    wire [3:0] o_body_execution_state;
+    // The MST wakes its clock for a descriptor in the same cycle. Outputs that were
+    // pending in the previous cycle keep the body clock on, as the shell did when it
+    // read the output valids itself.
+    logic body_out_pending_q;
+    always_ff @(posedge i_clk)
+        body_out_pending_q <= (i_body_data_out_valid !== '0) || (i_body_predicate_out_valid !== '0);
+    wire i_body_activity_request = body_out_pending_q;
     tile_shell #(
+        .STATE_RESET_PAYLOAD(1),
+        .SUPPORT_PERFORMANCE_COUNTERS(SUPPORT_PERFORMANCE_COUNTERS),
         .TILE_ID(TILE_ID),
         .TILE_ID_WIDTH(TILE_ID_WIDTH),
         .ARCH_VERSION_WIDTH(ARCH_VERSION_WIDTH),
@@ -793,6 +983,8 @@ module mst #(
         .CONTROL_PROTECTION(CONTROL_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET),
         .TILE_CLASS(3),
+        .CHANNEL_TIMEOUT_CYCLES(CHANNEL_TIMEOUT_CYCLES),
+        .ERROR_DISABLE_THRESHOLD(ERROR_DISABLE_THRESHOLD),
         .BODY_CONTEXT_ADVANCE(0),
         .BODY_DRAIN_EVENTS(1),
         .INPUT_ELASTIC_MASK(INPUT_ELASTIC_MASK),
@@ -813,7 +1005,36 @@ module mst #(
         .*
     );
 
+    // Root clock of the body. See body_clock_root.sv.
+    wire body_clk;
+    wire body_activity = (SUPPORT_PERFORMANCE_COUNTERS != 0 && o_monitor_clock_enable !== 1'b0) ||
+        o_body_flush !== 1'b0 || o_body_start !== 1'b0 || o_body_resume !== 1'b0 ||
+        o_body_validate_valid !== 1'b0 || i_body_validate_result_valid !== 1'b0 ||
+        i_body_busy !== 1'b0 || i_body_safe_point !== 1'b1 || i_body_error !== 1'b0 ||
+        i_body_fatal_error !== 1'b0 ||
+        // Ports that the MST body answers on its own, outside the shell's clock enable.
+        i_descriptor_valid !== 1'b0 || i_region_valid !== 1'b0 || i_buffer_valid !== 1'b0 ||
+        i_cancel_valid !== 1'b0 || i_drain !== 1'b0 || i_flush !== 1'b0 ||
+        i_session_end !== 1'b0 || i_error_clear !== 1'b0 ||
+        o_body_event_in_valid !== '0 || i_body_event_out_valid !== '0 ||
+        core_scratchpad_read_response_valid !== '0 ||
+        core_scratchpad_write_response_valid !== '0 || core_dma_in_valid !== '0;
+    body_clock_root #(
+        .ROOT_CLOCK_GATE(ROOT_CLOCK_GATE), .CONTEXT_WIDTH(1 + CI + CONTEXT_VERSION_WIDTH)) u_body_clock (
+        .i_clk(i_clk),
+        .i_rstb(i_rstb),
+        .i_test_enable(i_test_enable !== 1'b0 || i_scan_enable !== 1'b0),
+        .i_power_enable(o_body_power_enable),
+        .i_isolate(o_body_isolate),
+        .i_clock_enable(o_body_clock_enable),
+        .i_activity(body_activity),
+        .i_execution_state(o_body_execution_state),
+        .i_context({o_body_context_active, o_body_context_id, o_body_context_version}),
+        .o_clk(body_clk)
+    );
+
     mst_body #(
+        .SUPPORT_PERFORMANCE_COUNTERS(SUPPORT_PERFORMANCE_COUNTERS),
         .TILE_ID(TILE_ID),
         .ADDR_WIDTH(ADDR_WIDTH),
         .SHELL_DATA_WIDTH(SHELL_DATA_WIDTH),
@@ -908,8 +1129,9 @@ module mst #(
         .INPUT_ELASTIC_MASK(INPUT_ELASTIC_MASK),
         .OUTPUT_ELASTIC_MASK(OUTPUT_ELASTIC_MASK)
     ) u_body (
-        .i_clock_enable(o_body_clock_enable), .i_execution_state(o_status_execution_state),
-        .i_owner(o_status_owner_id), .i_kernel(o_status_kernel_id), .i_isolate(o_body_isolate),
+        .i_clk(body_clk),
+        .i_clock_enable(o_body_clock_enable), .i_execution_state(o_body_execution_state),
+        .i_owner(o_status_owner_id), .i_kernel(o_status_kernel_id), .i_isolate(o_body_isolate || o_status_fatal_error),
         .i_monitor_enable(o_monitor_clock_enable), .i_power_state(o_status_power_state),
         .i_counter_index(i_debug_request_address[6:0]), .o_counter_data(body_counter_data),
         .i_external_input_fire(i_data_in_valid & o_data_in_ready),
@@ -918,8 +1140,55 @@ module mst #(
         .i_external_output_metadata(o_data_out_metadata),
         .i_external_event_fire(o_event_out_valid & i_event_out_ready),
         .i_external_event_payload(o_event_out_payload),
-        .i_external_events_pending(|o_event_out_valid), .*
+        .i_external_events_pending(|o_event_out_valid),
+        .o_scratchpad_read_valid(core_scratchpad_read_valid), .i_scratchpad_read_ready(core_scratchpad_read_ready), .o_scratchpad_read_address(core_scratchpad_read_address), .o_scratchpad_read_size_log2(core_scratchpad_read_size_log2), .o_scratchpad_read_tag(core_scratchpad_read_tag), .o_scratchpad_read_identity(core_scratchpad_read_identity), .o_scratchpad_read_region_id(core_scratchpad_read_region_id), .o_scratchpad_read_generation(core_scratchpad_read_generation), .o_scratchpad_read_priority(core_scratchpad_read_priority), .i_scratchpad_read_response_valid(core_scratchpad_read_response_valid), .i_scratchpad_read_response_error(core_scratchpad_read_response_error), .o_scratchpad_read_response_ready(core_scratchpad_read_response_ready), .i_scratchpad_read_response_tag(core_scratchpad_read_response_tag), .i_scratchpad_read_response_identity(core_scratchpad_read_response_identity), .i_scratchpad_read_response_data(core_scratchpad_read_response_data), .o_scratchpad_write_valid(core_scratchpad_write_valid), .i_scratchpad_write_ready(core_scratchpad_write_ready), .o_scratchpad_write_address(core_scratchpad_write_address), .o_scratchpad_write_size_log2(core_scratchpad_write_size_log2), .o_scratchpad_write_tag(core_scratchpad_write_tag), .o_scratchpad_write_identity(core_scratchpad_write_identity), .o_scratchpad_write_region_id(core_scratchpad_write_region_id), .o_scratchpad_write_generation(core_scratchpad_write_generation), .o_scratchpad_write_priority(core_scratchpad_write_priority), .o_scratchpad_write_data(core_scratchpad_write_data), .o_scratchpad_write_strobe(core_scratchpad_write_strobe), .i_scratchpad_write_response_valid(core_scratchpad_write_response_valid), .i_scratchpad_write_response_error(core_scratchpad_write_response_error), .o_scratchpad_write_response_ready(core_scratchpad_write_response_ready), .i_scratchpad_write_response_tag(core_scratchpad_write_response_tag), .i_scratchpad_write_response_identity(core_scratchpad_write_response_identity), .i_scratchpad_write_response_bytes_committed(core_scratchpad_write_response_bytes_committed), .i_scratchpad_conflict(core_scratchpad_conflict), .i_dma_in_valid(core_dma_in_valid), .o_dma_in_ready(core_dma_in_ready), .i_dma_in_data(core_dma_in_data), .i_dma_in_metadata(core_dma_in_metadata), .o_dma_out_valid(core_dma_out_valid), .i_dma_out_ready(core_dma_out_ready), .o_dma_out_data(core_dma_out_data), .o_dma_out_metadata(core_dma_out_metadata), .*
     );
     end
 endmodule
+// One valid/ready channel, COUNT independent lanes, optionally crossing clock domains.
+// ASYNC = 0 is a wire-through (the write and read sides share a clock domain).
+// ASYNC = 1 puts one dual-clock FIFO per lane between the write side (i_w_clk) and the read
+// side (i_r_clk). Resets are asserted together by the platform; each FIFO releases them
+// locally and blocks transfers until both sides are up.
+module mst_cdc_channel #(
+    parameter int WIDTH = 8,
+    parameter int COUNT = 1,
+    parameter bit ASYNC = 0,
+    parameter int DEPTH = 4,
+    parameter int SYNC_STAGES = 2
+) (
+    input wire i_w_clk,
+    input wire i_w_rstb,
+    input wire [COUNT-1:0] i_w_valid,
+    output wire [COUNT-1:0] o_w_ready,
+    input wire [COUNT*WIDTH-1:0] i_w_payload,
+    input wire i_r_clk,
+    input wire i_r_rstb,
+    output wire [COUNT-1:0] o_r_valid,
+    input wire [COUNT-1:0] i_r_ready,
+    output wire [COUNT*WIDTH-1:0] o_r_payload
+);
+    if (WIDTH < 1 || COUNT < 1 || DEPTH < 2 || (DEPTH & (DEPTH - 1)) != 0 || SYNC_STAGES < 2)
+        begin : g_invalid
+        mst_cdc_channel_parameters_must_be_valid invalid_parameters ();
+    end
+
+    if (!ASYNC) begin : g_sync
+        assign o_r_valid = i_w_valid;
+        assign o_w_ready = i_r_ready;
+        assign o_r_payload = i_w_payload;
+    end else begin : g_async
+        for (genvar lane = 0; lane < COUNT; lane++) begin : g_lane
+            async_fifo #(.DATA_WIDTH(WIDTH), .DEPTH(DEPTH), .SYNC_STAGES(SYNC_STAGES),
+                .ALMOST_FULL_LEVEL(DEPTH - 1), .ALMOST_EMPTY_LEVEL(1)) u_fifo (
+                .i_w_clk(i_w_clk), .i_w_rstb(i_w_rstb), .i_w_valid(i_w_valid[lane]),
+                .o_w_ready(o_w_ready[lane]), .i_w_data(i_w_payload[lane*WIDTH+:WIDTH]),
+                .o_w_full(), .o_w_almost_full(), .o_w_level(), .o_w_init_done(),
+                .i_r_clk(i_r_clk), .i_r_rstb(i_r_rstb), .o_r_valid(o_r_valid[lane]),
+                .i_r_ready(i_r_ready[lane]), .o_r_data(o_r_payload[lane*WIDTH+:WIDTH]),
+                .o_r_empty(), .o_r_almost_empty(), .o_r_level(), .o_r_init_done());
+        end
+    end
+endmodule
+
 `default_nettype wire

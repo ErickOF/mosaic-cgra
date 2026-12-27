@@ -34,6 +34,8 @@ class BctDriver(uvm_driver):
                         b.g_predicate[index].u_witness.stored if kind == 'predicate' else
                         b.g_accumulators.g_entry[index].u_witness.stored if kind == 'accumulator' else
                         b.u_bypass.stored if kind == 'bypass' else
+                        b.g_rdu.u_rdu.g_rdu.g_channel[index].g_stage[0].u_valid.o_q
+                        if kind == 'rdu' else
                         b.g_pipeline[index].u_stage.stored)
                     self.forced.value = Force(int(self.forced.value) ^ mask)
             await Timer(2, unit='ns')

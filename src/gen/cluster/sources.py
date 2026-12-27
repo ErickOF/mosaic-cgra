@@ -8,6 +8,7 @@ SOURCES = (
     "building_blocks/tile_power_controller_pkg",
     "mosaic_blocks/bct_pkg",
     "building_blocks/scalar_alu_pkg",
+    "building_blocks/scalar_extension_pkg",
     "building_blocks/predicate_unit_pkg",
     "building_blocks/accumulator_pkg",
     "building_blocks/agu_pkg",
@@ -49,11 +50,20 @@ SOURCES = (
     "basic/rdu",
     "basic/stream_join",
     "building_blocks/scalar_alu",
+    "building_blocks/scalar_extension",
     "building_blocks/multiplier",
+    "building_blocks/fp_multiplier",
     "building_blocks/dot_product",
+    "building_blocks/vector_extension",
+    "building_blocks/fp_dot_product",
+    "building_blocks/vector_requant",
+    "building_blocks/vector_fp32",
+    "building_blocks/vector_complex",
+    "building_blocks/vector_mx",
     "building_blocks/mac",
     "building_blocks/accumulator",
     "building_blocks/predicate_unit",
+    "mosaic_blocks/body_clock_root",
     "mosaic_blocks/bct_body",
     "mosaic_blocks/bct",
     "basic/data_aligner",
@@ -109,3 +119,17 @@ SOURCES = (
     "mosaic_blocks/cluster_memory_bridge",
     "mosaic_blocks/cluster_stream_adapter",
 )
+
+# Spec 9.2 heterogeneous clusters reuse the released SFT closure unchanged.
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "sft"))
+from sft_sources import SOURCES as SFT_SOURCES  # noqa: E402
+
+# Spec 9.2 heterogeneous clusters reuse the released VCT closure unchanged.
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "vct"))
+from vct_sources import SOURCES as VCT_SOURCES  # noqa: E402
+
+# The CPT control tile reuses its released closure unchanged.
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "cpt"))
+from cpt_sources import SOURCES as CPT_SOURCES  # noqa: E402

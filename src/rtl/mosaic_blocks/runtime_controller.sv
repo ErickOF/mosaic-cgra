@@ -301,7 +301,7 @@ module runtime_controller #(
         (((^ARCHITECTURE_ID == 1'b0) || (^ARCHITECTURE_ID == 1'b1)) === 1'b1) &&
         ((64'(PROTOCOL_PROOF_ID) >= 64'd1 && 64'(PROTOCOL_PROOF_ID) <= 64'd4294967295) === 1'b1) &&
         (((^PROTOCOL_PROOF_ID == 1'b0) || (^PROTOCOL_PROOF_ID == 1'b1)) === 1'b1) &&
-        (ENABLE_RESOURCE_RESIZING === 0) &&
+        (ENABLE_RESOURCE_RESIZING === 0 || ENABLE_RESOURCE_RESIZING === 1) &&
         (ENABLE_MIGRATION === 0) &&
         (ENABLE_TRACE === 0) &&
         (ASYNC_SYSTEM_CLOCK === 0) &&
@@ -406,6 +406,10 @@ module runtime_controller #(
             logic [7:0] error;
             logic [2:0] terminal_status;
             logic [2:0] variant_index;
+            logic [2:0] resize_from;
+            logic restart;
+            logic [7:0] restart_min;
+            logic [15:0] resize_wait;
             identity_t identity;
             logic [15:0] clusters;
             logic [AGE_COUNTER_WIDTH-1:0] age;
@@ -521,6 +525,9 @@ module runtime_controller #(
         logic grant_accept;
         logic [15:0] selected_masks[N];
         integer selected_variants[N];
+        integer grow_variants[N];
+        logic [N-1:0] grow_hold;
+        localparam int ELASTIC_WAIT_CYCLES = 4096;
         integer ranks[N];
         logic [15:0] clusters_used;
         logic [15:0] dma_used;
@@ -613,7 +620,9 @@ module runtime_controller #(
                 desc.qos.reserved != 0 || desc.qos.flags != 0 || desc.qos.latency_limit != 0 ||
                 desc.power.reserved != 0 || desc.power.flags != 0 || desc.power.energy_budget != 0
                     ||
-                desc.lifecycle.reserved != 0 || desc.lifecycle.flags[6:5] != 0)
+                desc.lifecycle.reserved != 0 ||
+                (desc.lifecycle.flags[6] && !ENABLE_RESOURCE_RESIZING) ||
+                (desc.lifecycle.flags[5] && !ENABLE_RESOURCE_RESIZING))
 
                 return ERR_UNSUPPORTED;
 
@@ -670,6 +679,10 @@ module runtime_controller #(
             value.slot = 4'(slot);
 
             return value;
+        endfunction
+
+        function automatic int restart_count(input record_t record);
+            return int'(record.restart_min);
         endfunction
 
         function automatic record_t begin_cleanup(input record_t record);
@@ -1045,6 +1058,7 @@ module runtime_controller #(
             record_t record;
             descriptor_t desc;
             variant_t variant;
+            variant_t base;
             int owner;
             int distance;
             int best_distance;
@@ -1111,6 +1125,65 @@ module runtime_controller #(
                 desc = descriptor_q[s];
                 selected_masks[s] = 0;
                 selected_variants[s] = -1;
+                grow_variants[s] = -1;
+                grow_hold[s] = 0;
+
+                // Elastic allocation waiting to grow: a larger variant (same array package,
+                // superset mask) closer to the preferred size, free now or still pending.
+                if (record.valid && record.phase == PH_ARRAY_RESIZE && !record.cancel &&
+                    !record.uncertain) begin
+                    base = get_variant(desc, int'(record.resize_from));
+                    best_distance = int'(base.cluster_count) - int'(desc.preferred_clusters);
+
+                    if (best_distance < 0) best_distance = -best_distance;
+
+                    for (int v = 0; v < V; v++) begin
+                        variant = get_variant(desc, v);
+                        distance = int'(variant.cluster_count) - int'(desc.preferred_clusters);
+
+                        if (distance < 0) distance = -distance;
+
+                        if (v < desc.variant_count && variant_legal(desc, variant) &&
+                            variant.package_id == record.identity.package_id &&
+                            variant.cluster_count > base.cluster_count &&
+                            (variant.cluster_mask & record.clusters) == record.clusters &&
+                            (variant.cluster_mask & q.fault_mask) == 0 &&
+                            distance < best_distance) begin
+                            if ((variant.cluster_mask & ~record.clusters & clusters_used) == 0) begin
+                                grow_variants[s] = v;
+                                best_distance = distance;
+                            end else grow_hold[s] = 1;
+                        end
+                    end
+                end
+
+                // Safe-point resize: a suspended restartable kernel (flags[6]) moves to a
+                // larger variant that is free apart from the clusters it already holds.
+                if (ENABLE_RESOURCE_RESIZING != 0 && record.valid && record.state == RT_SUSPENDED &&
+                    desc.lifecycle.flags[6] && !record.cancel && !record.uncertain &&
+                    !record.restart) begin
+                    base = get_variant(desc, int'(record.variant_index));
+                    best_distance = int'(base.cluster_count) - int'(desc.preferred_clusters);
+
+                    if (best_distance < 0) best_distance = -best_distance;
+
+                    for (int v = 0; v < V; v++) begin
+                        variant = get_variant(desc, v);
+                        distance = int'(variant.cluster_count) - int'(desc.preferred_clusters);
+
+                        if (distance < 0) distance = -distance;
+
+                        if (v < desc.variant_count && variant_legal(desc, variant) &&
+                            variant.cluster_count > base.cluster_count &&
+                            (variant.cluster_mask & ~record.clusters & clusters_used) == 0 &&
+                            (variant.cluster_mask & q.fault_mask) == 0 &&
+                            distance < best_distance) begin
+                            grow_variants[s] = v;
+                            best_distance = distance;
+                        end
+                    end
+                end
+
                 ranks[s] = int'(desc.priority_value) + int'(64'(record.age) /
                     AGE_ESCALATION_CYCLES);
 
@@ -1146,6 +1219,7 @@ module runtime_controller #(
                         if (v < desc.variant_count && variant_legal(desc, variant) &&
                             (variant.cluster_mask & clusters_used) == 0 &&
                             (variant.cluster_mask & q.fault_mask) == 0 &&
+                            (!record.restart || variant.cluster_count >= restart_count(record)) &&
                             distance < best_distance) begin
                             selected_variants[s] = v;
                             selected_masks[s] = variant.cluster_mask;
@@ -1163,8 +1237,11 @@ module runtime_controller #(
                 end
 
                 if (worker < 0 && record.valid && (record.reserved || record.admitted) &&
+                    record.state != RT_WAIT_RESOURCES &&
                     record.phase != PH_EXECUTING && record.phase != PH_SLEEPING &&
                     record.phase != PH_CONTAINED &&
+                    !(record.phase == PH_ARRAY_RESIZE && grow_variants[s] < 0 && grow_hold[s] &&
+                        record.resize_wait < 16'(ELASTIC_WAIT_CYCLES)) &&
                     (record.phase != PH_DRAIN_SERVICES || record.cursor < 6 ||
                         !desc.lifecycle.flags[4] || (record.snapshot_valid &&
                         record.snapshot_timestamp >= record.completion_time)) &&
@@ -1395,6 +1472,55 @@ module runtime_controller #(
                             end
                         end
 
+                        // Sparing: a restartable kernel on a faulted cluster is requeued for a
+                        // healthy variant (READY: release directly; SUSPENDED: resume first).
+                        if (ENABLE_RESOURCE_RESIZING != 0 && desc.lifecycle.flags[6] &&
+                            ENABLE_FAULT_AWARE_ALLOCATION != 0 && record.state == RT_READY &&
+                            record.phase == PH_WAIT_IO && !record.cancel && !record.restart &&
+                            !record.uncertain && (record.clusters & q.fault_mask) != 0 &&
+                            !(q.active && q.slot == 4'(s)) &&
+                            !(q.policy_active && q.policy_slot == 4'(s))) begin
+                            record.restart = 1;
+                            record.restart_min = 0;
+                            record.terminal_status = NOTICE_CANCELED;
+                            record = begin_cleanup(record);
+                        end
+
+                        if (ENABLE_RESOURCE_RESIZING != 0 && record.state == RT_SUSPENDED &&
+                            (grow_variants[s] >= 0 || (desc.lifecycle.flags[6] &&
+                                ENABLE_FAULT_AWARE_ALLOCATION != 0 &&
+                                (record.clusters & q.fault_mask) != 0)) &&
+                            !record.cancel && !record.restart && !record.uncertain &&
+                            !(q.active && q.slot == 4'(s)) &&
+                            !(q.policy_active && q.policy_slot == 4'(s))) begin
+                            // A suspended cluster cannot be released: resume it, then
+                            // drain and release (below), and reallocate larger. The kernel
+                            // restarts from its first context; no live state is carried.
+                            variant = get_variant(desc, grow_variants[s] >= 0 ? grow_variants[s] : 0);
+
+                            if (d.next_epoch == 8'hff) begin
+                                d.halt = 1;
+                                d.first_error = ERR_EXHAUSTED;
+                            end else begin
+                                d.next_epoch = d.next_epoch + 1'b1;
+                                record.identity.epoch = d.next_epoch;
+                                record.event_next = '0;
+                                record.event_exhausted = '0;
+                                record.compute_done = 0;
+                                record.external_done = 0;
+                                record.snapshot_valid = 0;
+                                record.restart = 1;
+                                record.restart_min = grow_variants[s] >= 0 ? variant.cluster_count : 8'd0;
+                                record.terminal_status = NOTICE_CANCELED;
+                                record.phase = PH_RESUME_SERVICES;
+                                record.cursor = 0;
+                                record.state = RT_STARTING;
+                            end
+                        end
+
+                        if (record.restart && record.state == RT_RUNNING &&
+                            !(q.active && q.slot == 4'(s))) record = begin_cleanup(record);
+
                         if (record.cancel && !(q.active && q.slot == 4'(s)) &&
                             !(record.state == RT_ERROR && prior_state != RT_ERROR) &&
                             record.phase != PH_CONTAINED && record.phase != PH_FINISH &&
@@ -1537,6 +1663,21 @@ module runtime_controller #(
                                     record.state = RT_CONFIGURING;
                                     record.phase = PH_RESERVE_SERVICES;
                                     record.cursor = 0;
+
+                                    // Elastic kernel: the allocation is not configured yet. It waits
+                                    // (bounded) for a larger variant to become free, then grows.
+                                    if (ENABLE_RESOURCE_RESIZING != 0 &&
+                                        desc.lifecycle.flags[5]) begin
+                                        record.phase = PH_ARRAY_RESIZE;
+                                        record.state = RT_RESIZE_PENDING;
+                                        record.resize_from = record.variant_index;
+                                        record.resize_wait = 0;
+                                    end
+                                end
+                                PH_ARRAY_RESIZE: begin
+                                    record.state = RT_CONFIGURING;
+                                    record.phase = PH_RESERVE_SERVICES;
+                                    record.cursor = 0;
                                 end
                                 PH_RESERVE_SERVICES: begin
                                     record.services_owned = record.services_owned | (6'b1 <<
@@ -1624,6 +1765,20 @@ module runtime_controller #(
                                 default: begin end
                             endcase
                         end else begin
+                            // A rejected grow leaves the allocation as it was; a failed
+                            // configure after the grow is rolled back by the adapter.
+                            if (record.phase == PH_ARRAY_RESIZE) begin
+                                record.array_owned = response_record.flags[0];
+
+                                if (record.resize_from != record.variant_index) begin
+                                    variant = get_variant(desc,
+                                        int'(record.resize_from));
+                                    record.variant_index = record.resize_from;
+                                    record.clusters = variant.cluster_mask;
+                                    record.identity.mapping_id = variant.mapping_id;
+                                end
+                            end
+
                             record.error = response_record.error != 0 ?
                                 response_record.error : ERR_BACKEND;
                             record.terminal_status = NOTICE_FAILED;
@@ -1660,6 +1815,7 @@ module runtime_controller #(
 
                     for (int s = 0; s < N; s++) begin
                         record = record_d[s];
+                        desc = descriptor_q[s];
 
                         if (record.valid && record.reserved &&
                             record.identity == incoming_event.identity && event_source < SOURCES &&
@@ -1713,10 +1869,18 @@ module runtime_controller #(
                                     EV_OUTPUT_SPACE: record.output_space = 1;
                                     EV_FAULT: begin
                                         d.fault_mask = d.fault_mask | incoming_event.cluster_mask;
-                                        record.cancel = 1;
-                                        record.state = RT_ERROR;
-                                        record.error = ERR_FAULTED;
-                                        record.terminal_status = NOTICE_FAILED;
+
+                                        // A restartable kernel that holds no live state is spared:
+                                        // it is moved off the faulted cluster instead of failed.
+                                        if (!(ENABLE_RESOURCE_RESIZING != 0 &&
+                                            desc.lifecycle.flags[6] &&
+                                            (record.state == RT_READY ||
+                                                record.state == RT_SUSPENDED))) begin
+                                            record.cancel = 1;
+                                            record.state = RT_ERROR;
+                                            record.error = ERR_FAULTED;
+                                            record.terminal_status = NOTICE_FAILED;
+                                        end
                                     end
                                     default: begin end
                                 endcase
@@ -1924,6 +2088,10 @@ module runtime_controller #(
                                 issue = 1;
                                 action_input.command = CMD_ALLOCATE;
                                 record.state = RT_ALLOCATING;
+                                // Elastic kernels stop after the array allocation so the
+                                // allocation can still grow before it is configured.
+                                action_input.flags[5] = ENABLE_RESOURCE_RESIZING != 0 &&
+                                    desc.lifecycle.flags[5];
                             end
                             PH_RESERVE_SERVICES: begin
                                 if (record.cursor >= 6) record.phase = PH_ADMISSION;
@@ -2021,6 +2189,22 @@ module runtime_controller #(
                                 issue = 1;
                                 action_input.command = CMD_SUSPEND;
                             end
+                            PH_ARRAY_RESIZE: begin
+                                issue = 1;
+                                action_input.command = CMD_RESIZE;
+
+                                // A larger variant is free now: take its clusters and grow.
+                                if (grow_variants[slot] >= 0) begin
+                                    variant = get_variant(desc, grow_variants[slot]);
+                                    record.variant_index = 3'(grow_variants[slot]);
+                                    record.clusters = variant.cluster_mask;
+                                    record.identity.mapping_id = variant.mapping_id;
+                                    action_input.cluster_mask = record.clusters;
+                                end
+
+                                // Otherwise the wait expired or nothing larger exists: configure.
+                                action_input.flags[6] = record.resize_from == record.variant_index;
+                            end
                             PH_ARRAY_DRAIN: begin
                                 if (record.array_owned) begin
                                     issue = 1;
@@ -2056,7 +2240,24 @@ module runtime_controller #(
                             PH_FINISH: begin
                                 record.reserved = 0;
                                 record.state = RT_RELEASING;
-                                if (record.admitted && record.admission_delivered && result_ready &&
+                                if (record.restart) begin
+                                    // Safe-point resize: back to the queue, same admission.
+                                    record.state = RT_WAIT_RESOURCES;
+                                    record.phase = PH_ARRAY_ALLOCATE;
+                                    record.cursor = 0;
+                                    record.array_owned = 0;
+                                    record.services_owned = 0;
+                                    record.started = 0;
+                                    record.compute_done = 0;
+                                    record.external_done = 0;
+                                    record.snapshot_valid = 0;
+                                    record.cancel = 0;
+                                    record.uncertain = 0;
+                                    record.error = ERR_NONE;
+                                    record.terminal_status = NOTICE_REJECTED;
+                                    record.run_cycles = 0;
+                                    record.age = 0;
+                                end else if (record.admitted && record.admission_delivered && result_ready &&
                                     !(q.policy_active && q.policy_slot == 4'(slot))) begin
                                     result_input = notice(record, desc, record.terminal_status,
                                         slot);
@@ -2116,6 +2317,7 @@ module runtime_controller #(
                         d.first_error = ERR_EXHAUSTED;
                     end else if (record.state == RT_WAIT_RESOURCES && !record.cancel) begin
                         record.reserved = 1;
+                        record.restart = 0;
                         record.state = RT_RESERVING;
                         record.phase = PH_ARRAY_ALLOCATE;
                         record.clusters = selected_masks[slot];
@@ -2134,6 +2336,10 @@ module runtime_controller #(
                     record = record_d[s];
 
                     if (record.phase == PH_FINISH) record.reserved = 0;
+
+                    if (record.phase == PH_ARRAY_RESIZE && grow_variants[s] < 0 && grow_hold[s] &&
+                        record.resize_wait < 16'(ELASTIC_WAIT_CYCLES))
+                        record.resize_wait = record.resize_wait + 1'b1;
 
                     if (record.error != ERR_NONE && d.first_error == ERR_NONE)
                         d.first_error = record.error;

@@ -1,0 +1,339 @@
+# =============================================================
+# mosaic_cluster_pg.upf
+# MOSAIC cluster power gating, retention, SRAM modes and DVFS (IEEE 1801-2013, UPF 2.1)
+# =============================================================
+# Spec 11.4, 11.7, 11.12, 11.13 and 11.23, at the granularity spec 11.12 prefers:
+# the whole cluster. Load it with cluster_power_domain (src/rtl/mosaic_blocks)
+# as the current scope. The wrapper holds the always-on cluster_power_manager
+# (u_cpm) next to the switchable cluster (u_cluster); u_cpm owns every control
+# used below, so no control crosses a switched domain.
+#
+#   PD_AON      always-on: wrapper glue and u_cpm (command, policy, residency
+#               and break-even state, clock gate, reset synchronizers, event and
+#               counter state). Supply set SS_AON (VDD), fixed voltage.
+#   PD_CLUSTER  switchable and DVFS-scaled: u_cluster except the scratchpad.
+#               Supply set SS_CLUSTER (VDD_CLUSTER = SW_CLUSTER(VDD_DVFS)).
+#   PD_SRAM     u_cluster/u_sp, the scratchpad banks. Its own periphery switch
+#               (SW_SRAM_PERIPH from VDD_DVFS) and array switch (SW_SRAM_ARRAY
+#               from VDD) so the array can retain its contents while the
+#               cluster and the periphery are off (SRAM mode 1, retain).
+#
+# Sequence owned by cluster_power_manager (states DRAINING, SAVING, ISOLATING,
+# POWERING_DOWN, RETENTION/OFF, POWERING_UP, RESTORING or REINITIALIZING,
+# CLOCK_STARTING, WAKEUP; DVFS uses DRAINING, DVFS_TRANSITION, CLOCK_STARTING
+# and WAKEUP):
+#   power down: drain -> o_pm_retention_save -> o_pm_isolation_enable ->
+#               SRAM mode (retain or off) -> o_pm_power_switch_enable falls
+#   power up:   switch rises, wait i_pm_power_good -> SRAM mode active ->
+#               reset release -> o_pm_retention_restore (RETENTION) or
+#               reinitialization by reset (OFF) -> isolation released
+#   DVFS:       drain, stop the clock, move the rail to o_pm_rail_point (the
+#               wrapper registers the requested point only in DVFS_TRANSITION),
+#               wait i_pm_voltage_ready, restart the clock. The domain stays
+#               powered and the clamps are not asserted: level shifters carry
+#               the voltage difference and the clock is stopped during the move
+#
+# Inputs, as Tcl or environment variables (defaults below):
+#   MOSAIC_VDD_NOMINAL    always-on supply in volts (default 0.70, ASAP7 TT)
+#   MOSAIC_OP_VOLTAGES    cluster voltage per operating point, in the order of
+#                         NUM_OPERATING_POINTS (default {0.60 0.70 0.80}); the
+#                         point index is o_pm_requested_voltage_id
+#   MOSAIC_SRAM_RETAIN    1 when the scratchpad array has its own retain rail
+#                         (SUPPORT_SRAM_LOW_POWER=1, default 1)
+#   MOSAIC_LS_THRESHOLD   level-shifter voltage threshold in volts (default 0.05)
+#   MOSAIC_SP_BANKS       scratchpad banks of the cluster (default 8)
+#   cluster_ports.tcl     generated (src/gen/cluster_pg/generate.py): u_cluster
+#                         outputs by isolation group and clamp-1 outputs
+#
+# Integration contract (checked by src/upf/check_cluster_upf.py, exercised by
+# the power-aware emulation test):
+#   i_pm_power_good / i_pm_power_switch_ack  acknowledgement of the last cell of SW_CLUSTER
+#   i_pm_isolation_ack      o_pm_isolation_enable after the clamp enable tree
+#   i_pm_retention_save_ack / _restore_ack  retention cell completion
+#   i_pm_sram_power_ack     SRAM mode acknowledgement
+#   i_pm_voltage_ready      DVFS rail inside tolerance of o_pm_rail_point
+# =============================================================
+
+upf_version 2.1
+
+proc mosaic_upf_input {name default} {
+    upvar 1 $name value
+    if {[info exists value]} { return }
+    if {[info exists ::env($name)] && $::env($name) ne ""} {
+        set value $::env($name)
+    } else {
+        set value $default
+    }
+}
+mosaic_upf_input MOSAIC_VDD_NOMINAL 0.70
+mosaic_upf_input MOSAIC_OP_VOLTAGES {0.60 0.70 0.80}
+mosaic_upf_input MOSAIC_SRAM_RETAIN 1
+mosaic_upf_input MOSAIC_LS_THRESHOLD 0.05
+mosaic_upf_input MOSAIC_SP_BANKS 8
+# Tile classes of u_tile0..u_tile<N-1> (bct vct sft mst) or "-" for a tile that cannot be power gated
+# (CPT: its RTL forbids gating, so it stays in PD_CLUSTER). The 2x2 MVP is {bct bct bct mst}.
+mosaic_upf_input MOSAIC_PG_TILES {bct bct bct mst}
+mosaic_upf_input MOSAIC_PORTS_TCL [file join [file dirname [info script]] generated cluster_ports.tcl]
+source $MOSAIC_PORTS_TCL
+
+if {[llength $MOSAIC_OP_VOLTAGES] < 1} { error "MOSAIC_OP_VOLTAGES needs at least one point" }
+set MOSAIC_NUM_GROUPS 4
+
+# ----------- Supply network -----------
+# VDD: always-on rail. VDD_DVFS: regulated cluster rail source whose level
+# follows the operating point. VSS: ground.
+create_supply_port VDD      -direction in
+create_supply_port VDD_DVFS -direction in
+create_supply_port VSS      -direction in
+create_supply_net VDD
+create_supply_net VDD_DVFS
+create_supply_net VSS
+create_supply_net VDD_CLUSTER
+create_supply_net VDD_SRAM_PERIPH
+create_supply_net VDD_SRAM_ARRAY
+connect_supply_net VDD      -ports VDD
+connect_supply_net VDD_DVFS -ports VDD_DVFS
+connect_supply_net VSS      -ports VSS
+
+create_supply_set SS_AON          -function {power VDD}              -function {ground VSS}
+create_supply_set SS_CLUSTER      -function {power VDD_CLUSTER}      -function {ground VSS}
+create_supply_set SS_SRAM_PERIPH  -function {power VDD_SRAM_PERIPH}  -function {ground VSS}
+create_supply_set SS_SRAM_ARRAY   -function {power VDD_SRAM_ARRAY}   -function {ground VSS}
+
+# ----------- Power domains -----------
+create_power_domain PD_AON -include_scope -supply {primary SS_AON}
+create_power_domain PD_CLUSTER -elements {u_cluster} \
+    -supply {primary SS_CLUSTER} \
+    -supply {default_isolation SS_AON} \
+    -supply {default_retention SS_AON}
+# The scratchpad array macro rail is part of the domain so that RETAIN mode
+# (periphery off, array on) is a state of PD_SRAM rather than a hidden pin.
+create_power_domain PD_SRAM -elements {u_cluster/u_sp} \
+    -supply {primary SS_SRAM_PERIPH} \
+    -supply {sram_array SS_SRAM_ARRAY} \
+    -supply {default_isolation SS_AON}
+
+# ----------- Power switches -----------
+create_power_switch SW_CLUSTER -domain PD_CLUSTER \
+    -input_supply_port  {vin VDD_DVFS} \
+    -output_supply_port {vout VDD_CLUSTER} \
+    -control_port       {sw_en o_pm_power_switch_enable[0]} \
+    -on_state           {on vin {sw_en}} \
+    -off_state          {off {!sw_en}}
+create_power_switch SW_SRAM_PERIPH -domain PD_SRAM \
+    -input_supply_port  {vin VDD_DVFS} \
+    -output_supply_port {vout VDD_SRAM_PERIPH} \
+    -control_port       {sw_en o_pm_sram_periph_enable[0]} \
+    -on_state           {on vin {sw_en}} \
+    -off_state          {off {!sw_en}}
+create_power_switch SW_SRAM_ARRAY -domain PD_SRAM \
+    -input_supply_port  {vin VDD} \
+    -output_supply_port {vout VDD_SRAM_ARRAY} \
+    -control_port       {sw_en o_pm_sram_array_enable[0]} \
+    -on_state           {on vin {sw_en}} \
+    -off_state          {off {!sw_en}}
+
+# ----------- Tile power gating (spec 11.4) -----------
+# Each gateable tile is loaded with mosaic_tile_pg.upf in its own scope (nested mode): PD_TILE
+# (shell, power controller, wrappers) and PD_BODY (u_body, switched by SW_BODY). The tile
+# supply VDD is the switched cluster rail VDD_CLUSTER, so TILE_ON/RETENTION/OFF only matter
+# while the cluster is on, and every tile clamp and switch is powered from the cluster rail.
+# Design decision for the body retention rail: body cells are retained from the cluster's
+# always-on rail SS_AON (not from VDD_CLUSTER, which is off in RETENTION and OFF). One cell has
+# one strategy, and two events must save it: cluster RETENTION (group save of the manager) and
+# TILE_RETENTION (the tile's o_body_save). The always-on wrapper therefore ORs them into
+# tile_ret_save/tile_ret_restore and the strategy below uses those nets. The shell of the tile
+# is retained by its cluster group (RET_TILE<i>, same signals as RET_CL<g>).
+set MOSAIC_NESTED_TILES {}
+set i 0
+foreach class $MOSAIC_PG_TILES {
+    if {$class ne "-"} {
+        set MOSAIC_TILE_CLASS $class
+        set MOSAIC_TILE_RETENTION 1
+        set MOSAIC_TILE_NESTED 1
+        load_upf [file join [file dirname [info script]] mosaic_tile_pg.upf] -scope u_cluster/u_tile$i
+        connect_supply_net VDD_CLUSTER -ports u_cluster/u_tile$i/VDD
+        connect_supply_net VSS         -ports u_cluster/u_tile$i/VSS
+        lappend MOSAIC_NESTED_TILES $i
+    }
+    incr i
+}
+set MOSAIC_NUM_TILES [llength $MOSAIC_PG_TILES]
+proc mosaic_tile_group {i} {
+    global MOSAIC_NUM_TILES
+    return [expr {$i < $MOSAIC_NUM_TILES / 2 ? 0 : 1}]
+}
+
+# ----------- Isolation (spec 11.13.1) -----------
+# One strategy per isolation group of the manager. o_pm_isolation_enable[g]
+# rises before the switch falls (ISOLATING precedes POWERING_DOWN, and the
+# manager waits for i_pm_isolation_ack), and falls after power good and
+# restore or reset (WAKEUP/DEISOLATE). Clamps are not used for DVFS: the cluster
+# stays powered and its outputs stay valid levels through LS_CL_OUT. Clamps sit in PD_AON (location parent) on SS_AON, so
+# they stay valid while PD_CLUSTER is off; they also read as the "idle, held"
+# status that u_cpm needs while the cluster is off.
+for {set g 0} {$g < $MOSAIC_NUM_GROUPS} {incr g} {
+    set low {}
+    set high {}
+    foreach port [set MOSAIC_CLUSTER_GROUP_$g] {
+        if {$port in $MOSAIC_CLUSTER_CLAMP_HIGH} {
+            lappend high u_cluster/$port
+        } else {
+            lappend low u_cluster/$port
+        }
+    }
+    if {[llength $low]} {
+        set_isolation ISO_CL${g}_LOW -domain PD_CLUSTER -elements $low \
+            -isolation_supply_set SS_AON -clamp_value 0 \
+            -isolation_signal o_pm_isolation_enable\[$g\] -isolation_sense high -location parent
+    }
+    if {[llength $high]} {
+        set_isolation ISO_CL${g}_HIGH -domain PD_CLUSTER -elements $high \
+            -isolation_supply_set SS_AON -clamp_value 1 \
+            -isolation_signal o_pm_isolation_enable\[$g\] -isolation_sense high -location parent
+    }
+}
+# Scratchpad inputs: the controller that drives them is in PD_CLUSTER. While
+# the cluster is isolated (including retain, where u_sp keeps only its array),
+# the inputs clamp to 0 so no write or read strobe can reach the array.
+set_isolation ISO_SRAM_IN -domain PD_SRAM -applies_to inputs \
+    -isolation_supply_set SS_AON -clamp_value 0 \
+    -isolation_signal {o_pm_isolation_enable[1]} -isolation_sense high -location self
+# The scratchpad clock and reset come from the cluster and are not isolated.
+set_isolation ISO_SRAM_NONE -domain PD_SRAM \
+    -elements {u_cluster/u_sp/i_clk u_cluster/u_sp/i_reset_n} -no_isolation
+# Scratchpad outputs read as 0 while the periphery is off (RETAIN or OFF).
+set_isolation ISO_SRAM_OUT -domain PD_SRAM -applies_to outputs \
+    -isolation_supply_set SS_AON -clamp_value 0 \
+    -isolation_signal {o_pm_sram_periph_enable[0]} -isolation_sense low -location self
+
+# ----------- Level shifters (spec 11.7, 11.13.3) -----------
+# PD_CLUSTER and PD_SRAM periphery run at the operating-point voltage while
+# PD_AON stays at VDD. The threshold prunes shifters at points where both
+# sides are equal. Outputs shift after the isolation cell, in PD_AON (the cell
+# is powered by SS_AON); inputs shift on the destination side with the source
+# rail SS_AON.
+set_level_shifter LS_CL_OUT -domain PD_CLUSTER -applies_to outputs -rule both \
+    -threshold $MOSAIC_LS_THRESHOLD -location parent \
+    -input_supply_set SS_CLUSTER -output_supply_set SS_AON
+set_level_shifter LS_CL_IN -domain PD_CLUSTER -applies_to inputs -rule both \
+    -threshold $MOSAIC_LS_THRESHOLD -location self \
+    -input_supply_set SS_AON -output_supply_set SS_CLUSTER
+# PD_CLUSTER <-> PD_SRAM crossings share the DVFS rail; the array rail is only
+# internal to the macro, so no shifter is needed between them.
+
+# ----------- Retention (spec 11.12.3 and 11.13.2) -----------
+# State policy: everything sequential in PD_CLUSTER is retained in RETENTION
+# and lost in OFF (reset reinitializes it); PD_AON keeps the architectural
+# command, policy and residency state; PD_SRAM keeps the scratchpad contents
+# in retain mode through SS_SRAM_ARRAY. Retention groups follow the manager's
+# NUM_RETENTION_GROUPS=4: tiles 0-1 and their infrastructure, tiles 2-3 and
+# theirs, the interconnect and stream adapters, and the rest of the cluster
+# (more specific element lists win over the domain-wide strategy).
+set MOSAIC_RET_G0 {u_cluster/u_tile0 u_cluster/u_tile1 u_cluster/u_infra0}
+set MOSAIC_RET_G1 {u_cluster/u_tile2 u_cluster/u_tile3 u_cluster/u_infra1}
+# A nested tile leaves PD_CLUSTER: its shell and body are retained by RET_TILE<i> and RET_BODY<i>.
+foreach t $MOSAIC_NESTED_TILES {
+    foreach g {0 1} {
+        set idx [lsearch -exact [set MOSAIC_RET_G$g] u_cluster/u_tile$t]
+        if {$idx >= 0} { set MOSAIC_RET_G$g [lreplace [set MOSAIC_RET_G$g] $idx $idx] }
+    }
+}
+set_retention RET_CL0 -domain PD_CLUSTER \
+    -elements $MOSAIC_RET_G0 \
+    -retention_supply_set SS_AON \
+    -save_signal    {o_pm_retention_save[0] high} \
+    -restore_signal {o_pm_retention_restore[0] high}
+set_retention RET_CL1 -domain PD_CLUSTER \
+    -elements $MOSAIC_RET_G1 \
+    -retention_supply_set SS_AON \
+    -save_signal    {o_pm_retention_save[1] high} \
+    -restore_signal {o_pm_retention_restore[1] high}
+set_retention RET_CL2 -domain PD_CLUSTER \
+    -elements {u_cluster/u_mesh u_cluster/u_cfg u_cluster/u_adapter0 u_cluster/u_adapter1 \
+               u_cluster/u_adapter2 u_cluster/u_adapter3 u_cluster/u_adapter4 u_cluster/u_adapter5 \
+               u_cluster/u_stream0 u_cluster/u_stream1 u_cluster/u_stream2 u_cluster/u_stream3 \
+               u_cluster/u_stream4 u_cluster/u_stream5 u_cluster/u_stream6 u_cluster/u_stream7} \
+    -retention_supply_set SS_AON \
+    -save_signal    {o_pm_retention_save[2] high} \
+    -restore_signal {o_pm_retention_restore[2] high}
+foreach t $MOSAIC_NESTED_TILES {
+    set g [mosaic_tile_group $t]
+    set_retention RET_TILE$t -domain u_cluster/u_tile$t/PD_TILE \
+        -elements u_cluster/u_tile$t \
+        -retention_supply_set SS_AON \
+        -save_signal    "o_pm_retention_save\[$g\] high" \
+        -restore_signal "o_pm_retention_restore\[$g\] high"
+    set_retention RET_BODY$t -domain u_cluster/u_tile$t/PD_BODY \
+        -retention_supply_set SS_AON \
+        -save_signal    "tile_ret_save\[$t\] high" \
+        -restore_signal "tile_ret_restore\[$t\] high"
+}
+set_retention RET_CL3 -domain PD_CLUSTER \
+    -retention_supply_set SS_AON \
+    -save_signal    {o_pm_retention_save[3] high} \
+    -restore_signal {o_pm_retention_restore[3] high}
+
+# The scratchpad splits in two. The bit-cell arrays (g_inferred memory of each
+# bank) keep their contents through SS_SRAM_ARRAY in RETENTION and are lost in
+# OFF; they are therefore not retention elements. Everything else in PD_SRAM
+# (bank and controller state, response queues, counters) loses its supply with
+# the periphery and uses retention cells in group 3, saved and restored with
+# the rest of the cluster.
+set MOSAIC_SP_ARRAYS {}
+for {set b 0} {$b < $MOSAIC_SP_BANKS} {incr b} {
+    lappend MOSAIC_SP_ARRAYS \
+        u_cluster/u_sp/g_scratchpad/g_bank\[$b\]/u_bank/g_bank/u_storage/g_shell/u_backend/g_inferred/memory
+}
+set_retention RET_SRAM_ARRAY -domain PD_SRAM -elements $MOSAIC_SP_ARRAYS -no_retention
+set_retention RET_SRAM -domain PD_SRAM \
+    -retention_supply_set SS_AON \
+    -save_signal    {o_pm_retention_save[3] high} \
+    -restore_signal {o_pm_retention_restore[3] high}
+
+# ----------- Power state table -----------
+# One run state per operating point, RETENTION (cluster and periphery off,
+# array on) and OFF. DVFS transitions happen with the clock stopped between two
+# run states; the manager qualifies the new rail (i_pm_voltage_ready) before
+# the clock restarts.
+add_port_state VDD      -state [list ON $MOSAIC_VDD_NOMINAL]
+add_port_state VSS      -state {GND 0.0}
+set run_states {}
+set i 0
+foreach v $MOSAIC_OP_VOLTAGES {
+    lappend run_states [list OP$i $v]
+    incr i
+}
+set cluster_states {}
+set periph_states {}
+foreach s $run_states {
+    lappend cluster_states -state $s
+    lappend periph_states -state $s
+}
+add_port_state VDD_DVFS {*}$cluster_states
+add_port_state SW_CLUSTER/vout     {*}$cluster_states -state {OFF off}
+add_port_state SW_SRAM_PERIPH/vout {*}$periph_states -state {OFF off}
+add_port_state SW_SRAM_ARRAY/vout  -state [list ON $MOSAIC_VDD_NOMINAL] -state {OFF off}
+
+create_pst PST_CLUSTER -supplies {VDD VSS VDD_DVFS SW_CLUSTER/vout SW_SRAM_PERIPH/vout SW_SRAM_ARRAY/vout}
+set i 0
+foreach s $run_states {
+    add_pst_state RUN_OP$i -pst PST_CLUSTER -state [list ON GND OP$i OP$i OP$i ON]
+    incr i
+}
+add_pst_state RETENTION -pst PST_CLUSTER -state [list ON GND OP0 OFF OFF ON]
+add_pst_state OFF       -pst PST_CLUSTER -state [list ON GND OP0 OFF OFF OFF]
+
+# Per tile: the body rail follows the cluster rail (any operating point) while the body is on, is off
+# with the body switch or with the cluster. These tables sit next to PST_CLUSTER.
+foreach t $MOSAIC_NESTED_TILES {
+    add_port_state u_cluster/u_tile$t/SW_BODY/vout {*}$cluster_states -state {OFF off}
+    create_pst PST_TILE$t -supplies [list SW_CLUSTER/vout u_cluster/u_tile$t/SW_BODY/vout]
+    set i 0
+    foreach s $run_states {
+        add_pst_state TILE${t}_ON_OP$i   -pst PST_TILE$t -state [list OP$i OP$i]
+        add_pst_state TILE${t}_BODY_OFF_OP$i -pst PST_TILE$t -state [list OP$i OFF]
+        incr i
+    }
+    add_pst_state TILE${t}_CLUSTER_OFF -pst PST_TILE$t -state {OFF OFF}
+}

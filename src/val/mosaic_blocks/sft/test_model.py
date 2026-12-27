@@ -37,8 +37,35 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate(self.p | {'CONFIG_WORD_COUNT':1})
 
     def test_unavailable_profiles_rejected(self):
-        for key,value in [('SUPPORT_FP16',1),('SUPPORT_BF16',1),('SYNC_PROFILE',1)]:
+        for key,value in [('SUPPORT_FP16',2),('SUPPORT_BF16',2),('SUPPORT_TRIG',2),
+                          ('SYNC_PROFILE',3),('RDU_ALLOCATION',0x0404)]:
             with self.assertRaises(ValueError):validate(self.p | {key:value})
+
+    def test_trig_quadrants_and_float_conversion(self):
+        """Spec 7.5.7 phase reduction and 7.8.1 conversion around the polynomial."""
+        from math import cos, pi, sin
+        from sft.model import sine_coefficients
+        p=self.p | {'SUPPORT_TRIG':1,'SUPPORT_FP16':1,'SUPPORT_BF16':1}
+        degree,fit=sine_coefficients(p)
+        f=p['INPUT_FRAC_BITS']
+        for trig,function in ((1,sin),(2,cos)):
+            c=context(p,operation=3,trig=trig,degree=degree,signed_data=1,rounding=1,
+                      x_min=0,x_max=1 << f)
+            c['coefficients']=[fit]*p['POLY_BANKS']
+            for phase in range(-(1 << f),2 << f,7):
+                data=Architecture(p).evaluate(c,{0:(phase % (1 << 64),0)},True,0)['data']
+                value=(data-(1 << 64) if data >> 63 else data)/(1 << f)
+                self.assertLess(abs(value-function(2*pi*phase/(1 << f))),0.01,(trig,phase))
+        # FP16 1.5 in, identity polynomial (x), FP16 out with OUTPUT_FRAC_BITS scaling.
+        identity=[[0,1 << f]+[0]*(p['POLY_MAX_DEGREE']-1)]*p['POLY_BANKS']
+        c=context(p,operation=3,degree=1,signed_data=1,rounding=1,input_float=1,output_float=1)
+        c['coefficients']=identity
+        result=Architecture(p).evaluate(c,{0:(0x3e00,0)},True,0)
+        expected=round(1.5*(1 << f))/(1 << p['OUTPUT_FRAC_BITS'])
+        import struct
+        self.assertEqual(result['data'],struct.unpack('<H',struct.pack('<e',expected))[0])
+        nan=Architecture(p).evaluate(c,{0:(0x7e00,0)},True,0)
+        self.assertEqual((nan['data'],nan['flags']),(0,0x1001))
 
     def test_connectivity_feature_removal(self):
         self.assertNotIn('rf_a',connectivity(self.p | {'BYPASS_PROFILE':0})['operand_a'])
@@ -112,3 +139,25 @@ class ModelTests(unittest.TestCase):
             b=module.generate(self.p,out)
             self.assertEqual(a,b)
             self.assertNotIn('reciprocal',a['fu_inventory'])
+
+    def test_contract_covers_spec_6_12(self):
+        import tempfile
+        from pathlib import Path
+        import importlib.util
+        path=Path(__file__).resolve().parents[3]/'gen/sft/generate.py'
+        spec=importlib.util.spec_from_file_location('sft_generate',path)
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        items=('tile_class','supported_operations','fu_inventory','formats','timing','storage',
+               'connectivity','result_destinations','ports','synchronization','context_fields',
+               'low_power','counters','characterization','reference_model',
+               'legal_configuration','parameters','verification')
+        for fu_profile in range(4):
+            with tempfile.TemporaryDirectory() as temporary:
+                result=module.generate(profile(FU_PROFILE=fu_profile),Path(temporary)/'p.json')
+            for item in items:self.assertIn(item,result)
+            self.assertEqual(result['tile_class'],'SFT')
+            self.assertEqual(len(result['counters']),32)
+            self.assertEqual(result['counters']['0x99'],'table_lookups')
+            self.assertEqual(result['counters']['0x9a'],'polynomial_steps')
+            self.assertEqual(len(result['supported_operations']),(5,7,9,10)[fu_profile])

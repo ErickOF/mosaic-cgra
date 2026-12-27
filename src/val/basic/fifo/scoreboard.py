@@ -51,10 +51,13 @@ class FifoScoreboard(uvm_scoreboard):
                     self.reset()
             else:
                 if self.input_hold is not None:
-                    assert (ports['i_valid'], ports['i_data']) == self.input_hold, 'Protocol assertion failed: input_stability'
-                if self.output_hold is not None:
+                    assert (ports['i_valid'], ports['i_data']) == self.input_hold, f'Protocol assertion failed: input_stability ({item.get_name()})'
+                if self.output_hold is not None and ports['i_flush'] != '1':
                     assert ports['o_valid'] == '1' and ports['o_data'] == self.output_hold, 'Output-stability assertion failed'
             self.reset_active = ports['i_rstb'] == '0'
+            if item.get_name() == 'pointer_fault':
+                # The driver corrupted the stored write pointer during setup.
+                self.model.write = (self.model.write + 1) % self.config.depth
         elif stage == 'post' and item.edge:
             self.coverage.random_transactions += int(item.random)
             if ports['i_rstb'] == '0':
@@ -65,14 +68,22 @@ class FifoScoreboard(uvm_scoreboard):
                 # Compare the actual consumed head before advancing the queue.
                 pre = item.pre.ports
                 if pre['o_valid'] == '1' and pre['i_ready'] == '1':
-                    assert self.model.queue and pre['o_data'] == self.model.queue[0], 'Consumed-item ordering assertion failed'
+                    head = self.model.queue[0] if self.model.queue else (
+                        pre['i_data'] if self.config.fall_through else None)
+                    assert head is not None and pre['o_data'] == head, 'Consumed-item ordering assertion failed'
                 event = self.model.step(ports)
+                if item.get_name() == 'pointer_fault':
+                    self.model.error = True
+                    self.coverage.faults += 1
                 if event['push'] and set(ports['i_data']) & set('xz'):
                     assert item.get_name() == 'intentional_four_state_payload', 'Protocol assertion failed: accepted_data'
                 self.coverage.record(event, ports, len(self.model.queue))
+                # Flush cancels the producer's pending offer as well as stored items.
                 self.input_hold = ((ports['i_valid'], ports['i_data'])
-                                   if ports['i_valid'] == '1' and pre['o_ready'] == '0' else None)
-                self.output_hold = pre['o_data'] if pre['o_valid'] == '1' and ports['i_ready'] == '0' else None
+                                   if ports['i_valid'] == '1' and pre['o_ready'] == '0'
+                                   and ports['i_flush'] != '1' else None)
+                self.output_hold = (pre['o_data'] if pre['o_valid'] == '1' and ports['i_ready'] == '0'
+                                    and ports['i_flush'] != '1' else None)
 
         if self.model.initialized:
             assert 0 <= len(self.model.queue) <= self.config.depth, 'Occupancy range assertion failed'

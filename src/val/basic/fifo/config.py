@@ -14,6 +14,7 @@ class FifoConfig:
     asynchronous: bool
     almost_full: int
     almost_empty: int
+    fall_through: bool
     seed: int
     random_cycles: int
     check_internals: bool
@@ -31,6 +32,7 @@ class FifoConfig:
         config = cls(setting('DATA_WIDTH', 32), depth, bool(asynchronous),
                      setting('ALMOST_FULL_LEVEL', depth - 1 if depth > 1 else 1),
                      setting('ALMOST_EMPTY_LEVEL', 1 if depth > 1 else 0),
+                     bool(setting('FALL_THROUGH', 0)),
                      setting('SEED', 20261013), setting('RANDOM_CYCLES', 2000), bool(internals),
                      os.getenv('FIFO_ASSERTION_PROBE', ''),
                      Path(os.getenv('FIFO_COVERAGE_FILE', str(default_report))))
@@ -44,7 +46,8 @@ class FifoConfig:
     @property
     def parameters(self):
         return dict(DATA_WIDTH=self.width, DEPTH=self.depth, ASYNC_RESET=int(self.asynchronous),
-                    ALMOST_FULL_LEVEL=self.almost_full, ALMOST_EMPTY_LEVEL=self.almost_empty)
+                    ALMOST_FULL_LEVEL=self.almost_full, ALMOST_EMPTY_LEVEL=self.almost_empty,
+                    FALL_THROUGH=int(self.fall_through))
 
     @property
     def widths(self):

@@ -110,6 +110,7 @@ module noc_router_buffer #(
         fifo #(.DATA_WIDTH(CODE), .DEPTH(1), .ASYNC_RESET(ASYNC_RESET)) u_fifo (
             .i_clk(i_clk),
             .i_rstb(i_rstb),
+            .i_flush(1'b0),
             .i_valid(write_select[lane]),
             .o_ready(unused_ready),
             .i_data(encoded),
@@ -120,7 +121,8 @@ module noc_router_buffer #(
             .o_empty(unused_empty),
             .o_almost_full(unused_almost_full),
             .o_almost_empty(unused_almost_empty),
-            .o_occupancy(unused_occupancy)
+            .o_occupancy(unused_occupancy),
+            .o_error()
         );
     end
 endmodule

@@ -33,11 +33,20 @@ module sft #(
     parameter ERROR_CODE_WIDTH = 8,
     parameter TRACE_WIDTH = 64,
     parameter SUPPORT_TRACE = 0,
+    parameter SUPPORT_PERFORMANCE_COUNTERS = 1,
     parameter SUPPORT_RETENTION = 0,
     parameter SUPPORT_POWER_OFF = 0,
+    // 1 puts one clock gate at the root of the body clock (body_clock_root.sv). The body then
+    // gets no clock while nothing in it can change. 0, the default, keeps the free clock.
+    // It changes no result, no cycle and no capability identity.
+    parameter ROOT_CLOCK_GATE = 0,
     parameter CONTEXT_PROTECTION = 0,
     parameter CONTROL_PROTECTION = 0,
     parameter ASYNC_RESET = 0,
+    // Spec 8.15 shell options (0 disables): blocked-channel timeout in cycles
+    // and the error-episode count that disables the tile.
+    parameter CHANNEL_TIMEOUT_CYCLES = 0,
+    parameter ERROR_DISABLE_THRESHOLD = 0,
     parameter INPUT_WIDTH = 16,
     parameter INPUT_FRAC_BITS = 8,
     parameter OUTPUT_WIDTH = 16,
@@ -51,7 +60,15 @@ module sft #(
     parameter POLY_COEFFICIENT_WIDTH = 18,
     parameter POLY_MAX_DEGREE = 4,
     parameter POLY_BANKS = 4,
-    parameter POLY_EVALUATION_ARCH = 0,
+    parameter POLY_EVALUATION_ARCH = 1,
+    parameter RECIP_EVALUATION_ARCH = 1,
+    // 1: native FU contexts without local state stream one request per clock.
+    parameter STREAM_ISSUE = 1,
+    // Requests the native FU may hold beyond the request queue when streaming.
+    parameter STREAM_DEPTH = 8,
+    // 1: streamed native requests skip the request queue and issue on FU accept.
+    // It has no effect without STREAM_ISSUE.
+    parameter STREAM_DIRECT = 1,
     parameter RECIP_INTERNAL_WIDTH = 24,
     parameter RECIP_INTERNAL_FRAC_BITS = 20,
     parameter RECIP_SEED_ADDRESS_WIDTH = 6,
@@ -88,14 +105,34 @@ module sft #(
     parameter MAX_INFLIGHT = 8,
     parameter BYPASS_PROFILE = 1,
     parameter SYNC_PROFILE = 2,
+    // Spec 8.10.1 SFT RDU (SYNC_PROFILE 1): delay entries shared by the two
+    // operand inputs, with an optional explicit split (8 bits per input).
+    parameter RDU_TOTAL_DELAY_ENTRIES = 8,
+    parameter logic [15:0] RDU_ALLOCATION = 16'd0,
     parameter SUPPORT_SPATIAL_TEMPORAL = 1,
     parameter SUPPORT_INTERPOLATION = 1,
     parameter SUPPORT_SATURATION = 1,
     parameter SUPPORT_PREDICATED_TOKEN = 1,
     parameter SUPPORT_LOCAL_CHAINING = 1,
+    // Spec 7.8.1 FP16/BF16 input and output conversion for the nonlinear FUs.
     parameter SUPPORT_FP16 = 0,
     parameter SUPPORT_BF16 = 0,
+    // Spec 7.5.7 sine and cosine: phase range reduction and quadrant symmetry
+    // around the programmable polynomial unit. 0 keeps the released profile.
+    parameter SUPPORT_TRIG = 0,
+    // Elementary functions as native operations 10..14 (bit k enables operation 10+k):
+    // bit 0 LOG (opcode 0 ln, 1 log2, 2 log10), bit 1 ERF, bit 2 ATAN2 (a = y, b = x),
+    // bit 3 SIGMOID, bit 4 TANH. Signed fixed point in and out; 0 keeps the released profile.
+    parameter SUPPORT_FUNCTIONS = 0,
+    // Operation 15, fused softmax primitives (opcode 0 EXPSUB y = exp(a - b), 1 EXPSUM adds
+    // it to the running sum, 2 NORM y = exp(a - b) / sum, 3 CLEAR); b is the row maximum.
+    parameter SUPPORT_SOFTMAX = 0,
     parameter REQUIRE_CANONICAL_FORMAT = 1,
+    // 1: results carry operation/quality/model/flags/count/format annotations in
+    // metadata bits [64+:96]. 0: the input metadata passes through unchanged
+    // apart from the false-predicate bit (cluster streams whose common metadata
+    // belongs to the producing MST command).
+    parameter RESULT_ANNOTATIONS = 1,
     parameter TABLE_PROTECTION = 0,
     parameter COEFFICIENT_PROTECTION = 0,
     // Complete inactive packages contain a header and selected function-bank images.
@@ -130,10 +167,12 @@ module sft #(
         ((SUPPORT_PREDICATED_TOKEN === 0) || (SUPPORT_PREDICATED_TOKEN === 1)) &&
         ((SUPPORT_LOCAL_CHAINING === 0) || (SUPPORT_LOCAL_CHAINING === 1)) &&
         ((REQUIRE_CANONICAL_FORMAT === 0) || (REQUIRE_CANONICAL_FORMAT === 1)) &&
+        ((RESULT_ANNOTATIONS === 0) || (RESULT_ANNOTATIONS === 1)) &&
         ((TABLE_PROTECTION >= 0 && TABLE_PROTECTION <= 2) === 1'b1) &&
         ((COEFFICIENT_PROTECTION >= 0 && COEFFICIENT_PROTECTION <= 2) === 1'b1) &&
         ((CONTROL_PROTECTION >= 0 && CONTROL_PROTECTION <= 2) === 1'b1) &&
         (ASYNC_RESET === 0) &&
+        ((STREAM_DIRECT === 0) || (STREAM_DIRECT === 1)) &&
         ((RECIP_MAX_ITERATIONS === 2) && (RSQRT_MAX_ITERATIONS === 2)) &&
         ((RECIP_INTERNAL_WIDTH >= 16 && RECIP_INTERNAL_WIDTH <= 64) === 1'b1) &&
         ((RECIP_INTERNAL_FRAC_BITS >= 8 &&
@@ -180,8 +219,20 @@ module sft #(
         ((MAX_INFLIGHT >= 1 && MAX_INFLIGHT <= 32) === 1'b1) &&
         ((RESULT_QUEUE_DEPTH >= MAX_INFLIGHT && RESULT_QUEUE_DEPTH <= 32) === 1'b1) &&
         ((BYPASS_PROFILE >= 0 && BYPASS_PROFILE <= 2) === 1'b1) &&
-        ((SYNC_PROFILE === 0) || (SYNC_PROFILE === 2)) &&
-        (SUPPORT_FP16 === 0) && (SUPPORT_BF16 === 0) &&
+        ((SYNC_PROFILE === 0) || (SYNC_PROFILE === 1) || (SYNC_PROFILE === 2)) &&
+        ((RDU_TOTAL_DELAY_ENTRIES >= 0 && RDU_TOTAL_DELAY_ENTRIES <= 255) === 1'b1) &&
+        ((SYNC_PROFILE != 1 || RDU_TOTAL_DELAY_ENTRIES >= 1) === 1'b1) &&
+        ((RDU_ALLOCATION == 16'd0 || (SYNC_PROFILE == 1 &&
+            32'(RDU_ALLOCATION[7:0]) + 32'(RDU_ALLOCATION[15:8]) ==
+            32'(RDU_TOTAL_DELAY_ENTRIES))) === 1'b1) &&
+        ((SUPPORT_FP16 === 0) || (SUPPORT_FP16 === 1)) &&
+        ((SUPPORT_BF16 === 0) || (SUPPORT_BF16 === 1)) &&
+        ((SUPPORT_TRIG === 0) || (SUPPORT_TRIG === 1 && ENABLE_POLYNOMIAL == 1 &&
+            INPUT_FRAC_BITS >= 2 && INPUT_FRAC_BITS + 2 <= INPUT_WIDTH)) &&
+        ((SUPPORT_FUNCTIONS === 0) || ((SUPPORT_FUNCTIONS > 0 && SUPPORT_FUNCTIONS < 32) &&
+            INPUT_FRAC_BITS <= 24 && OUTPUT_FRAC_BITS <= 24)) &&
+        ((SUPPORT_SOFTMAX === 0) || (SUPPORT_SOFTMAX === 1 && INPUT_FRAC_BITS <= 24 &&
+            OUTPUT_FRAC_BITS <= 24)) &&
         ((CONFIG_WORD_COUNT * CONFIG_DATA_WIDTH >= 512 +
             (1 << LUT_ADDRESS_WIDTH) * OUTPUT_WIDTH + (ENABLE_POLYNOMIAL ?
             (POLY_MAX_DEGREE + 1) * POLY_COEFFICIENT_WIDTH : 0)) === 1'b1) &&
@@ -395,6 +446,207 @@ module sft #(
     wire advance_ready;
     wire [CI-1:0] advance_context;
 
+    // Declared at module scope: IEEE 1800 constant functions may not live
+    // in a generate block.
+    function automatic logic [31:0] body_fingerprint;
+        logic [31:0] h;
+        h = 32'd2166136261;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SHELL_DATA_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(INPUT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(INPUT_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(OUTPUT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(OUTPUT_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(INTERNAL_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(INTERNAL_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(LUT_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(LUT_INDEX_FRACTION_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(LUT_BANKS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(LUT_PIPELINE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(POLY_COEFFICIENT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(POLY_MAX_DEGREE) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(POLY_BANKS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(POLY_EVALUATION_ARCH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RECIP_INTERNAL_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RECIP_INTERNAL_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RECIP_SEED_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RECIP_MAX_ITERATIONS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RSQRT_INTERNAL_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RSQRT_INTERNAL_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RSQRT_SEED_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RSQRT_MAX_ITERATIONS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(EXP_RANGE_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(EXP_TABLE_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(EXP_PIPELINE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(REDUCTION_LANES) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(REDUCTION_ELEMENT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(REDUCTION_ACC_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(MAX_REDUCTION_ELEMENTS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(FU_PROFILE) >> (8 * b)) & 255)) * 32'd16777619;
+        if (ENABLE_ALU != (1))
+            h = (h ^ (32'(ENABLE_ALU) + 32'd1)) * 32'd16777619;
+        if (ENABLE_MULTIPLIER != (FU_PROFILE >= 1))
+            h = (h ^ (32'(ENABLE_MULTIPLIER) + 32'd2)) * 32'd16777619;
+        if (ENABLE_LUT != (1))
+            h = (h ^ (32'(ENABLE_LUT) + 32'd3)) * 32'd16777619;
+        if (ENABLE_POLYNOMIAL != (FU_PROFILE >= 1))
+            h = (h ^ (32'(ENABLE_POLYNOMIAL) + 32'd4)) * 32'd16777619;
+        if (ENABLE_RECIPROCAL != (FU_PROFILE >= 2))
+            h = (h ^ (32'(ENABLE_RECIPROCAL) + 32'd5)) * 32'd16777619;
+        if (ENABLE_RSQRT != (FU_PROFILE >= 2))
+            h = (h ^ (32'(ENABLE_RSQRT) + 32'd6)) * 32'd16777619;
+        if (ENABLE_EXPONENTIAL != (FU_PROFILE == 3))
+            h = (h ^ (32'(ENABLE_EXPONENTIAL) + 32'd7)) * 32'd16777619;
+        if (ENABLE_REDUCTION != (1))
+            h = (h ^ (32'(ENABLE_REDUCTION) + 32'd8)) * 32'd16777619;
+        if (ENABLE_FORMATTER != (1))
+            h = (h ^ (32'(ENABLE_FORMATTER) + 32'd9)) * 32'd16777619;
+        if (ENABLE_ACCUMULATOR != (1))
+            h = (h ^ (32'(ENABLE_ACCUMULATOR) + 32'd10)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(LOCAL_RF_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(LOCAL_RF_READ_PORTS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(LOCAL_RF_WRITE_PORTS) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(REDUCTION_STATE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(INPUT_FIFO_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(RESULT_QUEUE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(MAX_INFLIGHT) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(BYPASS_PROFILE) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SYNC_PROFILE) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SUPPORT_SPATIAL_TEMPORAL) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SUPPORT_INTERPOLATION) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SUPPORT_SATURATION) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SUPPORT_PREDICATED_TOKEN) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SUPPORT_LOCAL_CHAINING) >> (8 * b)) & 255)) * 32'd16777619;
+
+        // Mixed in only when changed, so default identities are unchanged.
+        if (RESULT_ANNOTATIONS == 0)
+            for (int b = 0; b < 4; b++)
+                h = (h ^ ((32'(1024) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SUPPORT_FP16) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(SUPPORT_BF16) >> (8 * b)) & 255)) * 32'd16777619;
+
+        if (SUPPORT_TRIG != 0)
+            for (int b = 0; b < 4; b++)
+                h = (h ^ (((32'(SUPPORT_TRIG) | 32'h300) >> (8 * b)) & 255)) * 32'd16777619;
+
+        if (SUPPORT_FUNCTIONS != 0)
+            for (int b = 0; b < 4; b++)
+                h = (h ^ (((32'(SUPPORT_FUNCTIONS) | 32'h400) >> (8 * b)) & 255)) * 32'd16777619;
+
+        if (SUPPORT_SOFTMAX != 0)
+            for (int b = 0; b < 4; b++)
+                h = (h ^ (((32'(SUPPORT_SOFTMAX) | 32'h500) >> (8 * b)) & 255)) * 32'd16777619;
+
+        // The RDU geometry only exists in the new SYNC_PROFILE 1.
+        if (SYNC_PROFILE == 1)
+            for (int b = 0; b < 4; b++)
+                h = (h ^ (((32'(RDU_TOTAL_DELAY_ENTRIES) | (32'(RDU_ALLOCATION) << 8) |
+                    32'h4000_0000) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(REQUIRE_CANONICAL_FORMAT) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(TABLE_PROTECTION) >> (8 * b)) & 255)) * 32'd16777619;
+
+        for (int b = 0; b < 4; b++)
+            h = (h ^ ((32'(COEFFICIENT_PROTECTION) >> (8 * b)) & 255)) * 32'd16777619;
+
+        return h;
+    endfunction
+
     if (!SFT_GEOMETRY_VALID || PREDICATE_WIDTH != 1 || PREDICATE_INPUT_PORTS != 1 ||
         PREDICATE_OUTPUT_PORTS != 1 || EVENT_INPUT_PORTS != 1 || EVENT_OUTPUT_PORTS != 1 ||
         EVENT_WIDTH != 32 || STALL_REASON_WIDTH != 8 || ERROR_CODE_WIDTH != 8 ||
@@ -444,6 +696,10 @@ module sft #(
         assign o_debug_response_error = o_debug_response_valid &&
             (body_debug_valid ? body_debug_error : shell_debug_error);
 
+        wire [3:0] o_body_execution_state;
+
+        wire i_body_activity_request = 1'b0;
+
         tile_shell #(
             .TILE_ID(TILE_ID),
             .TILE_ID_WIDTH(TILE_ID_WIDTH),
@@ -483,6 +739,9 @@ module sft #(
             .CONTROL_PROTECTION(CONTROL_PROTECTION),
             .ASYNC_RESET(ASYNC_RESET),
             .TILE_CLASS(2),
+            .CHANNEL_TIMEOUT_CYCLES(CHANNEL_TIMEOUT_CYCLES),
+            .ERROR_DISABLE_THRESHOLD(ERROR_DISABLE_THRESHOLD),
+            .SUPPORT_PERFORMANCE_COUNTERS(SUPPORT_PERFORMANCE_COUNTERS),
             .BODY_CONTEXT_ADVANCE(1),
             .INPUT_ELASTIC_MASK(INPUT_ELASTIC_MASK),
             .OUTPUT_ELASTIC_MASK(OUTPUT_ELASTIC_MASK)
@@ -500,7 +759,29 @@ module sft #(
             .*
         );
 
+        // Root clock of the body. See body_clock_root.sv.
+        wire body_clk;
+        wire body_activity = (SUPPORT_PERFORMANCE_COUNTERS != 0 && o_monitor_clock_enable !== 1'b0) ||
+            o_body_flush !== 1'b0 || o_body_start !== 1'b0 || o_body_resume !== 1'b0 ||
+            o_body_validate_valid !== 1'b0 || i_body_validate_result_valid !== 1'b0 ||
+            i_body_busy !== 1'b0 || i_body_safe_point !== 1'b1 || i_body_error !== 1'b0 ||
+            i_body_fatal_error !== 1'b0;
+        body_clock_root #(
+            .ROOT_CLOCK_GATE(ROOT_CLOCK_GATE), .CONTEXT_WIDTH(1 + CI + CONTEXT_VERSION_WIDTH)) u_body_clock (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb),
+            .i_test_enable(i_test_enable !== 1'b0 || i_scan_enable !== 1'b0),
+            .i_power_enable(o_body_power_enable),
+            .i_isolate(o_body_isolate),
+            .i_clock_enable(o_body_clock_enable),
+            .i_activity(body_activity),
+            .i_execution_state(o_body_execution_state),
+            .i_context({o_body_context_active, o_body_context_id, o_body_context_version}),
+            .o_clk(body_clk)
+        );
+
         sft_body #(
+            .SUPPORT_PERFORMANCE_COUNTERS(SUPPORT_PERFORMANCE_COUNTERS),
             .INPUT_WIDTH(INPUT_WIDTH),
             .INPUT_FRAC_BITS(INPUT_FRAC_BITS),
             .OUTPUT_WIDTH(OUTPUT_WIDTH),
@@ -515,6 +796,10 @@ module sft #(
             .POLY_MAX_DEGREE(POLY_MAX_DEGREE),
             .POLY_BANKS(POLY_BANKS),
             .POLY_EVALUATION_ARCH(POLY_EVALUATION_ARCH),
+            .RECIP_EVALUATION_ARCH(RECIP_EVALUATION_ARCH),
+            .STREAM_ISSUE(STREAM_ISSUE),
+            .STREAM_DEPTH(STREAM_DEPTH),
+            .STREAM_DIRECT(STREAM_DIRECT),
             .RECIP_INTERNAL_WIDTH(RECIP_INTERNAL_WIDTH),
             .RECIP_INTERNAL_FRAC_BITS(RECIP_INTERNAL_FRAC_BITS),
             .RECIP_SEED_ADDRESS_WIDTH(RECIP_SEED_ADDRESS_WIDTH),
@@ -550,6 +835,8 @@ module sft #(
             .MAX_INFLIGHT(MAX_INFLIGHT),
             .BYPASS_PROFILE(BYPASS_PROFILE),
             .SYNC_PROFILE(SYNC_PROFILE),
+            .RDU_TOTAL_DELAY_ENTRIES(RDU_TOTAL_DELAY_ENTRIES),
+            .RDU_ALLOCATION(RDU_ALLOCATION),
             .SUPPORT_SPATIAL_TEMPORAL(SUPPORT_SPATIAL_TEMPORAL),
             .SUPPORT_INTERPOLATION(SUPPORT_INTERPOLATION),
             .SUPPORT_SATURATION(SUPPORT_SATURATION),
@@ -557,7 +844,11 @@ module sft #(
             .SUPPORT_LOCAL_CHAINING(SUPPORT_LOCAL_CHAINING),
             .SUPPORT_FP16(SUPPORT_FP16),
             .SUPPORT_BF16(SUPPORT_BF16),
+            .SUPPORT_TRIG(SUPPORT_TRIG),
+            .SUPPORT_FUNCTIONS(SUPPORT_FUNCTIONS),
+            .SUPPORT_SOFTMAX(SUPPORT_SOFTMAX),
             .REQUIRE_CANONICAL_FORMAT(REQUIRE_CANONICAL_FORMAT),
+            .RESULT_ANNOTATIONS(RESULT_ANNOTATIONS),
             .TABLE_PROTECTION(TABLE_PROTECTION),
             .COEFFICIENT_PROTECTION(COEFFICIENT_PROTECTION),
             .CONTROL_PROTECTION(CONTROL_PROTECTION),
@@ -574,13 +865,13 @@ module sft #(
             .KERNEL_ID_WIDTH(KERNEL_ID_WIDTH),
             .DATA_WIDTH(SHELL_DATA_WIDTH)
         ) u_body (
-            .i_clk(i_clk),
+            .i_clk(body_clk),
             .i_rstb(i_rstb),
             .i_clock_enable(o_body_clock_enable),
-            .i_execution_state(o_status_execution_state),
+            .i_execution_state(o_body_execution_state),
             .i_owner(o_status_owner_id),
             .i_kernel(o_status_kernel_id),
-            .i_isolate(o_body_isolate),
+            .i_isolate(o_body_isolate || o_status_fatal_error),
             .i_monitor_enable(o_monitor_clock_enable),
             .i_power_state(o_status_power_state),
             .i_counter_index(i_debug_request_address[4:0]),
@@ -644,181 +935,6 @@ module sft #(
             .i_body_wakeup_required(i_body_wakeup_required)
         );
 
-        function automatic logic [31:0] body_fingerprint;
-            logic [31:0] h;
-            h = 32'd2166136261;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SHELL_DATA_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(INPUT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(INPUT_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(OUTPUT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(OUTPUT_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(INTERNAL_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(INTERNAL_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(LUT_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(LUT_INDEX_FRACTION_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(LUT_BANKS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(LUT_PIPELINE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(POLY_COEFFICIENT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(POLY_MAX_DEGREE) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(POLY_BANKS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(POLY_EVALUATION_ARCH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RECIP_INTERNAL_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RECIP_INTERNAL_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RECIP_SEED_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RECIP_MAX_ITERATIONS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RSQRT_INTERNAL_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RSQRT_INTERNAL_FRAC_BITS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RSQRT_SEED_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RSQRT_MAX_ITERATIONS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(EXP_RANGE_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(EXP_TABLE_ADDRESS_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(EXP_PIPELINE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(REDUCTION_LANES) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(REDUCTION_ELEMENT_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(REDUCTION_ACC_WIDTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(MAX_REDUCTION_ELEMENTS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(FU_PROFILE) >> (8 * b)) & 255)) * 32'd16777619;
-            if (ENABLE_ALU != (1))
-                h = (h ^ (32'(ENABLE_ALU) + 32'd1)) * 32'd16777619;
-            if (ENABLE_MULTIPLIER != (FU_PROFILE >= 1))
-                h = (h ^ (32'(ENABLE_MULTIPLIER) + 32'd2)) * 32'd16777619;
-            if (ENABLE_LUT != (1))
-                h = (h ^ (32'(ENABLE_LUT) + 32'd3)) * 32'd16777619;
-            if (ENABLE_POLYNOMIAL != (FU_PROFILE >= 1))
-                h = (h ^ (32'(ENABLE_POLYNOMIAL) + 32'd4)) * 32'd16777619;
-            if (ENABLE_RECIPROCAL != (FU_PROFILE >= 2))
-                h = (h ^ (32'(ENABLE_RECIPROCAL) + 32'd5)) * 32'd16777619;
-            if (ENABLE_RSQRT != (FU_PROFILE >= 2))
-                h = (h ^ (32'(ENABLE_RSQRT) + 32'd6)) * 32'd16777619;
-            if (ENABLE_EXPONENTIAL != (FU_PROFILE == 3))
-                h = (h ^ (32'(ENABLE_EXPONENTIAL) + 32'd7)) * 32'd16777619;
-            if (ENABLE_REDUCTION != (1))
-                h = (h ^ (32'(ENABLE_REDUCTION) + 32'd8)) * 32'd16777619;
-            if (ENABLE_FORMATTER != (1))
-                h = (h ^ (32'(ENABLE_FORMATTER) + 32'd9)) * 32'd16777619;
-            if (ENABLE_ACCUMULATOR != (1))
-                h = (h ^ (32'(ENABLE_ACCUMULATOR) + 32'd10)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(LOCAL_RF_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(LOCAL_RF_READ_PORTS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(LOCAL_RF_WRITE_PORTS) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(REDUCTION_STATE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(INPUT_FIFO_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(RESULT_QUEUE_DEPTH) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(MAX_INFLIGHT) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(BYPASS_PROFILE) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SYNC_PROFILE) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SUPPORT_SPATIAL_TEMPORAL) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SUPPORT_INTERPOLATION) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SUPPORT_SATURATION) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SUPPORT_PREDICATED_TOKEN) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SUPPORT_LOCAL_CHAINING) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SUPPORT_FP16) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(SUPPORT_BF16) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(REQUIRE_CANONICAL_FORMAT) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(TABLE_PROTECTION) >> (8 * b)) & 255)) * 32'd16777619;
-
-            for (int b = 0; b < 4; b++)
-                h = (h ^ ((32'(COEFFICIENT_PROTECTION) >> (8 * b)) & 255)) * 32'd16777619;
-
-            return h;
-        endfunction
 
         localparam logic [31:0] BODY_CAPABILITY = body_fingerprint();
         assign o_status_capability_id = shell_capability ^ CP'(BODY_CAPABILITY);

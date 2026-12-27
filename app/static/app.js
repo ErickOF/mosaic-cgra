@@ -376,6 +376,13 @@ function renderArchitectureGuidance() {
     help.clock_gating.description, ...help.clock_gating.implications,
     help.context_depth.description, ...help.context_depth.implications,
   ], "architecture:control"));
+  if (help.switch_connectivity && help.link_width_policy && help.link_width) {
+    $("interconnect-guidance").replaceChildren(helpDetails("Interconnect implications", [
+      help.switch_connectivity.description, ...help.switch_connectivity.implications,
+      help.link_width_policy.description, ...help.link_width_policy.implications,
+      help.link_width.description, ...help.link_width.implications,
+    ], "architecture:interconnect"));
+  }
   $("guidance-scope").textContent = state.catalog.guidance_scope;
   for (const id of ["grid-rows", "grid-cols"]) $(id).setAttribute("aria-describedby", "grid-impact");
   for (const id of ["memory-banks", "memory-words"]) $(id).setAttribute("aria-describedby", "memory-impact");
@@ -612,6 +619,10 @@ function render() {
       if (document.activeElement !== $(id)) $(id).value = value;
     }
     $("clock-gating").checked = cluster.clock_gating;
+    $("switch-connectivity").value = cluster.switch_connectivity ?? "balanced";
+    $("link-width-policy").value = cluster.link_width_policy ?? "uniform";
+    $("link-width-field").hidden = $("link-width-policy").value !== "serialized";
+    if (document.activeElement !== $("link-width")) $("link-width").value = cluster.link_width ?? "";
     renderArchitectureGuidance();
     $("breadcrumb-name").textContent = state.document.name;
     const tiles = cluster.tiles;
@@ -839,6 +850,20 @@ function bindEvents() {
     $(id).addEventListener("change", (event) => edit((document) => { document.cluster[key] = Number(event.target.value); }));
   }
   $("clock-gating").addEventListener("change", (event) => edit((document) => { document.cluster.clock_gating = event.target.checked; }));
+  // Defaults are left out of the descriptor so existing flavors keep their identity.
+  $("switch-connectivity").addEventListener("change", (event) => edit((document) => {
+    if (event.target.value === "balanced") delete document.cluster.switch_connectivity;
+    else document.cluster.switch_connectivity = event.target.value;
+  }));
+  $("link-width-policy").addEventListener("change", (event) => edit((document) => {
+    if (event.target.value === "serialized") document.cluster.link_width_policy = "serialized";
+    else { delete document.cluster.link_width_policy; delete document.cluster.link_width; }
+  }));
+  $("link-width").addEventListener("change", (event) => edit((document) => {
+    const width = Number(event.target.value);
+    if (event.target.value === "" || !Number.isInteger(width)) delete document.cluster.link_width;
+    else document.cluster.link_width = width;
+  }));
   $("layout-tab").addEventListener("click", () => showView("layout"));
   $("toml-tab").addEventListener("click", () => showView("toml"));
   $("toml-source").addEventListener("input", () => {

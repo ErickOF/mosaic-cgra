@@ -57,11 +57,16 @@ PROFILES = (
         SUPPORT_TRACE=1, SUPPORT_RETENTION=1, SUPPORT_POWER_OFF=1),
     profile('version_wrap', CONTEXT_DEPTH=1, CONFIG_WORD_COUNT=1,
         CONFIG_DATA_WIDTH=8, CONTEXT_VERSION_WIDTH=4),
+    # Spec 8.15 blocked-channel timeout and tile disable after persistent errors.
+    profile('reliability', CHANNEL_TIMEOUT_CYCLES=24, ERROR_DISABLE_THRESHOLD=40),
+    profile('reliability_protected', CHANNEL_TIMEOUT_CYCLES=1000, ERROR_DISABLE_THRESHOLD=24,
+        CONTROL_PROTECTION=2, ASYNC_RESET=1, CONFIG_ASYNC=1, INPUT_BUFFER_DEPTH=2),
 )
 BOOLS = ('SUPPORT_CONTEXT_CHECKSUM','CONFIG_ASYNC','SUPPORT_TRACE','SUPPORT_RETENTION',
          'SUPPORT_POWER_OFF','ASYNC_RESET')
 POSITIVE = tuple(k for k in DEFAULTS if k not in (*BOOLS, 'TILE_ID','TILE_CLASS',
-    'INPUT_BUFFER_DEPTH','OUTPUT_BUFFER_DEPTH','CONTEXT_PROTECTION','CONTROL_PROTECTION'))
+    'INPUT_BUFFER_DEPTH','OUTPUT_BUFFER_DEPTH','CONTEXT_PROTECTION','CONTROL_PROTECTION',
+    'CHANNEL_TIMEOUT_CYCLES','ERROR_DISABLE_THRESHOLD'))
 INVALID = (
     *((f'{k.lower()}_{label}', {k: v}) for k in POSITIVE for label,v in (
         ('zero',0),('negative',-1),('x',"32'bx"),('z',"32'bz"))),
@@ -80,6 +85,9 @@ INVALID = (
     ('event_metadata',dict(EVENT_WIDTH=8)), ('trace_width',dict(SUPPORT_TRACE=1,TRACE_WIDTH=8)),
     ('error_width',dict(ERROR_CODE_WIDTH=4)), ('stall_width',dict(STALL_REASON_WIDTH=3)),
     ('storage',dict(CONTEXT_DEPTH=1048576)),
+    *((f'{k.lower()}_{label}', {k: v}) for k, limit in (('CHANNEL_TIMEOUT_CYCLES', 1048577),
+        ('ERROR_DISABLE_THRESHOLD', 65536)) for label, v in (
+        ('negative', -1), ('large', limit), ('x', "32'bx"), ('z', "32'bz"))),
 )
 
 

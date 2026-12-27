@@ -1,7 +1,7 @@
 """Check public token ownership, independent vector results and atomic slice commits."""
 from pyuvm import ConfigDB, uvm_subscriber
 from bct.scoreboard import number
-from vct.model import Architecture, compute, unpack, pack, operands_used, dimensions, lane_width
+from vct.model import Architecture, compute, unpack, pack, operands_used, dimensions, lane_width, output_mask
 
 
 class VctScoreboard(uvm_subscriber):
@@ -35,7 +35,7 @@ class VctScoreboard(uvm_subscriber):
         if p['i_rstb'] is None:
             assert not b['issue'] and not b['commit'], 'Unknown reset allowed execution'
             return
-        if b['o_body_flush'] and not p['o_body_isolate']:
+        if b['o_body_flush'] and not (p['o_body_isolate'] or p['o_status_fatal_error']):
             self.discard()
             m.reset()
             self.holds.clear()
@@ -69,18 +69,28 @@ class VctScoreboard(uvm_subscriber):
         if b['issue']:
             c = m.context
             assert c is not None and pack(cfg.parameters, c) == b['o_body_context_image']
-            assert not m.operations, 'Serialized issue contract violated'
             use = operands_used(c)
+            # Issue overlap (prototype): a context that writes no local state and does not
+            # read the previous result may issue with earlier results still in flight.
+            from vct.model import sources as _sources
+            _prev = _sources(cfg.parameters)['previous']
+            dependent = any(c[k] for k in ('write_rf', 'write_bypass', 'write_sacc', 'write_vacc',
+                                           'write_mask', 'write_predicate', 'accumulate')) or \
+                any(enabled and c[f'source_{n}'] == _prev for n, enabled in zip('abc', use))
+            if dependent or not cfg.parameters.get('OVERLAPPED_ISSUE', 0):
+                assert not m.operations, 'Serialized issue contract violated'
             indices = [c[f'source_{name}'] for name, enabled in zip('abc', use) if enabled]
             required = sorted(set(n for n in indices if n < cfg.DATA_INPUT_PORTS))
             metadata = m.inputs[required[0]][0][1] if required else 0
             base = cfg.aliases['CI'] + cfg.CONTEXT_VERSION_WIDTH
             full = (1 << cfg.NUM_LANES) - 1
             mask = c['lane_mask']
-            if c['metadata_mask'] and required: mask &= metadata >> (base + 3) & full
+            # METADATA_PASSTHROUGH: input metadata carries no lane fields.
+            lanes = required and not cfg.parameters.get('METADATA_PASSTHROUGH', 0)
+            if c['metadata_mask'] and lanes: mask &= metadata >> (base + 3) & full
             if c['tail_mask']:
                 mask &= c['runtime_tail']
-                if required: mask &= metadata >> (base + 4 + cfg.NUM_LANES) & full
+                if lanes: mask &= metadata >> (base + 4 + cfg.NUM_LANES) & full
             if c['local_mask']:
                 assert m.mask_valid & mask == mask
                 mask &= m.mask_value
@@ -99,15 +109,27 @@ class VctScoreboard(uvm_subscriber):
             assert b['effective_mask'] == mask, ('mask', b['effective_mask'], mask)
             values = [m.source(c[f'source_{n}'], c, mask) if used else 0 for n, used in zip('abc', use)]
             data, pred, ov, sat = compute(cfg.parameters, c, *values, mask)
+            # Results commit on the lanes that carry them (COMPRESS packs them low).
+            mask = output_mask(c, mask)
             for port in required:
                 m.inputs[port].popleft()
                 self.coverage.counts['consumed_inputs'] += 1
-            latency = (cfg.LANE_LATENCY, cfg.REDUCTION_LATENCY, cfg.DOT_LATENCY, 0, 0, 0)[c['fu']]
+            latency = (cfg.LANE_LATENCY, cfg.REDUCTION_LATENCY, cfg.DOT_LATENCY, 0, 0, 0, 0, 0)[c['fu']]
             from vct.model import sources
-            latency += bool(cfg.REGISTER_BYPASS and sources(cfg.parameters)['bypass'] in indices)
+            # Spec 8.9.3: fixed or per-context registered bypass timing.
+            if sources(cfg.parameters)['bypass'] in indices:
+                registered = cfg.REGISTER_BYPASS == 1 or (
+                    cfg.REGISTER_BYPASS == 2 and c.get('bypass_registered', 0))
+                latency += int(bool(registered))
+                if cfg.REGISTER_BYPASS == 2:
+                    self.coverage.hit(f'bypass_timing_{int(bool(registered))}')
             assert b['latency'] == latency
             outmeta = b['o_body_context_version'] << cfg.aliases['CI'] | b['o_body_context_id']
-            outmeta |= c['result_format'] << base | mask << (base + 3) | c['signed_mode'] << (base + 3 + cfg.NUM_LANES)
+            if cfg.parameters.get('METADATA_PASSTHROUGH', 0):
+                # The prefix is rewritten and bit `base` marks a lane-empty token.
+                outmeta |= metadata >> (base + 1) << (base + 1) | int(mask == 0) << base
+            else:
+                outmeta |= c['result_format'] << base | mask << (base + 3) | c['signed_mode'] << (base + 3 + cfg.NUM_LANES)
             m.operations.append(dict(data=data, pred=pred, mask=mask, metadata=outmeta, context=c.copy(),
                                      tick=self.tick, enabled=self.enabled, latency=latency))
             self.coverage.hit(f'fu_{c["fu"]}')
@@ -117,12 +139,15 @@ class VctScoreboard(uvm_subscriber):
             self.coverage.hit(f'predicate_{c["predicate_mode"]}')
             if not mask: self.coverage.hit('false_token' if c['false_token'] else 'false_suppress')
             if sat: self.coverage.hit('saturation')
+            if c.get('precision', 0):
+                self.coverage.hit(f'precision_{c["precision"]}_fu_{c["fu"]}')
+                if ov or sat: self.coverage.hit(f'precision_{c["precision"]}_flags')
             self.coverage.counts['issues'] += 1
         if b['commit']:
             assert m.operations, 'Commit without issue'
             op = m.operations.popleft()
             c, mask, data = op['context'], op['mask'], op['data']
-            assert b['commit_data'] == data, ('result', b['commit_data'], op)
+            assert b['commit_data'] == data, ('result', b['commit_data'], c['fu'], c['opcode'], op)
             assert self.tick - op['tick'] >= op['latency'] + 1, 'Early result'
             if self.enabled - op['enabled'] == op['latency'] + 1: self.coverage.hit('exact_latency')
             dest = c['output_mask'] if mask or c['false_token'] else 0

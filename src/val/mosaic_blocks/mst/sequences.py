@@ -4,7 +4,7 @@ from copy import deepcopy
 import os
 from tile_shell.sequences import TileShellSequence
 from tile_shell.model import number, crc32c
-from mst.model import pack, unpack, positions, convert, stream_beats
+from mst.model import atomic_combine, pack, unpack, positions, convert, stream_beats, elements, index_table
 from mst.transaction import MstItem, INPUTS
 
 
@@ -20,6 +20,7 @@ class MstSequence(TileShellSequence):
         self.mem = bytearray((k * 37 + k // 7) & 255 for k in range(65536))
         self.pending = {'read': [], 'write': []}
         self.offers = {'read': {}, 'write': {}}
+        self.dma_beats = {'in': 0, 'out': 0}
         self.completions = []
         self.rejections = []
         self.outputs = []
@@ -81,18 +82,39 @@ class MstSequence(TileShellSequence):
                     self.peer(p)
         return item
 
+    def addresses(self, d, side, size):
+        """Element addresses; indexed mode reads its table from the memory model."""
+        mode = d['mode']['address_mode']
+        table = index_table(d[side], d['control'], d['mode'].get('index_log2', 0),
+                            self.mem) if mode == 5 else None
+        return positions(d[side], mode, d['control'], size, table)
+
     def register(self, descriptor):
         p, a = self.c.parameters, self.c.aliases
         identity = pack(p, 'identity', descriptor['identity'])
         self.reference[identity] = deepcopy(descriptor)
+        indexed = descriptor['mode']['address_mode'] == 5
         for kind, side, modes in (('read', 'source', (0, 2, 6)),
                                   ('write', 'destination', (1, 2, 5))):
             fragments = deque()
             if descriptor['mode']['transfer'] in modes:
                 f = descriptor['format']
                 size = f['source_log2' if kind == 'read' else 'destination_log2'] + f['lane_log2']
-                for address in positions(descriptor[side], descriptor['mode']['address_mode'],
-                                         descriptor['control'], size):
+                endpoint = descriptor[side]
+                width = 1 << descriptor['mode'].get('index_log2', 0)
+                for k, address in enumerate(self.addresses(descriptor, side, size)):
+                    # Each gather/scatter element first reads the memory word
+                    # holding its index entry, serialized ahead of its data.
+                    if indexed:
+                        word = (endpoint['index_base'] + k * width) // a['MY'] * a['MY']
+                        if kind == 'read':
+                            fragments.append((word, a['MY']))
+                        else:
+                            self.expected_requests['read', identity].append((word, a['MY']))
+                    # An atomic store then reads the word holding its position.
+                    if kind == 'write' and f.get('atomic_op'):
+                        self.expected_requests['read', identity].append(
+                            (address // a['MY'] * a['MY'], a['MY']))
                     length = 1 << size
                     if kind == 'read':
                         first = address // a['MY'] * a['MY']
@@ -146,7 +168,8 @@ class MstSequence(TileShellSequence):
                     assert expected, ('Unexpected memory effect', kind, identity, address)
                     assert (address, size) == expected.popleft(), ('Wrong fragment', kind, address, size)
                     d = self.reference[identity]
-                    endpoint = d['source' if kind == 'read' else 'destination']
+                    endpoint = d['source' if kind == 'read' and
+                                 d['mode']['transfer'] not in (1, 5) else 'destination']
                     assert get('region_id', a['RI']) == endpoint['region_id']
                     assert get('generation', a['DG']) == endpoint['region_generation']
                     assert get('priority', a['PR']) == d['control'].get('priority_hint', 0)
@@ -154,8 +177,9 @@ class MstSequence(TileShellSequence):
                     assert address % size == 0 and size <= a['MY']
                     assert address + size <= len(self.mem)
                     assert all(r['tag'] != tag for r in self.pending[kind])
-                    error = int(self.error_next)
-                    self.error_next = False
+                    error = int(self.error_next in (True, kind))
+                    if error:
+                        self.error_next = False
                     r = dict(client=client, due=self.index + self.delay + self.rng.randrange(4),
                              tag=tag, identity=identity, error=error)
                     self.requests.append((kind, address, size, identity))
@@ -184,6 +208,8 @@ class MstSequence(TileShellSequence):
                     assert not self.expected_requests[kind, c['identity']]
         if p['o_rejection_valid'] and p['i_rejection_ready']:
             self.rejections.append((p['o_rejection_identity'], p['o_rejection_code']))
+        self.dma_beats['in'] += bin(p['i_dma_in_valid'] & p['o_dma_in_ready']).count('1')
+        self.dma_beats['out'] += bin(p['o_dma_out_valid'] & p['i_dma_out_ready']).count('1')
         for group, count, data in (('data', a['NO'], 'payload'), ('dma', a['NDO'], 'data')):
             for k in range(count):
                 if (p[f'o_{group}_out_valid'] & p[f'i_{group}_out_ready']) >> k & 1:
@@ -218,6 +244,7 @@ class MstSequence(TileShellSequence):
         self.automatic = None
         self.base['i_data_in_valid'] = self.base['i_dma_in_valid'] = 0
         await super().reset(cfg_only, fault)
+        self.dma_beats = {'in': 0, 'out': 0}
         self.completions.clear()
         self.rejections.clear()
         self.outputs.clear()
@@ -225,7 +252,7 @@ class MstSequence(TileShellSequence):
         self.requests.clear()
         self.coverage.hit('reset')
 
-    async def setup(self, *, automatic=None, terminal=0):
+    async def setup(self, *, automatic=None, terminal=0, legacy=False):
         await self.reset()
         self.automatic = deepcopy(automatic)
         assert not number((await self.runtime(0))['o_runtime_response_error'])
@@ -234,11 +261,12 @@ class MstSequence(TileShellSequence):
                  kernel=3, allocation=1, read_enable=1, write_enable=1, dma_enable=1,
                  channel_mask=(1 << (1 << a['CH'])) - 1, buffer_mask=(1 << a['NB']) - 1)
         await self.management('region', 0, pack(p, 'region', r))
-        context = dict(schema=1, package_id=11, allocation=1, loads=(1 << a['NL']) - 1,
-            stores=(1 << a['NS']) - 1, regions=1, terminal=terminal,
+        context = dict(schema=1 if legacy else 2, package_id=11, allocation=1, loads=(1 << a['NL']) - 1,
+            stores=(1 << a['NS']) - 1,
+            regions=3 if self.c.SUPPORT_DIRECT_MEMORY_PROXY else 1, terminal=terminal,
             automatic_command=int(automatic is not None),
             descriptor=automatic or 0)
-        image = pack(p, 'context', context)
+        image = pack(p, 'context', context, legacy)
         for word in range(self.c.CONFIG_WORD_COUNT):
             response = await self.cfg(0, 0, word,
                 (image >> (word * self.c.CONFIG_DATA_WIDTH)) & ((1 << self.c.CONFIG_DATA_WIDTH) - 1))
@@ -287,7 +315,7 @@ class MstSequence(TileShellSequence):
     async def submit(self, d, *, error=0):
         p = self.c.parameters
         if os.getenv('MST_DEBUG_CYCLES'):
-            print('SUBMIT', d['identity'], 'expected', error, flush=True)
+            print('SUBMIT', d['identity'], d['mode'], d['control'], 'expected', error, flush=True)
         n = len(self.rejections)
         identity = pack(p, 'identity', d['identity'])
         if not error:
@@ -329,19 +357,32 @@ class MstSequence(TileShellSequence):
     async def transfer(self, d, *, values=None):
         p, a = self.c.parameters, self.c.aliases
         f, ctl, mode = d['format'], d['control'], d['mode']['transfer']
-        count = ctl['inner_count'] * ctl['outer_count']
+        count = elements(d['mode']['address_mode'], ctl)
         source_size = f['source_log2'] + f['lane_log2']
         destination_size = f['destination_log2'] + f['lane_log2']
         if mode in (0, 2, 6):
-            addresses = positions(d['source'], d['mode']['address_mode'], ctl, source_size)
+            addresses = self.addresses(d, 'source', source_size)
             values = [int.from_bytes(self.mem[x:x + (1 << source_size)], 'little') for x in addresses]
         elif values is None:
             values = [self.rng.getrandbits(8 << source_size) for _ in range(count)]
         converted = [convert(v, f['source_log2'], f['destination_log2'], f['lane_log2'],
             signed_mode=f.get('signed_mode', 0), saturate=f.get('saturate', 0),
-            reverse=f.get('reverse', 0)) for v in values]
+            reverse=f.get('reverse', 0), byte_swap=f.get('byte_swap', 0)) for v in values]
         expected = [v for v, _ in converted]
         overflow = any(flag for _, flag in converted)
+        final = None
+        if f.get('atomic_op'):
+            # Atomic positions combine with memory in order; repeated addresses
+            # (a scatter histogram) accumulate.
+            shadow, final = bytearray(self.mem), {}
+            n = 1 << destination_size
+            for address, value in zip(self.addresses(d, 'destination', destination_size),
+                                      expected, strict=True):
+                old = int.from_bytes(shadow[address:address + n], 'little')
+                new = atomic_combine(old, value, f['atomic_op'], f['destination_log2'],
+                                     f['lane_log2'], f.get('signed_mode', 0))
+                shadow[address:address + n] = new.to_bytes(n, 'little')
+                final[address] = new
         before = len(self.outputs)
         await self.submit(d)
         if mode not in (0, 2, 6):
@@ -362,15 +403,22 @@ class MstSequence(TileShellSequence):
         assert completion['elements'] == count, completion
         assert bool(completion['overflow']) == overflow, completion
         assert bool(completion['saturated']) == bool(overflow and f.get('saturate')), completion
-        if mode in (1, 2, 5):
-            addresses = positions(d['destination'], d['mode']['address_mode'], ctl, destination_size)
+        if final is not None:
+            for address, value in final.items():
+                assert int.from_bytes(self.mem[address:address + (1 << destination_size)],
+                                      'little') == value, (address, value)
+        elif mode in (1, 2, 5):
+            addresses = self.addresses(d, 'destination', destination_size)
             for address, value in zip(addresses, expected, strict=True):
                 assert int.from_bytes(self.mem[address:address + (1 << destination_size)], 'little') == value
         else:
             group = 'dma' if d['destination']['space'] == 3 else 'data'
-            actual = [(data, meta) for g, ch, data, meta in self.outputs[before:]
-                      if g == group and ch == d['destination']['channel']]
-            assert actual == stream_beats(p, d, expected), (d, actual, stream_beats(p, d, expected))
+            # Multicast copies every beat to each selected tile stream output.
+            mask = ctl.get('multicast_mask', 0) | (1 << d['destination']['channel'])
+            for channel in (k for k in range(8) if mask >> k & 1):
+                actual = [(data, meta) for g, ch, data, meta in self.outputs[before:]
+                          if g == group and ch == channel]
+                assert actual == stream_beats(p, d, expected), (d, channel, actual)
         self.coverage.hit({0:'load', 1:'store', 2:'copy', 3:'dma', 4:'dma', 5:'dma', 6:'dma',
                            7:'forward'}[mode])
 
@@ -407,10 +455,74 @@ class MstSequence(TileShellSequence):
         await self.idle(6)
 
 
+    async def copy_stop_cases(self):
+        # Both sides of a local copy stop together, whichever side starts it: a
+        # cancel, a flush, a read error on the parent or a write error on the
+        # worker. A clean copy afterwards shows that no side stayed stopped.
+        if not self.c.SUPPORT_LOCAL_COPY:
+            return
+        p = self.c.parameters
+
+        async def stopped(d, codes):
+            ident = pack(p, 'identity', d['identity'])
+            for _ in range(2000):
+                found = [c for c in self.completions if c['identity'] == ident]
+                if found:
+                    break
+                await self.cycle('wait_copy_stop')
+            assert len(found) == 1, (d, 'no completion')
+            result = found[0]['status'], found[0]['error_code']
+            assert result in codes, (result, d)
+            for kind in ('read', 'write'):
+                self.expected_requests[kind, ident].clear()
+            await self.idle(8)
+            assert number(self.last['o_mst_quiescent'])
+            await self.transfer(self.descriptor(2, count=3))
+
+        if self.c.SUPPORT_CANCELLATION:
+            for held in (1, 0):
+                for delay in (0, 1, 2, 3, 5, 8, 12, 17, 25):
+                    d = self.descriptor(2, count=10)
+                    ident = pack(p, 'identity', d['identity'])
+                    self.hold_responses = bool(held)
+                    await self.submit(d)
+                    await self.idle(delay)
+                    for _ in range(100):
+                        item = await self.cycle('cancel_copy', i_cancel_valid=1,
+                            i_cancel_identity=ident)
+                        if number(item.edges['core']['o_cancel_ready']):
+                            break
+                    await self.idle(delay % 4)
+                    self.hold_responses = False
+                    await stopped(d, {(2, 20)} if held else {(2, 20), (0, 0)})
+        for delay in (0, 3, 6, 11, 20):
+            d = self.descriptor(2, count=10)
+            self.hold_responses = bool(delay % 2)
+            await self.submit(d)
+            await self.idle(delay)
+            await self.cycle('flush_copy', i_flush=1)
+            self.hold_responses = False
+            await stopped(d, {(2, 20)})
+        for kind in ('read', 'write'):
+            for skip in (0, 1):
+                d = self.descriptor(2, count=10)
+                n = len(self.requests)
+                self.error_next = False if skip else kind
+                await self.submit(d)
+                if skip:
+                    for _ in range(200):
+                        if any(r[0] == kind for r in self.requests[n:]):
+                            break
+                        await self.cycle('copy_first_request')
+                    self.error_next = kind
+                await stopped(d, {(1, 17), (0, 0)} if skip else {(1, 17)})
+                self.error_next = False
+        self.coverage.hit('copy_stop')
+
     async def extra_cases(self):
         p, a = self.c.parameters, self.c.aliases
         for change, code in ((('identity', 'owner', 4), 2),
-                             (('mode', 'address_mode', 3), 3),
+                             (('mode', 'address_mode', 7), 3),
                              (('control', 'inner_count', 0), 5),
                              (('source', 'region_generation', 0), 10)):
             d = self.descriptor(count=1)
@@ -426,7 +538,11 @@ class MstSequence(TileShellSequence):
             'endpoint' if n in ('source', 'destination') else n, v) for n, v in d.items()}
         ports['i_descriptor_format'] = 'x' * a['FOW']
         before = len(self.rejections)
-        await self.cycle('unknown_descriptor', i_descriptor_valid=1, **ports)
+        # Admission takes a second cycle, so hold the descriptor until it is taken.
+        for _ in range(8):
+            item = await self.cycle('unknown_descriptor', i_descriptor_valid=1, **ports)
+            if number(item.edges['core']['o_descriptor_ready']):
+                break
         await self.idle(3)
         assert self.rejections[before:] == [(pack(p, 'identity', d['identity']), 1)]
         self.coverage.hit('unknown_descriptor')
@@ -598,8 +714,11 @@ class MstSequence(TileShellSequence):
         self.coverage.hit('terminate_drain')
         assert not number((await self.runtime(1))['o_runtime_response_error'])
         await self.idle(8)
+        # Spec 6.11.2 DMA event counters need DMA traffic in this reset epoch.
+        for mode in (3, 4):
+            await self.transfer(self.descriptor(mode))
         # The public debug path snapshots lifetime counters under shell ownership.
-        for address in (0x80, 0x82, 0x83, 0x90, 0x91, 0xa0):
+        for address in (0x80, 0x82, 0x83, 0x90, 0x91, 0x93, 0x94, 0xa0):
             for _ in range(100):
                 item = await self.cycle('counter', i_debug_request_valid=1,
                     i_debug_request_address=address, i_debug_request_owner_id=5)
@@ -607,13 +726,187 @@ class MstSequence(TileShellSequence):
                     break
             assert number(self.last['o_debug_response_valid'])
             assert not number(self.last['o_debug_response_error'])
+            if not self.c.parameters.get('SUPPORT_PERFORMANCE_COUNTERS', 1):
+                # Without counters the public debug path answers zero.
+                assert number(self.last['o_debug_response_read_data']) == 0
+                self.coverage.hit('dma_counters')
+                await self.idle(2)
+                continue
             assert number(self.last['o_debug_response_read_data']) > 0
             if address in (0x90, 0x91):
                 field = 'bytes_read' if address == 0x90 else 'bytes_written'
                 expected = min(0xffffffff, sum(c[field] for c in self.completions))
                 assert number(self.last['o_debug_response_read_data']) == expected, field
+            if address in (0x93, 0x94):
+                expected = self.dma_beats['in' if address == 0x93 else 'out']
+                assert number(self.last['o_debug_response_read_data']) == expected, address
+                self.coverage.hit('dma_counters')
             await self.idle(2)
         self.coverage.hit('counters')
+
+    async def feed_many(self, streams):
+        """Drive several source streams at once: [(descriptor, values), ...]."""
+        a, p = self.c.aliases, self.c.parameters
+        queues = []
+        for d, values in streams:
+            group = 'dma' if d['source']['space'] == 3 else 'data'
+            queues.append((group, d['source']['channel'],
+                           deque(stream_beats(p, d, values, source=True))))
+        for _ in range(4000):
+            if not any(q for _, _, q in queues):
+                return
+            ports = {}
+            for group, channel, q in queues:
+                if q:
+                    data, metadata = q[0]
+                    key = 'data' if group == 'dma' else 'payload'
+                    ports[f'i_{group}_in_valid'] = ports.get(f'i_{group}_in_valid', 0) | 1 << channel
+                    ports[f'i_{group}_in_{key}'] = ports.get(f'i_{group}_in_{key}', 0) | \
+                        data << (channel * a['D'])
+                    ports[f'i_{group}_in_metadata'] = ports.get(f'i_{group}_in_metadata', 0) | \
+                        metadata << (channel * a['M'])
+            item = await self.cycle('feed_many', **ports)
+            for group, channel, q in queues:
+                if q and number(item.edges['core'][f'o_{group}_in_ready']) >> channel & 1:
+                    q.popleft()
+        raise AssertionError('Sources stalled')
+
+    async def atomic_cases(self):
+        """Spec 10.16.5 atomic update on memory-destination stores."""
+        a = self.c.aliases
+        size = min(1, a['LOG'], (a['MY']).bit_length() - 1,
+                   (self.c.MAX_ELEMENT_BYTES).bit_length() - 1)
+        if not self.c.SUPPORT_ATOMICS:
+            d = self.descriptor(1, count=2, source_log2=size)
+            d['format']['atomic_op'] = 1
+            await self.submit(d, error=3)
+            return
+        for op in range(1, 7):
+            d = self.descriptor(1, count=4, destination=1300 + 16 * op, source_log2=size)
+            d['format'].update(atomic_op=op, signed_mode=op % 2)
+            await self.transfer(d)
+        # Lanes combine independently; a DMA ingress store is atomic too.
+        if a['LOG'] >= 1 and a['MY'] >= 2 and self.c.MAX_ELEMENT_BYTES >= 2:
+            d = self.descriptor(5, count=3, destination=1420, source_log2=0, lane_log2=1)
+            d['format']['atomic_op'] = 1
+            await self.transfer(d)
+        if self.c.SUPPORT_SCATTER:
+            # Scatter-add with repeated indices builds a histogram in place.
+            entries = (2, 0, 2, 2, 1, 0)
+            self.mem[2240:2240 + len(entries)] = bytes(entries)
+            d = self.descriptor(1, count=len(entries), destination=1440, source_log2=size)
+            d['mode'].update(address_mode=5, index_log2=0)
+            d['destination'].update(inner_stride=1 << size, outer_stride=8 << size,
+                                    index_base=2240)
+            d['format']['atomic_op'] = 1
+            await self.transfer(d, values=[1] * len(entries))
+            self.coverage.hit('scatter_add')
+        # Two channels adding into the same words never lose an update.
+        if a['NS'] >= 2:
+            ds = []
+            for k, mode in enumerate((1, 5)):
+                d = self.descriptor(mode, count=4, destination=1480, source_log2=size)
+                d['mode']['store_channel'] = k
+                d['format']['atomic_op'] = 1
+                ds.append(d)
+            n = 1 << size
+            start = [int.from_bytes(self.mem[1480 + n * k:1480 + n * (k + 1)], 'little')
+                     for k in range(4)]
+            values = [[self.rng.getrandbits(8 * n) for _ in range(4)] for _ in ds]
+            for d in ds:
+                await self.submit(d)
+            await self.feed_many(list(zip(ds, values)))
+            for d in ds:
+                await self.finish(d)
+            for k in range(4):
+                total = (start[k] + values[0][k] + values[1][k]) & ((1 << (8 * n)) - 1)
+                assert int.from_bytes(self.mem[1480 + n * k:1480 + n * (k + 1)], 'little') == total
+            self.coverage.hit('atomic_contention')
+        # Reserved ops, loads, byte swaps, misaligned and oversized positions
+        # are rejected before any traffic.
+        cases = [(dict(atomic_op=7), 1, 1300, 3), (dict(atomic_op=1), 0, 1300, 3)]
+        if self.c.SUPPORT_ELEMENT_CONVERSION:
+            cases.append((dict(atomic_op=1, byte_swap=1), 1, 1300, 14))
+        if size:
+            cases.append((dict(atomic_op=1), 1, 1301, 7))
+        for fmt, mode, base, code in cases:
+            d = self.descriptor(mode, count=2, source=base, destination=base, source_log2=size)
+            d['format'].update(fmt)
+            await self.submit(d, error=code)
+        if self.c.MAX_ELEMENT_BYTES > a['MY'] and a['LOG'] >= a['MY'].bit_length():
+            d = self.descriptor(1, count=1, source_log2=a['MY'].bit_length())
+            d['format']['atomic_op'] = 1
+            await self.submit(d, error=6)
+        self.coverage.hit('atomic')
+
+    async def multicast_cases(self):
+        """Spec 9.15 memory-stream multicast to several tile stream outputs."""
+        a = self.c.aliases
+        if not self.c.SUPPORT_MULTICAST:
+            d = self.descriptor(0, count=2)
+            d['control']['multicast_mask'] = 1
+            await self.submit(d, error=4)
+            return
+        every = (1 << a['NO']) - 1
+        for mode in (0, 7):
+            d = self.descriptor(mode, count=4, source=300)
+            d['control']['multicast_mask'] = every
+            await self.transfer(d)
+        if a['NO'] >= 2:
+            d = self.descriptor(0, count=3, source=300)
+            d['destination']['channel'] = 1
+            d['control']['multicast_mask'] = 2
+            await self.transfer(d)
+            # Backpressure on one output holds every copy. The count exceeds what a
+            # stalled shell output holds (a single-entry buffer keeps two items).
+            self.base['i_data_out_ready'] = 1
+            d = self.descriptor(0, count=max(2, self.c.OUTPUT_BUFFER_DEPTH) + 1, source=300)
+            d['control']['multicast_mask'] = every
+            await self.submit(d)
+            await self.idle(30)
+            assert not any(c['identity'] == pack(self.c.parameters, 'identity', d['identity'])
+                           for c in self.completions)
+            self.base['i_data_out_ready'] = every
+            await self.finish(d)
+        # A mask without the primary output, beyond the outputs or on a
+        # memory destination is a channel error.
+        for mode, mask, channel, code in ((0, 2, 0, 4), (0, 1 << a['NO'], 0, 4), (1, 1, 0, 4)):
+            if mask == 2 and a['NO'] < 2:
+                continue
+            d = self.descriptor(mode, count=2, source=300)
+            d['destination']['channel'] = channel
+            d['control']['multicast_mask'] = mask
+            await self.submit(d, error=code)
+        self.coverage.hit('multicast')
+
+    async def proxy_cases(self):
+        """Spec 10.11 direct memory proxy: space 5 on the last memory client."""
+        a, p = self.c.aliases, self.c.parameters
+        if not self.c.SUPPORT_DIRECT_MEMORY_PROXY:
+            d = self.descriptor(0, count=2)
+            d['source']['space'] = 5
+            await self.submit(d, error=3)
+            return
+        proxy = a['NM'] - 1
+        r = dict(valid=1, generation=1, space=5, base=0, limit=len(self.mem), owner=5,
+                 kernel=3, allocation=1, read_enable=1, write_enable=1, dma_enable=1,
+                 channel_mask=(1 << (1 << a['CH'])) - 1, buffer_mask=(1 << a['NB']) - 1)
+        await self.management('region', 1, pack(p, 'region', r))
+        for mode in (0, 1, 6):
+            d = self.descriptor(mode, count=3, source=400, destination=1600)
+            side = 'destination' if mode == 1 else 'source'
+            d[side].update(space=5, channel=proxy, region_id=1)
+            await self.transfer(d)
+        assert any(kind == 'read' for kind, *_ in self.requests)
+        # The proxy port serves only the proxy space, and the proxy space only
+        # the proxy port.
+        for space, channel, region in ((5, 0, 1), (0, proxy, 0)):
+            if space == 5 and proxy == 0:
+                continue
+            d = self.descriptor(0, count=2, source=400)
+            d['source'].update(space=space, channel=channel, region_id=region)
+            await self.submit(d, error=3)
+        self.coverage.hit('memory_proxy')
 
     async def body(self):
         await self.setup()
@@ -648,6 +941,21 @@ class MstSequence(TileShellSequence):
                     d['format'].update(signed_mode=signed, saturate=saturation, reverse=1)
                     await self.transfer(d)
             self.coverage.hit('conversion')
+            # Spec 7.6.3 endianness conversion: byte_swap reverses the bytes of
+            # each destination element, on loads, stores and stream forwarding.
+            wide = min(2, self.c.aliases['LOG'], self.c.MAX_ELEMENT_BYTES.bit_length() - 1)
+            for mode, extra in ((0, dict(source=320)), (1, dict(destination=1200)), (7, {})):
+                d = self.descriptor(mode, count=3, source_log2=wide, **extra)
+                d['format']['byte_swap'] = 1
+                await self.transfer(d)
+            d = self.descriptor(7, source_log2=0, destination_log2=min(1, wide))
+            d['format'].update(byte_swap=1, signed_mode=1)
+            await self.transfer(d)
+            self.coverage.hit('byte_swap')
+        else:
+            d = self.descriptor(7)
+            d['format']['byte_swap'] = 1
+            await self.submit(d, error=14)
         if self.c.SUPPORT_2D:
             d = self.descriptor(0, count=3, source=256)
             d['mode']['address_mode'] = 2
@@ -655,6 +963,102 @@ class MstSequence(TileShellSequence):
             d['control']['outer_count'] = 2
             await self.transfer(d)
             self.coverage.hit('two_dimensional')
+        if self.c.SUPPORT_3D:
+            # Spec 10.8.2 3D transfers: planes repeat the rectangle at
+            # plane_stride, forward on a load and backward on a store.
+            d = self.descriptor(0, count=2, source=256)
+            d['mode']['address_mode'] = 3
+            d['source'].update(inner_stride=1, outer_stride=8, plane_stride=32)
+            d['control'].update(outer_count=2, plane_count=3)
+            await self.transfer(d)
+            d = self.descriptor(1, count=3, destination=1100)
+            d['mode']['address_mode'] = 3
+            d['destination'].update(inner_stride=2, outer_stride=-16, plane_stride=-40)
+            d['control'].update(outer_count=2, plane_count=2)
+            await self.transfer(d)
+            # Zero planes, planes outside 3D mode and planes that leave the
+            # region are rejected before any traffic.
+            for mode, planes_, stride, code in ((3, 0, 32, 5), (2, 2, 32, 5), (3, 2, -1024, 8)):
+                d = self.descriptor(0, count=2, source=256)
+                d['mode']['address_mode'] = mode
+                d['source'].update(inner_stride=1, outer_stride=8, plane_stride=stride)
+                d['control'].update(outer_count=2, plane_count=planes_)
+                await self.submit(d, error=code)
+            self.coverage.hit('three_dimensional')
+        if self.c.SUPPORT_GATHER or self.c.SUPPORT_SCATTER:
+            # Spec 10.8.3 gather/scatter: element k sits at base + index[k] *
+            # inner_stride inside the outer_stride byte window. The index table
+            # lives in scratchpad and each entry is read before its element.
+            size = min(1, self.c.aliases['LOG'])
+            step, window = 1 << size, 32 << size
+            wide = int(self.c.aliases['MY'] > 1)
+
+            def table(address, width, entries):
+                for k, value in enumerate(entries):
+                    self.mem[address + k * width:address + (k + 1) * width] = \
+                        value.to_bytes(width, 'little')
+
+            def indexed(mode, *, count, base, index_base, index_log2, window=window):
+                d = self.descriptor(mode, count=count, source=base, destination=base,
+                                    source_log2=size)
+                d['mode'].update(address_mode=5, index_log2=index_log2)
+                side = 'source' if mode == 0 else 'destination'
+                d[side].update(inner_stride=step, outer_stride=window, index_base=index_base)
+                return d
+            if self.c.SUPPORT_GATHER:
+                table(2048, 1 << wide, (5, 0, 31, 7, 2))
+                await self.transfer(indexed(0, count=5, base=256, index_base=2048,
+                                            index_log2=wide))
+            if self.c.SUPPORT_SCATTER:
+                table(2112, 1, (4, 1, 6))
+                await self.transfer(indexed(1, count=3, base=1104, index_base=2112, index_log2=0))
+            mode = 0 if self.c.SUPPORT_GATHER else 1
+            # A window smaller than one element, a misaligned table and a local
+            # copy are rejected before traffic; an index outside the window
+            # stops the command with a bounds error after its index read.
+            for extra, code in ((dict(window=0), 3), (dict(index_base=2049), 7)):
+                if 'index_base' in extra and not wide:
+                    continue
+                args = dict(dict(count=2, base=256, index_base=2048, index_log2=wide), **extra)
+                await self.submit(indexed(mode, **args), error=code)
+            d = self.descriptor(2, count=2, source=256, destination=1200, source_log2=size)
+            d['mode'].update(address_mode=5, index_log2=wide)
+            for side in ('source', 'destination'):
+                d[side].update(inner_stride=step, outer_stride=window, index_base=2048)
+            await self.submit(d, error=3)
+            table(2176, 1, (32,))
+            d = indexed(mode, count=1, base=256, index_base=2176, index_log2=0)
+            await self.submit(d)
+            await self.finish(d, status=1, code=8)
+            self.coverage.hit('gather' if self.c.SUPPORT_GATHER else 'scatter')
+            if self.c.SUPPORT_GATHER and self.c.SUPPORT_SCATTER:
+                self.coverage.hit('scatter')
+        if self.c.SUPPORT_CIRCULAR:
+            # Spec 7.6.1 ring buffers: the head starts near the end of the window
+            # and wraps forward on a load and backward on a store; a bad window
+            # or a misaligned head is rejected before any traffic.
+            size = min(1, self.c.aliases['LOG'])
+            d = self.descriptor(0, count=6, source=268, source_log2=size)
+            d['mode']['address_mode'] = 4
+            d['source'].update(inner_stride=1 << size, outer_stride=16)
+            await self.transfer(d)
+            d = self.descriptor(1, count=5, destination=1028, source_log2=size)
+            d['mode']['address_mode'] = 4
+            d['destination'].update(inner_stride=-(1 << size), outer_stride=8 << size)
+            await self.transfer(d)
+            for field, value, code in (('outer_stride', 12, 3), ('outer_stride', 0, 3),
+                                       ('base', 269, 7)):
+                if field == 'base' and not size:
+                    continue
+                d = self.descriptor(0, count=2, source=264, source_log2=size)
+                d['mode']['address_mode'] = 4
+                d['source'].update(inner_stride=1 << size, outer_stride=16)
+                d['source'][field] = value
+                await self.submit(d, error=code)
+            self.coverage.hit('circular')
+        await self.atomic_cases()
+        await self.multicast_cases()
+        await self.proxy_cases()
         # A held terminal record retains its immutable identity and duplicate key.
         self.base['i_completion_ready'] = 0
         d = self.descriptor(count=1)
@@ -693,6 +1097,7 @@ class MstSequence(TileShellSequence):
             self.hold_responses = False
             await self.finish(d, status=2, code=20)
             self.coverage.hit('cancel')
+        await self.copy_stop_cases()
         await self.extra_cases()
         for _ in range(self.c.random_cycles):
             mode = self.rng.randrange(8)
@@ -709,6 +1114,15 @@ class MstSequence(TileShellSequence):
         assert not any(self.pending.values())
         automatic = self.descriptor(count=1)
         await self.setup(automatic=automatic, terminal=1)
+        automatic['identity'].update(version=number(self.last['o_status_context_version']),
+                                     epoch=number(self.last['o_execution_epoch']))
+        await self.finish(automatic)
+        await self.idle(20)
+        assert number(self.last['o_status_execution_state']) == 11
+        # Context schema 1 (the layout before the 3D and indexed fields) is
+        # still accepted: its automatic descriptor upgrades with zero fields.
+        automatic = self.descriptor(count=2)
+        await self.setup(automatic=automatic, terminal=1, legacy=True)
         automatic['identity'].update(version=number(self.last['o_status_context_version']),
                                      epoch=number(self.last['o_execution_epoch']))
         await self.finish(automatic)

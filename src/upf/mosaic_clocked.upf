@@ -1,0 +1,53 @@
+# =============================================================
+# mosaic_clocked.upf
+# MOSAIC Baseline RTL and Balanced LP power intent (IEEE 1801-2013, UPF 2.1)
+# =============================================================
+# Spec 11.21: the initial profiles use clock gating, operand isolation,
+# write suppression, lane and precision gating, and idle detection. All of
+# them are implemented in RTL (clock_gate, operand_isolation, write_gate,
+# lane_mask and the per-tile body clock enables), so this intent has one
+# always-on domain and no switch, isolation, retention or level-shifter
+# strategy. It applies to any MOSAIC top: system, array, cluster or a tile
+# (including CPT and tiles elaborated without SUPPORT_POWER_OFF and
+# SUPPORT_RETENTION).
+#
+# The generated cluster, array and system tie the tile power hooks
+# (i_body_power_good=1, i_body_isolation_ack=0) and array_control rejects
+# ARRAY_POWER_REQUEST, so this is the only profile those tops support today.
+#
+# Inputs, as Tcl or environment variables:
+#   MOSAIC_VDD_NOMINAL  nominal supply in volts (default 0.70, ASAP7 TT).
+# =============================================================
+
+upf_version 2.1
+
+# A Tcl variable set before load_upf wins; otherwise the environment
+# variable of the same name (exported by make synth/power-report); otherwise
+# the default.
+proc mosaic_upf_input {name default} {
+    upvar 1 $name value
+    if {[info exists value]} { return }
+    if {[info exists ::env($name)] && $::env($name) ne ""} {
+        set value $::env($name)
+    } else {
+        set value $default
+    }
+}
+mosaic_upf_input MOSAIC_VDD_NOMINAL 0.70
+
+create_supply_port VDD -direction in
+create_supply_port VSS -direction in
+create_supply_net VDD
+create_supply_net VSS
+connect_supply_net VDD -ports VDD
+connect_supply_net VSS -ports VSS
+
+create_supply_set SS_AON -function {power VDD} -function {ground VSS}
+
+create_power_domain PD_TOP -include_scope -supply {primary SS_AON}
+
+add_port_state VDD -state [list ON $MOSAIC_VDD_NOMINAL]
+add_port_state VSS -state {GND 0.0}
+
+create_pst PST_TOP -supplies {VDD VSS}
+add_pst_state TOP_ON -pst PST_TOP -state {ON GND}

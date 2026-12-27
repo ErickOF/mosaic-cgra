@@ -17,6 +17,7 @@ class FifoCoverage(CoverageCollector):
         self.max_input_stall = self.max_output_stall = self.max_stream = 0
         self.full_replacements = 0
         self.between_edge_resets = 0
+        self.flushes, self.passes, self.faults = set(), 0, 0
 
     def record(self, event, ports, count_after):
         count, push, pop = event['count'], event['push'], event['pop']
@@ -24,8 +25,12 @@ class FifoCoverage(CoverageCollector):
         self.handshakes.add((count, push, pop))
         self.interface_cross.add((count, int(ports['i_valid']), int(ports['i_ready'])))
         self.wraps.add((event['read_wrap'], event['write_wrap']))
-        self.accepted += push
-        self.consumed += pop
+        if event['flushed'] is not None:
+            self.flushes.add(event['flushed'])
+            self.discarded += event['flushed']
+        self.passes += event['passed']
+        self.accepted += push + event['passed']
+        self.consumed += pop + event['passed']
         self.full_replacements += int(count == self.config.depth and push and pop)
         self.transitions_seen.add((count, count_after))
         for attribute, condition in (('input_stall', ports['i_valid'] == '1' and not push),
@@ -34,7 +39,7 @@ class FifoCoverage(CoverageCollector):
             value = getattr(self, attribute) + 1 if condition else 0
             setattr(self, attribute, value)
             setattr(self, 'max_' + attribute, max(getattr(self, 'max_' + attribute), value))
-        for word, hits in ((ports['i_data'] if push else '', self.unknown_accepted),
+        for word, hits in ((ports['i_data'] if push or event['passed'] else '', self.unknown_accepted),
                            (event['consumed'] or '', self.unknown_consumed)):
             hits.update((state, bit) for bit, state in enumerate(reversed(word)) if state in 'xz')
 
@@ -60,6 +65,9 @@ class FifoCoverage(CoverageCollector):
             every_unknown_data_bit_returned=all_unknowns <= self.unknown_consumed,
             randomized_campaign=self.random_transactions == config.random_cycles,
             accepted_item_conservation=self.accepted == self.consumed + self.discarded,
+            flush_every_occupancy=self.flushes == set(range(depth + 1)),
+            fall_through_passes=self.passes >= 16 if config.fall_through else self.passes == 0,
+            pointer_integrity_error=self.faults >= 1 if depth > 1 else True,
             all_sample_stages=all(self.observations[stage] > 0 for stage in ('pre', 'post', 'held')))
         return dict(status='PASS' if all(goals.values()) else 'FAIL', parameters=config.parameters, seed=config.seed,
                     random_transactions=self.random_transactions, accepted=self.accepted, consumed=self.consumed,

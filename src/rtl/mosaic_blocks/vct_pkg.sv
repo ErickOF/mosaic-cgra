@@ -9,7 +9,9 @@ package vct_pkg;
         VCT_DOT = 2,
         VCT_BROADCAST = 3,
         VCT_EXTRACT = 4,
-        VCT_PASS = 5
+        VCT_PASS = 5,
+        VCT_EXTENSION = 6,
+        VCT_REQUANT = 7
     } vct_fu_t;
 
     typedef enum logic [2:0] {

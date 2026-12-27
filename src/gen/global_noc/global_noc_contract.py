@@ -56,7 +56,8 @@ DEFAULTS = {'NOC_X': 2,
  'ENABLE_COUNTERS': 1,
  'ENABLE_TRACE': 0,
  'ASYNC_ENDPOINT_MASK': 0,
- 'ASYNC_RESET': 0}
+ 'ASYNC_RESET': 0,
+ 'STUCK_LINK_CYCLES': 0}
 ALIASES = {'NN': 'NUM_ROUTERS',
  'NE': 'NUM_ENDPOINTS',
  'D': 'FLIT_DATA_WIDTH',
@@ -161,6 +162,7 @@ PORTS = {'i_noc_clk': ('Input', '1'),
  'o_endpoint_rx_vc_occupancy': ('Output', 'NE*V*VO'),
  'o_endpoint_rx_queue_occupancy': ('Output', 'NE*RX*RO'),
  'o_fault_mask': ('Output', 'NN*5'),
+ 'o_link_stuck': ('Output', 'NN*5'),
  'o_error': ('Output', '1'),
  'o_error_code': ('Output', '8'),
  'o_fatal_error': ('Output', '1'),
@@ -283,6 +285,9 @@ def signature(p):
     for key in keys:
         value = ((value << 7) | (value >> 57)) & ((1 << 64) - 1)
         value ^= p[key]
+    if p.get('STUCK_LINK_CYCLES', 0):
+        value = ((value << 7) | (value >> 57)) & ((1 << 64) - 1)
+        value ^= p['STUCK_LINK_CYCLES']
     return value
 
 
@@ -346,6 +351,7 @@ def validate(p):
     for key in ('FLOW_CONTROL','ROUTING_ALGORITHM','ENABLE_QOS','ENABLE_LINK_PARITY',
                 'ENABLE_FAULT_MASKS','ENABLE_COUNTERS'):
         if p[key] not in (0,1):raise ValueError(f'Unsupported {key}')
+    if not 0<=p['STUCK_LINK_CYCLES']<=65535:raise ValueError('Unsupported STUCK_LINK_CYCLES')
     for key in ('LINK_PIPELINE_STAGES','CREDIT_RETURN_PIPELINE_STAGES'):
         if not 0<=p[key]<=4:raise ValueError(f'Unsupported {key}')
     if p['NOC_PROFILE'] not in (0,1,2) or p['BUFFER_PROTECTION'] not in (0,1,2):

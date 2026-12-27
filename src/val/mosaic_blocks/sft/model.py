@@ -7,6 +7,25 @@ from polynomial_unit.model import rounded, signed, clamp
 from reciprocal_unit.model import evaluate as reciprocal
 from rsqrt_unit.model import evaluate as rsqrt
 from exp_unit.model import predict as exponential
+from float_convert.model import to_fixed, to_float
+from sft_function_unit.model import evaluate as elementary
+from sft_softmax_unit.model import Softmax
+
+# Spec 7.8.1 conversion codes: 1 FP16 (5/10), 2 BF16 (8/7).
+FLOATS = {1: (5, 10), 2: (8, 7)}
+# Reference least-squares fits of sin(pi/2 * u) on [0, 1] by polynomial degree,
+# for programming a spec 7.5.7 sine/cosine bank (max error 2.3e-4 at degree 4).
+SINE_FITS = {1: (0.114735, 1.043633), 2: (-0.024285, 1.878169, -0.834537),
+             3: (-0.002252, 1.613446, -0.172564, -0.441315),
+             4: (0.000232, 1.563656, 0.051623, -0.790108, 0.174396)}
+
+
+def sine_coefficients(p):
+    """Quantized reference sine bank for the profile's polynomial geometry."""
+    degree = min(4, p['POLY_MAX_DEGREE'])
+    top = (1 << (p['POLY_COEFFICIENT_WIDTH'] - 1)) - 1
+    fit = [max(-top, min(top, round(x * (1 << p['INPUT_FRAC_BITS'])))) for x in SINE_FITS[degree]]
+    return degree, fit + [0] * (p['POLY_MAX_DEGREE'] + 1 - len(fit))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "gen/sft"))
 from contract import FIELDS
@@ -55,8 +74,8 @@ def pack(p, c):
 
 
 def required(c):
-    need_a = not (c['operation'] == 0 and c['opcode'] == 17) and not (c['operation'] == 9 and c['opcode'] in (0, 3))
-    need_b = c['operation'] == 1 or (c['operation'] == 0 and c['opcode'] not in (5, 16, 20))
+    need_a = not (c['operation'] == 15 and c['opcode'] == 3) and not (c['operation'] == 0 and c['opcode'] == 17) and not (c['operation'] == 9 and c['opcode'] in (0, 3))
+    need_b = c['operation'] in (1, 12) or (c['operation'] == 15 and c['opcode'] != 3) or (c['operation'] == 0 and c['opcode'] not in (5, 16, 20))
     return sorted({source for source, used in ((c['source_a'], need_a), (c['source_b'], need_b))
                    if used and source < 2})
 
@@ -93,6 +112,8 @@ class Architecture:
         self.accumulator = None
         self.previous = None
         self.reductions = {}
+        self.softmax = Softmax(self.p['INPUT_WIDTH'], self.p['INPUT_FRAC_BITS'],
+                               self.p['OUTPUT_WIDTH'], self.p['OUTPUT_FRAC_BITS'])
 
     def source(self, source, inputs, c):
         if source < 2:
@@ -107,16 +128,61 @@ class Architecture:
             return self.previous
         return c['immediate'] if source == 6 else 0
 
+    def native_operand(self, c, a):
+        """Spec 7.8.1 input conversion, then spec 7.5.7 phase reduction."""
+        p = self.p
+        width, fraction = p['INPUT_WIDTH'], p['INPUT_FRAC_BITS']
+        x = a & ((1 << width) - 1)
+        conversion, nan, negate = 0, False, False
+        if c.get('input_float'):
+            e, m = FLOATS[c['input_float']]
+            x, inexact, saturated, nan = to_fixed(a & 0xffff, exp_width=e, mantissa_width=m,
+                fixed_width=width, fraction_width=fraction, nearest=c['rounding'])
+            conversion = int(inexact) << 10 | int(saturated) << 11
+        if c.get('trig'):
+            quarter = fraction - 2
+            quadrant = ((x >> quarter) + (c['trig'] == 2)) & 3
+            reduced = x & ((1 << quarter) - 1)
+            if quadrant & 1:
+                reduced = (1 << quarter) - reduced
+            x = reduced << 2
+            negate = bool(quadrant & 2)
+        return x, conversion, nan, negate
+
+    def native_result(self, c, op, value, flags, negate, nan):
+        """Quadrant sign, spec 7.8.1 output conversion and NaN error results."""
+        p = self.p
+        width, fraction = p['OUTPUT_WIDTH'], p['OUTPUT_FRAC_BITS']
+        if nan:
+            return 0, 0x1001
+        if negate:
+            if value == -(1 << (width - 1)):
+                value, flags = (1 << (width - 1)) - 1, flags | 8
+            else:
+                value = -value
+        if c.get('output_float') and not (op == 2 and c['range_error'] and flags & 0xc0):
+            e, m = FLOATS[c['output_float']]
+            value, inexact, overflow = to_float(value, exp_width=e, mantissa_width=m,
+                fixed_width=width, fraction_width=fraction,
+                signed=c['signed_data'] or op == 3, nearest=c['rounding'],
+                saturate=c['saturate'])
+            flags |= int(inexact) << 13 | int(overflow) << 14
+        return value, flags
+
     def evaluate(self, c, inputs, predicate, metadata):
         p, d, op = self.p, self.p['SHELL_DATA_WIDTH'], c['operation']
         mask = (1 << d) - 1
         if not predicate:
             return dict(data=0, flags=512, count=0, empty=False, suppress=not c['false_token'])
-        a = self.source(c['source_a'], inputs, c) if not (op == 0 and c['opcode'] == 17) and not (op == 9 and c['opcode'] in (0, 3)) else 0
-        b = self.source(c['source_b'], inputs, c) if op == 1 or op == 0 and c['opcode'] not in (5, 16, 20) else 0
+        a = self.source(c['source_a'], inputs, c) if not (op == 0 and c['opcode'] == 17) and not (op == 9 and c['opcode'] in (0, 3)) and not (op == 15 and c['opcode'] == 3) else 0
+        b = self.source(c['source_b'], inputs, c) if op in (1, 12) or op == 15 and c['opcode'] != 3 or op == 0 and c['opcode'] not in (5, 16, 20) else 0
         av, bv = (signed(a, d), signed(b, d)) if c['signed_data'] else (a, b)
         value = flags = count = 0
         empty = suppress = False
+        negate = nan = False
+        conversion = 0
+        if op in (3, 4, 5, 6):
+            a, conversion, nan, negate = self.native_operand(c, a)
         if op == 0:
             code = c['opcode']
             shift = min(b,d)
@@ -182,6 +248,18 @@ class Architecture:
             flags = sum(int(result.get(key,0)) << bit for key,bit in (
                 ('error',0),('overflow',1),('underflow',2),('saturated',3),('rounded',4),
                 ('approximate',5),('divide_by_zero' if op==4 else 'zero_input',6)))
+        elif 10 <= op <= 14:
+            wi, fi = p['INPUT_WIDTH'], p['INPUT_FRAC_BITS']
+            value, result = elementary(op - 10, a & ((1 << wi)-1), b & ((1 << wi)-1), wi, fi,
+                p['OUTPUT_WIDTH'], p['OUTPUT_FRAC_BITS'], base=c['opcode'], signed_input=1)
+            value = signed(value, p['OUTPUT_WIDTH'])
+            flags = int(result.get('invalid', 0)) | int(result.get('saturated', 0)) << 1 | \
+                int(result.get('zero', 0)) << 2
+        elif op == 15:
+            wi = p['INPUT_WIDTH']
+            word, result = self.softmax.request(c['opcode'], a & ((1 << wi)-1), b & ((1 << wi)-1))
+            value = signed(word, p['OUTPUT_WIDTH'])
+            flags = result['invalid'] | result['saturated'] << 1 | result['zero'] << 2
         elif op == 7:
             phase = metadata >> 32 & 7 if c['dynamic_phase'] else c['phase']
             elements = [(a >> (lane*p['REDUCTION_ELEMENT_WIDTH'])) & ((1 << p['REDUCTION_ELEMENT_WIDTH'])-1)
@@ -224,6 +302,8 @@ class Architecture:
                 overflow=value<lo or value>hi
                 flags=int(overflow and c['signed_data'])<<1 | int(overflow and c['saturate'])<<3
                 if c['saturate']:value=min(hi,max(lo,value))
+        if op in (2, 3, 4, 5, 6):
+            value, flags = self.native_result(c, op, value, flags | conversion, negate, nan)
         value &= mask
         if not flags&1:
             self.previous=value

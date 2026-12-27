@@ -417,19 +417,19 @@
   ],
   "i_mst_descriptor_mode": [
     "input",
-    8
+    10
   ],
   "i_mst_descriptor_source": [
     "input",
-    146
+    210
   ],
   "i_mst_descriptor_destination": [
     "input",
-    146
+    210
   ],
   "i_mst_descriptor_format": [
     "input",
-    16
+    20
   ],
   "i_mst_descriptor_events": [
     "input",
@@ -437,7 +437,7 @@
   ],
   "i_mst_descriptor_control": [
     "input",
-    52
+    76
   ],
   "o_mst_rejection_code": [
     "output",

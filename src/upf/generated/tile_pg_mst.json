@@ -1,0 +1,974 @@
+{
+ "checks": [
+  {
+   "check": "two power domains",
+   "detail": [
+    "PD_BODY",
+    "PD_TILE"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "PD_TILE includes the tile scope",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "PD_BODY element is one instance",
+   "detail": "g_mst/u_body",
+   "status": "PASS"
+  },
+  {
+   "check": "u_shell sits next to the body",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_isolate is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_power_enable is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_save is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_body_restore is driven by u_shell (PD_TILE)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_power_good is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_isolation_ack is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_save_done is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_body_restore_done is a tile input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "switch control is o_body_power_enable",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_LOW uses o_body_isolate active high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_LOW clamps on the always-on side",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH uses o_body_isolate active high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH clamps on the always-on side",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element i_body_idle is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element i_body_safe_point is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element i_body_drain_done is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element o_mst_idle is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element o_mst_quiescent is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_BODY_HIGH element o_drain_done is a body output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "every body output has a clamp",
+   "detail": [],
+   "status": "PASS"
+  },
+  {
+   "check": "every body output drives a parent net",
+   "detail": [],
+   "status": "PASS"
+  },
+  {
+   "check": "retention strategy present only for retention tiles",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "retention save is o_body_save high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "retention restore is o_body_restore high",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "retention covers the whole body",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "power state table has TILE_ON and BODY_OFF",
+   "detail": [
+    "TILE_ON",
+    "BODY_OFF"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "every sequential element of the body is modelled",
+   "detail": [],
+   "status": "PASS"
+  }
+ ],
+ "domains": {
+  "PD_BODY": {
+   "elements": [
+    "g_mst/u_body"
+   ],
+   "state": "switchable",
+   "supply": "SS_BODY"
+  },
+  "PD_TILE": {
+   "elements": [
+    "."
+   ],
+   "state": "always_on",
+   "supply": "SS_AON"
+  }
+ },
+ "isolation": {
+  "acknowledgement": "i_body_isolation_ack",
+  "crossings": [
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_busy",
+    "port": "i_body_busy",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_completed",
+    "port": "i_body_completed",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_data_in_ready",
+    "port": "i_body_data_in_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_data_out_metadata",
+    "port": "i_body_data_out_metadata",
+    "strategy": "ISO_BODY_LOW",
+    "width": 512
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_data_out_payload",
+    "port": "i_body_data_out_payload",
+    "strategy": "ISO_BODY_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_data_out_valid",
+    "port": "i_body_data_out_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 1,
+    "net": "mst.g_mst.i_body_drain_done",
+    "port": "i_body_drain_done",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_error",
+    "port": "i_body_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_error_code",
+    "port": "i_body_error_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_event_in_ready",
+    "port": "i_body_event_in_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_event_out_payload",
+    "port": "i_body_event_out_payload",
+    "strategy": "ISO_BODY_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_event_out_valid",
+    "port": "i_body_event_out_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_fatal_error",
+    "port": "i_body_fatal_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "net": "mst.g_mst.i_body_idle",
+    "port": "i_body_idle",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_predicate_in_ready",
+    "port": "i_body_predicate_in_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_predicate_out_metadata",
+    "port": "i_body_predicate_out_metadata",
+    "strategy": "ISO_BODY_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_predicate_out_payload",
+    "port": "i_body_predicate_out_payload",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_predicate_out_valid",
+    "port": "i_body_predicate_out_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "net": "mst.g_mst.i_body_safe_point",
+    "port": "i_body_safe_point",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_stall_reasons",
+    "port": "i_body_stall_reasons",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_validate_context_id",
+    "port": "i_body_validate_context_id",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_validate_context_version",
+    "port": "i_body_validate_context_version",
+    "strategy": "ISO_BODY_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_validate_error_code",
+    "port": "i_body_validate_error_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_validate_legal",
+    "port": "i_body_validate_legal",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_validate_ready",
+    "port": "i_body_validate_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_validate_result_valid",
+    "port": "i_body_validate_result_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.i_body_wakeup_required",
+    "port": "i_body_wakeup_required",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_buffer_ready",
+    "port": "o_buffer_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_buffer_response_code",
+    "port": "o_buffer_response_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_buffer_response_error",
+    "port": "o_buffer_response_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_buffer_response_valid",
+    "port": "o_buffer_response_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_cancel_accepted",
+    "port": "o_cancel_accepted",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_cancel_not_found",
+    "port": "o_cancel_not_found",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_cancel_ready",
+    "port": "o_cancel_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_command_occupancy",
+    "port": "o_command_occupancy",
+    "strategy": "ISO_BODY_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_bytes_read",
+    "port": "o_completion_bytes_read",
+    "strategy": "ISO_BODY_LOW",
+    "width": 38
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_bytes_written",
+    "port": "o_completion_bytes_written",
+    "strategy": "ISO_BODY_LOW",
+    "width": 38
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_channel",
+    "port": "o_completion_channel",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_effects_unknown",
+    "port": "o_completion_effects_unknown",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_elements",
+    "port": "o_completion_elements",
+    "strategy": "ISO_BODY_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_error_code",
+    "port": "o_completion_error_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_identity",
+    "port": "o_completion_identity",
+    "strategy": "ISO_BODY_LOW",
+    "width": 138
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_overflow",
+    "port": "o_completion_overflow",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_partial",
+    "port": "o_completion_partial",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_saturated",
+    "port": "o_completion_saturated",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_status",
+    "port": "o_completion_status",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_completion_valid",
+    "port": "o_completion_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.body_counter_data",
+    "port": "o_counter_data",
+    "strategy": "ISO_BODY_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_descriptor_accepted",
+    "port": "o_descriptor_accepted",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_descriptor_ready",
+    "port": "o_descriptor_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_descriptor_rejected",
+    "port": "o_descriptor_rejected",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_dma_in_ready",
+    "port": "o_dma_in_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_dma_out_data",
+    "port": "o_dma_out_data",
+    "strategy": "ISO_BODY_LOW",
+    "width": 128
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_dma_out_metadata",
+    "port": "o_dma_out_metadata",
+    "strategy": "ISO_BODY_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_dma_out_valid",
+    "port": "o_dma_out_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "net": "mst.o_drain_done",
+    "port": "o_drain_done",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_event_rejected",
+    "port": "o_event_rejected",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_execution_epoch",
+    "port": "o_execution_epoch",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_flush_completed",
+    "port": "o_flush_completed",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_mst_error",
+    "port": "o_mst_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_mst_error_code",
+    "port": "o_mst_error_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_mst_fatal_error",
+    "port": "o_mst_fatal_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "net": "mst.o_mst_idle",
+    "port": "o_mst_idle",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "net": "mst.o_mst_quiescent",
+    "port": "o_mst_quiescent",
+    "strategy": "ISO_BODY_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_region_ready",
+    "port": "o_region_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_region_response_code",
+    "port": "o_region_response_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_region_response_error",
+    "port": "o_region_response_error",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_region_response_valid",
+    "port": "o_region_response_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_rejection_code",
+    "port": "o_rejection_code",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_rejection_identity",
+    "port": "o_rejection_identity",
+    "strategy": "ISO_BODY_LOW",
+    "width": 138
+   },
+   {
+    "clamp": 0,
+    "net": "mst.o_rejection_valid",
+    "port": "o_rejection_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_address",
+    "port": "o_scratchpad_read_address",
+    "strategy": "ISO_BODY_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_generation",
+    "port": "o_scratchpad_read_generation",
+    "strategy": "ISO_BODY_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_identity",
+    "port": "o_scratchpad_read_identity",
+    "strategy": "ISO_BODY_LOW",
+    "width": 138
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_priority",
+    "port": "o_scratchpad_read_priority",
+    "strategy": "ISO_BODY_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_region_id",
+    "port": "o_scratchpad_read_region_id",
+    "strategy": "ISO_BODY_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_response_ready",
+    "port": "o_scratchpad_read_response_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_size_log2",
+    "port": "o_scratchpad_read_size_log2",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_tag",
+    "port": "o_scratchpad_read_tag",
+    "strategy": "ISO_BODY_LOW",
+    "width": 81
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_read_valid",
+    "port": "o_scratchpad_read_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_address",
+    "port": "o_scratchpad_write_address",
+    "strategy": "ISO_BODY_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_data",
+    "port": "o_scratchpad_write_data",
+    "strategy": "ISO_BODY_LOW",
+    "width": 64
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_generation",
+    "port": "o_scratchpad_write_generation",
+    "strategy": "ISO_BODY_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_identity",
+    "port": "o_scratchpad_write_identity",
+    "strategy": "ISO_BODY_LOW",
+    "width": 138
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_priority",
+    "port": "o_scratchpad_write_priority",
+    "strategy": "ISO_BODY_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_region_id",
+    "port": "o_scratchpad_write_region_id",
+    "strategy": "ISO_BODY_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_response_ready",
+    "port": "o_scratchpad_write_response_ready",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_size_log2",
+    "port": "o_scratchpad_write_size_log2",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_strobe",
+    "port": "o_scratchpad_write_strobe",
+    "strategy": "ISO_BODY_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_tag",
+    "port": "o_scratchpad_write_tag",
+    "strategy": "ISO_BODY_LOW",
+    "width": 81
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.core_scratchpad_write_valid",
+    "port": "o_scratchpad_write_valid",
+    "strategy": "ISO_BODY_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "net": "mst.g_mst.o_shell_input_admit",
+    "port": "o_shell_input_admit",
+    "strategy": "ISO_BODY_LOW",
+    "width": 2
+   }
+  ],
+  "location": "parent",
+  "sense": "high",
+  "signal": "o_body_isolate"
+ },
+ "parameters": {
+  "ADDR_WIDTH": 32,
+  "ALLOCATION_GENERATION_WIDTH": 16,
+  "ARCH_VERSION_WIDTH": 16,
+  "ASYNC_DMA_CLOCK": 0,
+  "ASYNC_RESET": 0,
+  "ASYNC_SCRATCHPAD_CLOCK": 0,
+  "BUFFER_ID_WIDTH": 8,
+  "CANCEL_TIMEOUT_CYCLES": 4095,
+  "CAPABILITY_ID_WIDTH": 32,
+  "CHANNEL_TIMEOUT_CYCLES": 0,
+  "COMMAND_ID_WIDTH": 16,
+  "COMMAND_PROTECTION": 0,
+  "COMMAND_QUEUE_DEPTH": 4,
+  "COMPLETION_QUEUE_DEPTH": 4,
+  "CONFIG_ASYNC": 1,
+  "CONFIG_DATA_WIDTH": 64,
+  "CONFIG_QUEUE_DEPTH": 4,
+  "CONFIG_WORD_COUNT": 16,
+  "CONTEXT_CHECKSUM_WIDTH": 32,
+  "CONTEXT_DEPTH": 4,
+  "CONTEXT_PROTECTION": 0,
+  "CONTEXT_VERSION_WIDTH": 16,
+  "CONTROL_PROTECTION": 0,
+  "COUNT_WIDTH": 16,
+  "DATATYPE_WIDTH": 6,
+  "DATA_METADATA_WIDTH": 256,
+  "DESCRIPTOR_GENERATION_WIDTH": 16,
+  "ENABLE_LOAD": 1,
+  "ENABLE_STORE": 1,
+  "ERROR_CODE_WIDTH": 8,
+  "ERROR_DISABLE_THRESHOLD": 0,
+  "EVENT_INPUT_PORTS": 1,
+  "EVENT_OUTPUT_PORTS": 1,
+  "EVENT_QUEUE_DEPTH": 4,
+  "EVENT_WIDTH": 256,
+  "EXECUTION_EPOCH_WIDTH": 8,
+  "FIFO_PROTECTION": 0,
+  "INPUT_BUFFER_DEPTH": 1,
+  "INPUT_ELASTIC_MASK": 3,
+  "KERNEL_ID_WIDTH": 16,
+  "MAX_ELEMENT_BYTES": 16,
+  "MAX_OUTSTANDING_READS": 8,
+  "MAX_OUTSTANDING_WRITES": 8,
+  "MEMORY_DATA_WIDTH": 64,
+  "NUM_BUFFER_ROLES": 2,
+  "NUM_DMA_EGRESS_CHANNELS": 1,
+  "NUM_DMA_INGRESS_CHANNELS": 1,
+  "NUM_EVENTS": 16,
+  "NUM_LOAD_CHANNELS": 1,
+  "NUM_PROTECTION_REGIONS": 8,
+  "NUM_SCRATCHPAD_CLIENTS": 1,
+  "NUM_STORE_CHANNELS": 1,
+  "NUM_STREAM_INPUTS": 2,
+  "NUM_STREAM_OUTPUTS": 2,
+  "OUTPUT_BUFFER_DEPTH": 1,
+  "OUTPUT_ELASTIC_MASK": 3,
+  "OWNER_ID_WIDTH": 16,
+  "PACKAGE_ID_WIDTH": 32,
+  "PREDICATE_INPUT_PORTS": 1,
+  "PREDICATE_METADATA_WIDTH": 16,
+  "PREDICATE_OUTPUT_PORTS": 1,
+  "PREDICATE_WIDTH": 1,
+  "PRIORITY_WIDTH": 3,
+  "READ_DATA_FIFO_DEPTH": 8,
+  "REGION_ID_WIDTH": 4,
+  "RUNTIME_TAG_WIDTH": 8,
+  "SHELL_DATA_WIDTH": 128,
+  "SPACE_ID_WIDTH": 4,
+  "STALL_REASON_WIDTH": 8,
+  "STREAM_ID_WIDTH": 8,
+  "SUPPORT_2D": 1,
+  "SUPPORT_3D": 0,
+  "SUPPORT_ATOMICS": 0,
+  "SUPPORT_CANCELLATION": 1,
+  "SUPPORT_CIRCULAR": 0,
+  "SUPPORT_COMMAND_CHAINING": 1,
+  "SUPPORT_CONTEXT_CHECKSUM": 1,
+  "SUPPORT_DIRECT_MEMORY_PROXY": 0,
+  "SUPPORT_DOUBLE_BUFFER": 1,
+  "SUPPORT_ELEMENT_CONVERSION": 1,
+  "SUPPORT_EVENT_START": 1,
+  "SUPPORT_GATHER": 0,
+  "SUPPORT_LOCAL_COPY": 1,
+  "SUPPORT_MULTICAST": 0,
+  "SUPPORT_POWER_OFF": 1,
+  "SUPPORT_RETENTION": 1,
+  "SUPPORT_SCATTER": 0,
+  "SUPPORT_TRACE": 0,
+  "SUPPORT_UNALIGNED": 1,
+  "SUPPORT_WIDTH_CONVERSION": 1,
+  "TILE_ID": 0,
+  "TILE_ID_WIDTH": 16,
+  "TRACE_WIDTH": 64,
+  "TRANSFER_TIMEOUT_CYCLES": 65535,
+  "WRITE_DATA_FIFO_DEPTH": 8
+ },
+ "power_states": {
+  "BODY_OFF": {
+   "VDD": "ON",
+   "VDD_BODY": "OFF"
+  },
+  "TILE_ON": {
+   "VDD": "ON",
+   "VDD_BODY": "ON"
+  }
+ },
+ "profile": "tile_pg",
+ "retention": true,
+ "retention_rule": {
+  "bits": 48291,
+  "elements": "all sequential elements of the body",
+  "restore": "o_body_restore",
+  "save": "o_body_save"
+ },
+ "schema": 1,
+ "sequence": [
+  "DRAINING",
+  "SAVING",
+  "ISOLATING",
+  "POWERING_DOWN",
+  "RETENTION|OFF",
+  "POWERING_UP",
+  "RESTORING|REINITIALIZING",
+  "WAKEUP",
+  "ACTIVE"
+ ],
+ "sequential_elements": 870,
+ "state_policy": {
+  "always_on": "u_shell: contexts, configuration, runtime state, stream queues, tile_power_controller",
+  "drained": "body FIFOs, RDU, result queues and pipelines before SAVING/ISOLATING",
+  "reinitialized": "every sequential element of u_body after OFF (REINITIALIZING flush)",
+  "retained": "every sequential element of u_body in RETENTION"
+ },
+ "switch": {
+  "ack": "i_body_power_good",
+  "control": "o_body_power_enable",
+  "name": "SW_BODY"
+ },
+ "tile_class": "mst",
+ "upf": "src/upf/mosaic_tile_pg.upf"
+}

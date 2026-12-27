@@ -16,7 +16,7 @@ class RegisterFileMonitor(uvm_monitor):
 
     def observe(self, stage):
         item = self.active['item']
-        observation = Observation({name: logic(getattr(cocotb.top, name)) for name in (*INPUTS, 'o_read_data')},
+        observation = Observation({name: logic(getattr(cocotb.top, name)) for name in (*INPUTS, 'o_read_data', 'o_read_conflict')},
             tuple(logic(handle) for handle in self.storage), item, stage)
         self.ap.write(observation)
         if stage == 'pre':

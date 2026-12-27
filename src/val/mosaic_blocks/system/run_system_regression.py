@@ -15,7 +15,7 @@ generator=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(generator)
 from mosaic_uvm.regression import (parse_args,require_simulator,run_simulation,passed_test,
     verification_hashes,parameter_guard,finish_summary,campaign_status)
-PROFILES=('minimal','single','mvp','mem64','maxqueues')
+PROFILES=('minimal','single','mvp','mem64','maxqueues','power')
 
 
 def hashes():
@@ -36,6 +36,8 @@ def run_profile(task):
         d.update(clusters=1,command_depth=1,event_depth=1,buffers=3)
     if name=='mem64': d['memory_data_width']=64
     if name=='maxqueues': d.update(buffers=8,command_depth=8,event_depth=32)
+    if name=='power':
+        d=tomllib.loads((ROOT/'src/gen/system/rtl_pg.toml').read_text())
     target=build/name
     target.mkdir(parents=True,exist_ok=True)
     descriptor=target/'descriptor.toml'
@@ -46,7 +48,7 @@ def run_profile(task):
     result,log,xml,coverage=run_simulation(args,ROOT,HERE,'system','test_system','SystemTest',
         target/'simulation',sources,parameters=d,environment=dict(SYSTEM_ARTIFACTS=str(artifacts),
             SYSTEM_SEED=str(args.seed+PROFILES.index(name)),SYSTEM_RANDOM_CYCLES=str(args.random_cycles),
-            SYSTEM_MODE='smoke' if name=='minimal' else 'full'))
+            SYSTEM_MODE='smoke' if name=='minimal' else 'power' if name=='power' else 'full'))
     row=dict(name=name,status='FAIL',log=str(log))
     try:
         if result.returncode: raise ValueError(f'make exited {result.returncode}')

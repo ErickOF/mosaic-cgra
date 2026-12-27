@@ -15,6 +15,9 @@ class SystemCoverage(CoverageCollector):
             names += ['configuration_dma','coordinated_commit','input_dma','actual_compute',
                 'output_dma','write_commit_order','fenced_host_completion','release','actual_mst_bytes']
             if self.config.parameters['clusters']>1: names += ['real_noc']
+        if self.config.mode=='power':
+            names += ['power_retention','power_off','power_request','power_rejected',
+                      'power_tile','power_retention_mask','power_partial_mask']
         if self.config.mode=='core':
             names += ['descriptor_rejections','stale_generation','dma_bounds_rejection',
                 'cancel_drains_burst','completion_waits_write_and_fence','memory_timeout_late_drain',

@@ -23,6 +23,8 @@ FIELDS += ("scope", "selection_role", "selection_status", "selection_scope",
            "clock_pulses", "write_events", "register_writes", "operand_bit_transitions")
 FIELDS += ("activity_by_tile", "activity_wait_cycles", "resume_cycles")
 FIELDS += ("grouping", "power_groups", "group_wake_tiles", "group_crossings")
+FIELDS += ("scenario", "arrival_to_results", "arrival_to_end", "off_after_end", "wake_stall_cycles",
+           "powered_cycles_total", "off_rejected", "wake_latency_max")
 FIELDS += ("tile_positions", "workload_count", "expected_outputs", "transfers")
 
 
@@ -171,7 +173,7 @@ def collect(root):
                     if key in raw["metrics"]:
                         row[key] = raw["metrics"][key]
                 row["rtl_status"] = "PASS"
-                if summary.get("experiment") == "D0":
+                if summary.get("experiment") in ("D0", "D0W", "Y1"):
                     from timeline import render
                     timeline = path.parent / "timeline.svg"
                     render(summary["artifacts"]["trace"], timeline,

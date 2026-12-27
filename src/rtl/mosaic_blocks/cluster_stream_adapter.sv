@@ -4,9 +4,12 @@
 // the complete 256-bit common payload, and allocation/source identity. The native
 // MST prefix is distinct from the BCT false-token bit; insertion/removal is lossless
 // because the native MST's reserved upper bits must be zero.
+// STREAM_FIELDS=0 marks a producer whose metadata is not the common stream
+// layout (the CPT command/result overlay): its words travel as whole words.
 module cluster_stream_adapter #(
     parameter IS_MST = 0,
-    parameter TILE_ID = 0
+    parameter TILE_ID = 0,
+    parameter STREAM_FIELDS = 1
 ) (
     input wire i_enable,
     input wire [7:0] i_context_id,
@@ -75,8 +78,10 @@ module cluster_stream_adapter #(
         o_mesh_tx_metadata[8+:16] = i_route_version;
         o_mesh_tx_metadata[24+:16] = i_kernel_id;
         o_mesh_tx_metadata[40+:4] = i_epoch;
-        o_mesh_tx_metadata[44+:4] = common_tx[19+:134] == 0 ? 4'hf : common_tx[153+:4];
-        o_mesh_tx_metadata[48+:6] = common_tx[19+:134] == 0 ? 6'd0 : common_tx[175+:6];
+        o_mesh_tx_metadata[44+:4] = STREAM_FIELDS == 0 || common_tx[19+:134] == 0 ? 4'hf :
+            common_tx[153+:4];
+        o_mesh_tx_metadata[48+:6] = STREAM_FIELDS == 0 || common_tx[19+:134] == 0 ? 6'd0 :
+            common_tx[175+:6];
         o_mesh_tx_metadata[64+:256] = common_tx;
         o_mesh_tx_metadata[320+:16] = i_owner_id;
         o_mesh_tx_metadata[336+:32] = i_package_id;

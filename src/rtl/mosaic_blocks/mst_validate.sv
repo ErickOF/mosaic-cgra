@@ -2,6 +2,11 @@
 `default_nettype none
 
 module mst_validate #(
+    // 1 skips every check that only depends on the descriptor, the region table and
+    // the static buffer fields. The body sets it for queue heads, which already passed
+    // those checks at admission, and those tables only change while all queues are
+    // empty. Identity, epoch and the dynamic buffer state are still checked.
+    parameter TRUST_STATIC = 0,
     parameter ENABLE_LOAD = 1,
     parameter ENABLE_STORE = 1,
     parameter TILE_ID = 0,
@@ -297,11 +302,12 @@ module mst_validate #(
     localparam int ER = PARAMETERS_VALID ? ERROR_CODE_WIDTH : 1,
     localparam int TR = PARAMETERS_VALID ? TRACE_WIDTH : 1,
     localparam int IDW = (J) + (DG) + (O) + (K) + (PK) + (CI) + (V) + (AL) + (EP),
-    localparam int MOW = (3) + (3) + (LCI) + (SCI),
-    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A),
-    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1),
+    localparam int MOW = (3) + (3) + (LCI) + (SCI) + (2),
+    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A) + (A) +
+        (A),
+    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1) + (1) + (3),
     localparam int EVW = (2) + (NE) + (J) + (DG) + (1) + (EI) + (1) + (J) + (DG),
-    localparam int CTW = (C) + (C) + (PR) + (TW) + (1),
+    localparam int CTW = (C) + (C) + (PR) + (TW) + (1) + (C) + (8),
     localparam int RGW = (1) + (DG) + (SP) + (A) + (A + 1) + (O) + (K) + (AL) + (1) + (1) + (1) +
         (1) + (1 << CH) + (NB),
     localparam int BUW = (1) + (DG) + (3) + (SP) + (RI) + (A) + (A + 1) + (O) + (K) + (PK) + (CI) +
@@ -352,6 +358,7 @@ module mst_validate #(
     localparam int IDENTITY_BITS = $bits(identity_t);
 
     typedef struct packed {
+        logic [1:0] index_log2;
         logic [SCI-1:0] store_channel;
         logic [LCI-1:0] load_channel;
         logic [2:0] address_mode;
@@ -361,6 +368,8 @@ module mst_validate #(
     localparam int MODE_BITS = $bits(mode_t);
 
     typedef struct packed {
+        logic [A-1:0] index_base;
+        logic [A-1:0] plane_stride;
         logic [A-1:0] outer_stride;
         logic [A-1:0] inner_stride;
         logic [A-1:0] base;
@@ -376,6 +385,8 @@ module mst_validate #(
     localparam int ENDPOINT_BITS = $bits(endpoint_t);
 
     typedef struct packed {
+        logic [2:0] atomic_op;
+        logic byte_swap;
         logic eos;
         logic reverse;
         logic saturate;
@@ -403,6 +414,8 @@ module mst_validate #(
     localparam int EVENTS_BITS = $bits(events_t);
 
     typedef struct packed {
+        logic [7:0] multicast_mask;
+        logic [C-1:0] plane_count;
         logic cancelable;
         logic [TW-1:0] timeout;
         logic [PR-1:0] priority_hint;
@@ -521,47 +534,147 @@ module mst_validate #(
         A'(64'd1 << source_size) : d.source.inner_stride;
     wire [A-1:0] destination_step = d.mode.address_mode == MST_ADDR_LINEAR ?
         A'(64'd1 << destination_size) : d.destination.inner_stride;
-    wire [A:0] source_start_limit;
-    wire [A:0] destination_start_limit;
-    wire source_legal;
-    wire destination_legal;
-    assign o_source_limit = {1'b0, source_start_limit} +
-        (A + 2)'((64'd1 << source_size) - 1'b1);
-    assign o_destination_limit = {1'b0, destination_start_limit} +
-        (A + 2)'((64'd1 << destination_size) - 1'b1);
+    // Spec 7.6.1 circular addressing: the endpoint outer_stride holds a
+    // power-of-two byte window. The ring is base with its window bits cleared;
+    // each element starts at ring | ((base + k*inner_stride) & (window-1)).
+    wire circular = SUPPORT_CIRCULAR == 1 && d.mode.address_mode == MST_ADDR_CIRCULAR;
+    wire [A-1:0] source_ring = d.source.base & ~(d.source.outer_stride - 1'b1);
+    wire [A-1:0] destination_ring = d.destination.base & ~(d.destination.outer_stride - 1'b1);
+    // Spec 10.8.2 3D transfers: planes repeat the 2D rectangle at plane_stride.
+    // The rectangle bounds extend by the signed (plane_count - 1) * plane_stride.
+    wire planar = SUPPORT_3D == 1 && d.mode.address_mode == MST_ADDR_STRIDED_3D;
+    wire [2*C-1:0] rows = (2 * C)'(d.control.outer_count) * (2 * C)'(d.control.plane_count);
+    wire signed [A+C+2:0] plane_zero = '0;
+    wire signed [A-1:0] source_plane_stride = d.source.plane_stride;
+    wire signed [A-1:0] destination_plane_stride = d.destination.plane_stride;
+    wire signed [A+C+2:0] source_plane_step = source_plane_stride;
+    wire signed [A+C+2:0] destination_plane_step = destination_plane_stride;
+    wire signed [A+C+2:0] plane_repeats = $signed({{(A + 3) {1'b0}}, d.control.plane_count}) - 1;
+    wire signed [A+C+2:0] source_planes = planar ? plane_repeats * source_plane_step : plane_zero;
+    wire signed [A+C+2:0] destination_planes = planar ?
+        plane_repeats * destination_plane_step : plane_zero;
+    // Spec 10.8.3 gather/scatter (mode 5): elements sit at base + index[k] *
+    // inner_stride inside the outer_stride byte window, and the unsigned
+    // 2^index_log2-byte index table starts at index_base. Gather reads its
+    // table on a memory-source load, scatter on a memory-destination store.
+    wire indexed = d.mode.address_mode == MST_ADDR_INDEXED;
+    wire gather = indexed && SUPPORT_GATHER == 1 &&
+        (d.mode.transfer == MST_LOAD_STREAM || d.mode.transfer == MST_MEMORY_TO_DMA);
+    wire scatter = indexed && SUPPORT_SCATTER == 1 &&
+        (d.mode.transfer == MST_STORE_STREAM || d.mode.transfer == MST_DMA_TO_MEMORY);
+    wire [A+1:0] index_bytes = (A + 2)'(d.control.inner_count) << d.mode.index_log2;
+    wire [A+1:0] source_window_end = (A + 2)'(d.source.base) + (A + 2)'(d.source.outer_stride);
+    wire [A+1:0] destination_window_end = (A + 2)'(d.destination.base) +
+        (A + 2)'(d.destination.outer_stride);
+    wire [A+1:0] source_table_end = (A + 2)'(d.source.index_base) + index_bytes;
+    wire [A+1:0] destination_table_end = (A + 2)'(d.destination.index_base) + index_bytes;
+    wire [A:0] source_indexed_low = d.source.index_base < d.source.base ?
+        {1'b0, d.source.index_base} : {1'b0, d.source.base};
+    wire [A:0] destination_indexed_low = d.destination.index_base < d.destination.base ?
+        {1'b0, d.destination.index_base} : {1'b0, d.destination.base};
+    wire [A+1:0] source_indexed_limit = source_table_end > source_window_end ?
+        source_table_end : source_window_end;
+    wire [A+1:0] destination_indexed_limit = destination_table_end > destination_window_end ?
+        destination_table_end : destination_window_end;
+    wire [A-1:0] index_alignment = A'((64'd1 << d.mode.index_log2) - 1'b1);
+    wire [A:0] source_rectangle_low;
+    wire [A:0] destination_rectangle_low;
+    wire [A:0] source_rectangle_limit;
+    wire [A:0] destination_rectangle_limit;
+    wire signed [A+C+2:0] source_low3 = $signed({{(C + 2) {1'b0}}, source_rectangle_low}) +
+        (source_planes < 0 ? source_planes : plane_zero);
+    wire signed [A+C+2:0] source_limit3 = $signed({{(C + 2) {1'b0}}, source_rectangle_limit}) +
+        (source_planes > 0 ? source_planes : plane_zero);
+    wire signed [A+C+2:0] destination_low3 =
+        $signed({{(C + 2) {1'b0}}, destination_rectangle_low}) +
+        (destination_planes < 0 ? destination_planes : plane_zero);
+    wire signed [A+C+2:0] destination_limit3 =
+        $signed({{(C + 2) {1'b0}}, destination_rectangle_limit}) +
+        (destination_planes > 0 ? destination_planes : plane_zero);
+    wire source_planes_legal = source_low3 >= 0 && source_limit3 <= $signed((A + C + 3)'(1) << A);
+    wire destination_planes_legal = destination_low3 >= 0 &&
+        destination_limit3 <= $signed((A + C + 3)'(1) << A);
+    wire [A:0] source_affine_low = (A + 1)'(source_low3);
+    wire [A:0] destination_affine_low = (A + 1)'(destination_low3);
+    wire [A:0] source_start_limit = (A + 1)'(source_limit3);
+    wire [A:0] destination_start_limit = (A + 1)'(destination_limit3);
+    wire source_rectangle_legal;
+    wire destination_rectangle_legal;
+    wire source_legal = gather || (source_rectangle_legal && source_planes_legal);
+    wire destination_legal = scatter ||
+        (destination_rectangle_legal && destination_planes_legal);
+    assign o_source_low = circular ? {1'b0, source_ring} :
+        gather ? source_indexed_low : source_affine_low;
+    assign o_destination_low = circular ? {1'b0, destination_ring} :
+        scatter ? destination_indexed_low : destination_affine_low;
+    assign o_source_limit = circular ? {2'b0, source_ring} + (A + 2)'(d.source.outer_stride) :
+        gather ? source_indexed_limit :
+        {1'b0, source_start_limit} + (A + 2)'((64'd1 << source_size) - 1'b1);
+    assign o_destination_limit = circular ?
+        {2'b0, destination_ring} + (A + 2)'(d.destination.outer_stride) :
+        scatter ? destination_indexed_limit :
+        {1'b0, destination_start_limit} + (A + 2)'((64'd1 << destination_size) - 1'b1);
 
     // Ask the shared mathematical checker for the rectangle of element starts
     // using byte alignment, then extend by the true element byte count. This
     // reuses its signed arithmetic without weakening its existing aligned users.
     dma_engine_bounds #(.W(A), .C(C), .SIZE_WIDTH(SZ), .MAX_ELEMENT_LOG2(LOG)) u_source (
         .i_enable(i_enable && memory_source(d.mode.transfer)),
-        .i_mode(d.mode.address_mode == MST_ADDR_STRIDED_2D ? 2'b10 : 2'b01),
+        .i_mode(d.mode.address_mode == MST_ADDR_STRIDED_2D || planar ? 2'b10 : 2'b01),
         .i_base(A'(d.source.base)),
-        .i_inner_stride(source_step),
+        .i_inner_stride(circular ? {A{1'b0}} : source_step),
         .i_outer_stride(A'(d.source.outer_stride)),
         .i_inner_count(C'(d.control.inner_count)),
         .i_outer_count(C'(d.control.outer_count)),
         .i_size({SZ{1'b0}}),
-        .o_legal(source_legal),
+        .o_legal(source_rectangle_legal),
         .o_error(),
-        .o_lowest(o_source_low),
-        .o_limit(source_start_limit)
+        .o_lowest(source_rectangle_low),
+        .o_limit(source_rectangle_limit)
     );
 
     dma_engine_bounds #(.W(A), .C(C), .SIZE_WIDTH(SZ), .MAX_ELEMENT_LOG2(LOG)) u_destination (
         .i_enable(i_enable && memory_destination(d.mode.transfer)),
-        .i_mode(d.mode.address_mode == MST_ADDR_STRIDED_2D ? 2'b10 : 2'b01),
+        .i_mode(d.mode.address_mode == MST_ADDR_STRIDED_2D || planar ? 2'b10 : 2'b01),
         .i_base(A'(d.destination.base)),
-        .i_inner_stride(destination_step),
+        .i_inner_stride(circular ? {A{1'b0}} : destination_step),
         .i_outer_stride(A'(d.destination.outer_stride)),
         .i_inner_count(C'(d.control.inner_count)),
         .i_outer_count(C'(d.control.outer_count)),
         .i_size({SZ{1'b0}}),
-        .o_legal(destination_legal),
+        .o_legal(destination_rectangle_legal),
         .o_error(),
-        .o_lowest(o_destination_low),
-        .o_limit(destination_start_limit)
+        .o_lowest(destination_rectangle_low),
+        .o_limit(destination_rectangle_limit)
     );
+
+    // Spec 10.11/9.15 direct memory proxy: a memory endpoint in space
+    // MEMORY_PROXY reaches memory beyond the scratchpad through the last
+    // scratchpad client port, which the integrator wires to a memory bridge.
+    // That port then serves only the proxy space.
+    localparam int PROXY_PORT = NM - 1;
+
+    function automatic logic memory_space(input endpoint_t endpoint);
+        if (SUPPORT_DIRECT_MEMORY_PROXY == 1 && endpoint.space == MST_SPACE_MEMORY_PROXY)
+            return int'(endpoint.channel) == PROXY_PORT;
+        return endpoint.space == MST_SPACE_SCRATCHPAD &&
+            (SUPPORT_DIRECT_MEMORY_PROXY == 0 || int'(endpoint.channel) < PROXY_PORT);
+    endfunction
+
+    // Spec 10.16.5 atomics: lane-wise add/min/max/and/or/xor on a store into
+    // memory. Spec 9.15 multicast: extra tile stream outputs for one stream.
+    wire atomic = d.format.atomic_op != 3'd0;
+    wire atomic_legal = SUPPORT_ATOMICS == 1 && d.format.atomic_op <= 3'd6 &&
+        (d.mode.transfer == MST_STORE_STREAM || d.mode.transfer == MST_DMA_TO_MEMORY);
+    wire multicast = d.control.multicast_mask != 8'd0;
+    wire multicast_legal = SUPPORT_MULTICAST == 1 && !memory_destination(d.mode.transfer) &&
+        d.destination.space == MST_SPACE_TILE_STREAM && (32'(d.control.multicast_mask) >> NO) == 0;
+
+    // A legal window is a nonzero power of two no smaller than the element.
+    function automatic logic window_ok(input logic [A-1:0] window, input logic [SZ-1:0] size);
+        return window != 0 && (window & (window - 1'b1)) == 0 &&
+            (A + 1)'(window) >= (A + 1)'(64'd1 << size);
+    endfunction
 
     function automatic logic region_ok(input endpoint_t endpoint,
         input logic write, input logic [A:0] lowest, input logic [A+1:0] limit);
@@ -618,20 +731,19 @@ module mst_validate #(
         destination_alignment = A'((64'd1 << destination_size) - 1'b1);
 
         case (d.mode.transfer)
-            MST_LOAD_STREAM: matrix_ok = d.source.space == MST_SPACE_SCRATCHPAD &&
+            MST_LOAD_STREAM: matrix_ok = memory_space(d.source) &&
                 d.destination.space == MST_SPACE_TILE_STREAM;
             MST_STORE_STREAM: matrix_ok = d.source.space == MST_SPACE_TILE_STREAM &&
-                d.destination.space == MST_SPACE_SCRATCHPAD;
+                memory_space(d.destination);
             MST_LOCAL_COPY: matrix_ok = SUPPORT_LOCAL_COPY == 1 &&
-                d.source.space == MST_SPACE_SCRATCHPAD && d.destination.space ==
-                    MST_SPACE_SCRATCHPAD;
+                memory_space(d.source) && memory_space(d.destination);
             MST_DMA_TO_STREAM: matrix_ok = d.source.space == MST_SPACE_DMA_STREAM &&
                 d.destination.space == MST_SPACE_TILE_STREAM;
             MST_STREAM_TO_DMA: matrix_ok = d.source.space == MST_SPACE_TILE_STREAM &&
                 d.destination.space == MST_SPACE_DMA_STREAM;
             MST_DMA_TO_MEMORY: matrix_ok = d.source.space == MST_SPACE_DMA_STREAM &&
-                d.destination.space == MST_SPACE_SCRATCHPAD;
-            MST_MEMORY_TO_DMA: matrix_ok = d.source.space == MST_SPACE_SCRATCHPAD &&
+                memory_space(d.destination);
+            MST_MEMORY_TO_DMA: matrix_ok = memory_space(d.source) &&
                 d.destination.space == MST_SPACE_DMA_STREAM;
             MST_STREAM_FORWARD: matrix_ok = d.source.space == MST_SPACE_TILE_STREAM &&
                 d.destination.space == MST_SPACE_TILE_STREAM;
@@ -658,10 +770,23 @@ module mst_validate #(
                 d.identity.package_id != i_package || d.identity.allocation != i_allocation ||
                 d.identity.context_id != i_context || d.identity.version != i_version ||
                 d.identity.epoch != i_epoch) o_code = MST_ERR_IDENTITY;
-            else if (!matrix_ok || d.mode.address_mode > MST_ADDR_STRIDED_2D ||
-                (d.mode.address_mode == MST_ADDR_STRIDED_2D && SUPPORT_2D == 0))
+            else if (TRUST_STATIC == 1) o_code = MST_OK;
+            else if (!matrix_ok || (atomic && !atomic_legal) ||
+                (d.mode.address_mode > MST_ADDR_STRIDED_2D && !circular &&
+                !planar && !gather && !scatter) || (planar && SUPPORT_2D == 0) ||
+                (indexed && (64'd1 << d.mode.index_log2) > MY) ||
+                (gather && (A + 1)'(d.source.outer_stride) < (A + 1)'(64'd1 << source_size)) ||
+                (scatter && (A + 1)'(d.destination.outer_stride) <
+                    (A + 1)'(64'd1 << destination_size)) ||
+                (d.mode.address_mode == MST_ADDR_STRIDED_2D && SUPPORT_2D == 0) ||
+                (circular && ((memory_source(d.mode.transfer) &&
+                    !window_ok(d.source.outer_stride, source_size)) ||
+                    (memory_destination(d.mode.transfer) &&
+                    !window_ok(d.destination.outer_stride, destination_size)))))
                 o_code = MST_ERR_MODE;
-            else if (!channel_ok || (load_class(d.mode.transfer) &&!ENABLE_LOAD) ||
+            else if (!channel_ok || (multicast && !multicast_legal) ||
+                (multicast && ((d.control.multicast_mask >> d.destination.channel) & 1'b1) == 0) ||
+                (load_class(d.mode.transfer) &&!ENABLE_LOAD) ||
                 ((!load_class(d.mode.transfer) || d.mode.transfer == MST_LOCAL_COPY) &&
                     !ENABLE_STORE) ||
                 (load_class(d.mode.transfer) &&
@@ -670,15 +795,20 @@ module mst_validate #(
                     ((i_store_mask >> d.mode.store_channel) & 1'b1) == 0))
                 o_code = MST_ERR_CHANNEL;
             else if (d.control.inner_count == 0 || d.control.outer_count == 0 ||
-                (d.mode.address_mode != MST_ADDR_STRIDED_2D && d.control.outer_count != 1))
+                (d.mode.address_mode != MST_ADDR_STRIDED_2D && !planar &&
+                    d.control.outer_count != 1) || (!planar && d.control.plane_count > 1) ||
+                (planar && (d.control.plane_count == 0 || rows >> C != 0)))
                 o_code = MST_ERR_COUNT;
             else if (int'(d.format.source_log2) + int'(d.format.lane_log2) > LOG ||
                 int'(d.format.destination_log2) + int'(d.format.lane_log2) > LOG ||
                 (64'd1 << source_size) > MAX_ELEMENT_BYTES ||
-                (64'd1 << destination_size) > MAX_ELEMENT_BYTES)
+                (64'd1 << destination_size) > MAX_ELEMENT_BYTES ||
+                (atomic && (64'd1 << destination_size) > MY))
                 o_code = MST_ERR_SIZE;
             else if ((SUPPORT_ELEMENT_CONVERSION == 0 &&
-                d.format.source_log2 != d.format.destination_log2) || d.format.datatype > 1)
+                (d.format.source_log2 != d.format.destination_log2 || d.format.byte_swap)) ||
+                (atomic && d.format.byte_swap) ||
+                d.format.datatype > 1)
                 o_code = MST_ERR_FORMAT;
             else if (d.control.timeout > TRANSFER_TIMEOUT_CYCLES ||
                 (SUPPORT_CANCELLATION == 0 && d.control.cancelable)) o_code = MST_ERR_RESOURCE;
@@ -700,22 +830,28 @@ module mst_validate #(
                 (memory_destination(d.mode.transfer) &&
                 (!destination_legal || o_destination_limit > ((A + 2)'(1) << A))))
                 o_code = MST_ERR_BOUNDS;
-            else if (SUPPORT_UNALIGNED == 0 &&
+            else if ((gather && (d.source.index_base & index_alignment) != 0) ||
+                (scatter && (d.destination.index_base & index_alignment) != 0) ||
+                (SUPPORT_UNALIGNED == 0 || circular || atomic) &&
                 ((memory_source(d.mode.transfer) &&
                     ((d.source.base & source_alignment) != 0 ||
                     (source_step & source_alignment) != 0 ||
-                    (d.mode.address_mode == MST_ADDR_STRIDED_2D &&
-                        (d.source.outer_stride & source_alignment) != 0))) ||
+                    ((d.mode.address_mode == MST_ADDR_STRIDED_2D || planar) &&
+                        (d.source.outer_stride & source_alignment) != 0) ||
+                    (planar && (d.source.plane_stride & source_alignment) != 0))) ||
                 (memory_destination(d.mode.transfer) &&
                     ((d.destination.base & destination_alignment) != 0 ||
                     (destination_step & destination_alignment) != 0 ||
-                    (d.mode.address_mode == MST_ADDR_STRIDED_2D &&
-                        (d.destination.outer_stride & destination_alignment) != 0)))))
+                    ((d.mode.address_mode == MST_ADDR_STRIDED_2D || planar) &&
+                        (d.destination.outer_stride & destination_alignment) != 0) ||
+                    (planar && (d.destination.plane_stride & destination_alignment) != 0)))))
                 o_code = MST_ERR_ALIGNMENT;
             else if ((memory_source(d.mode.transfer) &&
 !region_ok(d.source, 1'b0, o_source_low, o_source_limit)) ||
                 (memory_destination(d.mode.transfer) &&
-!region_ok(d.destination, 1'b1, o_destination_low, o_destination_limit)))
+!region_ok(d.destination, 1'b1, o_destination_low, o_destination_limit)) ||
+                ((scatter || atomic) &&
+                    !region_ok(d.destination, 1'b0, o_destination_low, o_destination_limit)))
                 o_code = MST_ERR_PERMISSION;
             else if ((d.source.buffer_enable && (!memory_source(d.mode.transfer) ||
 !buffer_binding_ok(d.source, o_source_low, o_source_limit))) ||

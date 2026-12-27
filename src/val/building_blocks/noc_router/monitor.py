@@ -28,6 +28,7 @@ class RouterMonitor(uvm_monitor):
                     'normal_accept',
                     'high_accept',
                     'normal_waiting',
+                    'route_probe',
                 )
             }
             obs = Observation(

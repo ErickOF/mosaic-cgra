@@ -39,13 +39,56 @@ class ModelTests(unittest.TestCase):
             self.assertTrue(all(not (a & b) for i, a in enumerate(masks) for b in masks[i+1:]))
 
     def test_qualified_profiles(self):
-        for name, count in [('single', 1), ('mvp', 2), ('permuted', 2), ('ungated', 2)]:
+        for name, count in [('single', 1), ('mvp', 2), ('permuted', 2), ('ungated', 2), ('balanced', 4),
+                            ('migrate', 2)]:
             with self.subTest(profile=name): self.assertEqual(generator.validate(descriptor_for(name)), count)
 
+    def test_power_gating_is_a_boolean(self):
+        d = descriptor_for('mvp'); d['power_gating'] = True
+        self.assertEqual(generator.validate(d), 2)
+        d['power_gating'] = 1
+        with self.assertRaises(ValueError): generator.validate(d)
+
     def test_unsupported_features_fail_generation(self):
-        for flag in ('power_gating', 'dvfs', 'migration', 'resizing', 'async_clocks'):
+        for flag in ('dvfs', 'async_clocks'):
             d = descriptor_for('mvp'); d[flag] = True
             with self.subTest(flag=flag), self.assertRaises(ValueError): generator.validate(d)
+        for flag in ('migration', 'resizing'):
+            d = descriptor_for('single'); d[flag] = True
+            with self.subTest(flag=flag), self.assertRaises(ValueError): generator.validate(d)
+            d = descriptor_for('mvp'); d[flag] = 1
+            with self.subTest(flag=flag, kind='non-bool'), self.assertRaises(ValueError): generator.validate(d)
+
+    def test_balanced_topology_and_stream_peers(self):
+        d = descriptor_for('balanced')
+        self.assertEqual(generator.peers(d), [1, 0, 3, 2])
+        self.assertEqual(generator.mesh_links(2, 2), [
+            dict(source=0, destination=1, port=2), dict(source=0, destination=2, port=3),
+            dict(source=1, destination=3, port=3), dict(source=1, destination=0, port=4),
+            dict(source=2, destination=0, port=1), dict(source=2, destination=3, port=2),
+            dict(source=3, destination=1, port=1), dict(source=3, destination=2, port=4)])
+        d['clusters'][0]['peer'] = 2     # asymmetric pairing is rejected
+        with self.assertRaises(ValueError): generator.validate(d)
+        d = descriptor_for('balanced'); d['clusters'][0]['peer'] = 2; d['clusters'][2]['peer'] = 0
+        d['clusters'][1]['peer'] = 3; d['clusters'][3]['peer'] = 1
+        self.assertEqual(generator.peers(d), [2, 3, 0, 1])
+        d = descriptor_for('balanced'); d['clusters'][0], d['clusters'][1] = d['clusters'][1], d['clusters'][0]
+        with self.assertRaises(ValueError): generator.validate(d)      # not row-major
+
+    def test_cold_migration_and_resize_oracle(self):
+        m = AllocationModel(4)
+        g = m.allocate(0b0011, 1, 2, 3)
+        self.assertEqual(m.migrate(0b0011, 0b1100, 1, 2, 3, g), g+1)
+        self.assertEqual(list(m.records), [0b1100])
+        with self.assertRaises(ValueError): m.migrate(0b1100, 0b1100, 1, 2, 3, g+1)
+        with self.assertRaises(ValueError): m.migrate(0b1100, 0b0001, 1, 2, 3, g+1)       # size mismatch
+        with self.assertRaises(ValueError): m.migrate(0b1100, 0b0011, 1, 2, 3, g)          # stale generation
+        m.resize(0b1100, 0b1110, 1, 2, 3, g+1)
+        self.assertEqual(m.records[0b1110], (1, 2, 3, g+1))
+        m.resize(0b1110, 0b0100, 1, 2, 3, g+1)
+        other = m.allocate(0b0001, 5, 6, 7)
+        with self.assertRaises(ValueError): m.resize(0b0100, 0b0101, 1, 2, 3, g+1)        # overlaps another owner
+        self.assertTrue(m.authorize(0b0001, 5, 6, 7, other))
 
     def test_invalid_identity_topology_and_timeout(self):
         cases = []

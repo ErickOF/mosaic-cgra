@@ -14,7 +14,15 @@ class TileShellMonitor(uvm_monitor):
     def observe(self, domain):
         item = self.active['item']
         obs = Observation({n: logic(getattr(cocotb.top, n)) for n in (*INPUTS, *OUTPUTS)}, domain, item)
-        self.ap.write(obs)
+        # Registered runtime port: the shell takes the command from its one-entry
+        # register, so the model has to see that handshake. Sequences keep the port's.
+        seen = obs
+        if domain == 'core':
+            b = cocotb.top.g_shell
+            seen = Observation(obs.ports | {'o_runtime_request_ready': logic(b.rq_ready_int),
+                'i_runtime_request_valid': logic(b.rq_valid)} | {'i_runtime_request_' + n: logic(getattr(b, 'rq_' + n))
+                for n in ('command', 'owner_id', 'kernel_id', 'context_id', 'tag')}, domain, item)
+        self.ap.write(seen)
         if domain == 'post':
             item.post = obs.ports
         else:

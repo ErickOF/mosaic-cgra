@@ -5,6 +5,12 @@ module banked_scratchpad_state #(
     parameter int WIDTH = 32,
     parameter int PROTECTION = 0,
     parameter int ASYNC_RESET = 0,
+    // 1 gives the payload its own reset when there is no protection, so the
+    // outputs do not pass through the validity witness. 0 keeps the original.
+    parameter int RESET_PAYLOAD = 0,
+    // With RESET_PAYLOAD, 1 loads the payload only when the next value differs, so
+    // clock gating can stop the clock of a state that does not change.
+    parameter int LOAD_ON_CHANGE = 0,
     localparam int CODE = ecc_pkg::code_width(WIDTH, PROTECTION),
     localparam int VALID_CODE = PROTECTION == 2 ? 4 : PROTECTION == 1 ? 2 : 1
 ) (
@@ -59,6 +65,28 @@ module banked_scratchpad_state #(
         .i_d(encoded), .o_q(stored)
     );
 
-    assign o_data = valid || valid_bad ? decoded : {WIDTH{1'b0}};
-    assign o_bad = valid_bad || (valid && bad) || (valid_corrected && corrected);
+    if (PROTECTION == 0 && RESET_PAYLOAD == 1) begin : g_reset_payload
+        // The validity witness is the same register in every instance, so
+        // synthesis merges it into one flop that gates every payload bit of the
+        // tile, and its buffer tree starts the critical path. Here a copy of the
+        // payload resets to zero itself and the outputs read it directly. The
+        // witnessed copy above has no load left and synthesis removes it.
+        wire [WIDTH-1:0] reset_payload;
+
+        dff #(.WIDTH(WIDTH), .ASYNC_RESET(ASYNC_RESET), .HAS_ENABLE(LOAD_ON_CHANGE != 0)) u_reset_payload (
+            .i_clk(i_clk),
+            .i_rstb(i_reset_n),
+            // An unknown next value still differs, so it is stored and detected.
+            .i_enable(LOAD_ON_CHANGE == 0 || i_data !== reset_payload),
+            .i_d(i_data),
+            .o_q(reset_payload)
+        );
+
+        assign o_data = reset_payload;
+        // Same unknown check as the plain codec. Synthesis folds it away.
+        assign o_bad = !(^ reset_payload === 1'b0 || ^ reset_payload === 1'b1);
+    end else begin : g_witnessed
+        assign o_data = valid || valid_bad ? decoded : {WIDTH{1'b0}};
+        assign o_bad = valid_bad || (valid && bad) || (valid_corrected && corrected);
+    end
 endmodule

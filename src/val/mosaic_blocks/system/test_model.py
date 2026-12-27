@@ -47,8 +47,12 @@ class ModelTests(unittest.TestCase):
             descriptor=self.d|dict(clusters=clusters,memory_data_width=width)
             self.assertEqual(tomllib.loads(generator.profile_text(descriptor)),descriptor)
 
+    def test_power_gating_is_a_boolean(self):
+        self.assertEqual(generator.validate(self.d|dict(power_gating=True))['power_gating'], True)
+        with self.assertRaises(ValueError): generator.validate(self.d|dict(power_gating=1))
+
     def test_unsupported_features(self):
-        for key in ('hardware_runtime','async_clocks','power_gating','dvfs','coherence',
+        for key in ('hardware_runtime','async_clocks','dvfs','coherence',
                     'translation','trace','direct_results','system_clock_gating'):
             with self.subTest(feature=key),self.assertRaises(ValueError):
                 generator.validate(self.d|{key:True})

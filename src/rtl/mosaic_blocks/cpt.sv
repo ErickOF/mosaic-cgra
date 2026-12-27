@@ -38,6 +38,10 @@ module cpt #(
     parameter CONTEXT_PROTECTION = 0,
     parameter CONTROL_PROTECTION = 0,
     parameter ASYNC_RESET = 0,
+    // Spec 8.15 shell options (0 disables): blocked-channel timeout in cycles
+    // and the error-episode count that disables the tile.
+    parameter CHANNEL_TIMEOUT_CYCLES = 0,
+    parameter ERROR_DISABLE_THRESHOLD = 0,
     parameter PREDICATE_LANES = 8,
     parameter PREDICATE_DEPTH = 8,
     parameter EVENT_RECORD_WIDTH = 256,
@@ -123,7 +127,8 @@ module cpt #(
         ((CONTEXT_DEPTH >= 1 && CONTEXT_DEPTH <= 16) === 1'b1) &&
         ((CONTROL_REGISTER_DEPTH >= 4 && CONTROL_REGISTER_DEPTH <= 16) === 1'b1) &&
         ((FU_PROFILE === 0) || (FU_PROFILE === 1)) &&
-        (NUM_EVENT_NAMESPACES === 1) && (SUPPORT_CHECKPOINT === 0) &&
+        (NUM_EVENT_NAMESPACES === 1) && ((SUPPORT_CHECKPOINT === 0) || (SUPPORT_CHECKPOINT === 1)) &&
+        ((SUPPORT_CHECKPOINT === 0) || (SUPPORT_CLUSTER_LIFECYCLE === 1 && ENABLE_ACTIONS === 1)) &&
         ((MAX_LOOP_DEPTH >= 1 && MAX_LOOP_DEPTH <= 4) === 1'b1) &&
         ((INDEX_WIDTH >= 4 && INDEX_WIDTH <= 32) === 1'b1) &&
         ((TRIP_COUNT_WIDTH >= 2 && TRIP_COUNT_WIDTH <= 32) === 1'b1) &&
@@ -358,10 +363,107 @@ module cpt #(
     wire i_body_fatal_error;
     wire [ER-1:0] i_body_error_code;
     wire i_body_wakeup_required;
+    // Merged shell: outputs that were pending in the previous cycle keep the body
+    // clock on, as the shell did when it read the output valids itself.
+    logic body_out_pending_q;
+    always_ff @(posedge i_clk)
+        body_out_pending_q <= (i_body_data_out_valid !== '0) || (i_body_predicate_out_valid !== '0);
     wire [CP-1:0] shell_capability;
     wire advance_valid;
     wire advance_ready;
     wire [CI-1:0] advance_context;
+
+    // Declared at module scope: IEEE 1800 constant functions may not live
+    // in a generate block.
+    function automatic logic [31:0] body_fingerprint;
+        logic [31:0] h;
+        h = 32'h43505401;
+        h = (h ^ 32'(TILE_ID)) * 32'd16777619;
+        h = (h ^ 32'(TILE_ID_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(ARCH_VERSION_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(CAPABILITY_ID_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(SHELL_DATA_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(DATA_METADATA_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(DATA_INPUT_PORTS)) * 32'd16777619;
+        h = (h ^ 32'(DATA_OUTPUT_PORTS)) * 32'd16777619;
+        h = (h ^ 32'(INPUT_BUFFER_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(OUTPUT_BUFFER_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(PREDICATE_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(PREDICATE_METADATA_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(PREDICATE_INPUT_PORTS)) * 32'd16777619;
+        h = (h ^ 32'(PREDICATE_OUTPUT_PORTS)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_INPUT_PORTS)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_OUTPUT_PORTS)) * 32'd16777619;
+        h = (h ^ 32'(CONTEXT_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(CONFIG_DATA_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(CONTEXT_CHECKSUM_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_CONTEXT_CHECKSUM)) * 32'd16777619;
+        h = (h ^ 32'(CONFIG_ASYNC)) * 32'd16777619;
+        h = (h ^ 32'(CONFIG_QUEUE_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(OWNER_ID_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(KERNEL_ID_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(CONTEXT_VERSION_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(RUNTIME_TAG_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(STALL_REASON_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(ERROR_CODE_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(TRACE_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_TRACE)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_RETENTION)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_POWER_OFF)) * 32'd16777619;
+        h = (h ^ 32'(CONTEXT_PROTECTION)) * 32'd16777619;
+        h = (h ^ 32'(CONTROL_PROTECTION)) * 32'd16777619;
+        h = (h ^ 32'(ASYNC_RESET)) * 32'd16777619;
+        h = (h ^ 32'(PREDICATE_LANES)) * 32'd16777619;
+        h = (h ^ 32'(PREDICATE_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_RECORD_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(CONTROL_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(CONTROL_REGISTER_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(FU_PROFILE)) * 32'd16777619;
+        if (ENABLE_PREDICATE != (1))
+            h = (h ^ (32'(ENABLE_PREDICATE) + 32'd1)) * 32'd16777619;
+        if (ENABLE_LOOP_CONTROLLER != (1))
+            h = (h ^ (32'(ENABLE_LOOP_CONTROLLER) + 32'd2)) * 32'd16777619;
+        if (ENABLE_EVENT_BARRIER != (1))
+            h = (h ^ (32'(ENABLE_EVENT_BARRIER) + 32'd3)) * 32'd16777619;
+        if (ENABLE_ACTIONS != (FU_PROFILE >= 1))
+            h = (h ^ (32'(ENABLE_ACTIONS) + 32'd4)) * 32'd16777619;
+        h = (h ^ 32'(MAX_LOOP_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(INDEX_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(TRIP_COUNT_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(LINEAR_COUNT_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(LOOP_II_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(LOOP_EXPORT_LEVELS)) * 32'd16777619;
+        h = (h ^ 32'(NUM_EVENTS)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_COUNT_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(NUM_EVENT_NAMESPACES)) * 32'd16777619;
+        h = (h ^ 32'(MAX_EVENT_SOURCES)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_INPUT_FIFO_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_OUTPUT_FIFO_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(NUM_WAIT_SLOTS)) * 32'd16777619;
+        h = (h ^ 32'(WAIT_RESULT_QUEUE_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(NUM_BARRIERS)) * 32'd16777619;
+        h = (h ^ 32'(MAX_PARTICIPANTS)) * 32'd16777619;
+        h = (h ^ 32'(BARRIER_RELEASE_QUEUE_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(BARRIER_GENERATION_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(ACTION_QUEUE_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(ACTION_RESPONSE_DEPTH)) * 32'd16777619;
+        h = (h ^ 32'(MAX_OUTSTANDING_ACTIONS)) * 32'd16777619;
+        h = (h ^ 32'(ACTION_TAG_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_SEQUENCE_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(TIMEOUT_COUNTER_WIDTH)) * 32'd16777619;
+        h = (h ^ 32'(MAX_PRIORITY_BURST)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_CONTEXT_COORDINATION)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_CLUSTER_LIFECYCLE)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_TIMEOUT)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_CHECKPOINT)) * 32'd16777619;
+        h = (h ^ 32'(SUPPORT_PREDICATED_TOKEN)) * 32'd16777619;
+        h = (h ^ 32'(REQUIRE_CANONICAL_FORMAT)) * 32'd16777619;
+        h = (h ^ 32'(PREDICATE_PROTECTION)) * 32'd16777619;
+        h = (h ^ 32'(EVENT_PROTECTION)) * 32'd16777619;
+        h = (h ^ 32'(CONFIG_WORD_COUNT)) * 32'd16777619;
+        return h;
+    endfunction
 
     if (!CPT_GEOMETRY_VALID) begin : g_invalid_parameters
         cpt_parameters_must_be_valid invalid_parameters ();
@@ -413,6 +515,10 @@ module cpt #(
         assign o_debug_response_error = o_debug_response_valid &&
             (body_debug_valid ? body_debug_error : shell_debug_error);
 
+        wire [3:0] o_body_execution_state;
+
+        wire i_body_activity_request = body_out_pending_q;
+
         tile_shell #(
             .TILE_ID(TILE_ID),
             .TILE_ID_WIDTH(TILE_ID_WIDTH),
@@ -452,6 +558,8 @@ module cpt #(
             .CONTROL_PROTECTION(CONTROL_PROTECTION),
             .ASYNC_RESET(ASYNC_RESET),
             .TILE_CLASS(4),
+            .CHANNEL_TIMEOUT_CYCLES(CHANNEL_TIMEOUT_CYCLES),
+            .ERROR_DISABLE_THRESHOLD(ERROR_DISABLE_THRESHOLD),
             .BODY_CONTEXT_ADVANCE(1),
             .INPUT_ELASTIC_MASK(INPUT_ELASTIC_MASK),
             .OUTPUT_ELASTIC_MASK(OUTPUT_ELASTIC_MASK)
@@ -540,10 +648,10 @@ module cpt #(
             .i_clk(i_clk),
             .i_rstb(i_rstb),
             .i_clock_enable(o_body_clock_enable),
-            .i_execution_state(o_status_execution_state),
+            .i_execution_state(o_body_execution_state),
             .i_owner(o_status_owner_id),
             .i_kernel(o_status_kernel_id),
-            .i_isolate(o_body_isolate),
+            .i_isolate(o_body_isolate || o_status_fatal_error),
             .i_monitor_enable(o_monitor_clock_enable),
             .i_power_state(o_status_power_state),
             .i_counter_index(i_debug_request_address[4:0]),
@@ -609,95 +717,6 @@ module cpt #(
         );
 
         // Every released resource/feature parameter participates in tile identity.
-        function automatic logic [31:0] body_fingerprint;
-            logic [31:0] h;
-            h = 32'h43505401;
-            h = (h ^ 32'(TILE_ID)) * 32'd16777619;
-            h = (h ^ 32'(TILE_ID_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(ARCH_VERSION_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(CAPABILITY_ID_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(SHELL_DATA_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(DATA_METADATA_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(DATA_INPUT_PORTS)) * 32'd16777619;
-            h = (h ^ 32'(DATA_OUTPUT_PORTS)) * 32'd16777619;
-            h = (h ^ 32'(INPUT_BUFFER_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(OUTPUT_BUFFER_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(PREDICATE_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(PREDICATE_METADATA_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(PREDICATE_INPUT_PORTS)) * 32'd16777619;
-            h = (h ^ 32'(PREDICATE_OUTPUT_PORTS)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_INPUT_PORTS)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_OUTPUT_PORTS)) * 32'd16777619;
-            h = (h ^ 32'(CONTEXT_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(CONFIG_DATA_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(CONTEXT_CHECKSUM_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_CONTEXT_CHECKSUM)) * 32'd16777619;
-            h = (h ^ 32'(CONFIG_ASYNC)) * 32'd16777619;
-            h = (h ^ 32'(CONFIG_QUEUE_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(OWNER_ID_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(KERNEL_ID_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(CONTEXT_VERSION_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(RUNTIME_TAG_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(STALL_REASON_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(ERROR_CODE_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(TRACE_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_TRACE)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_RETENTION)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_POWER_OFF)) * 32'd16777619;
-            h = (h ^ 32'(CONTEXT_PROTECTION)) * 32'd16777619;
-            h = (h ^ 32'(CONTROL_PROTECTION)) * 32'd16777619;
-            h = (h ^ 32'(ASYNC_RESET)) * 32'd16777619;
-            h = (h ^ 32'(PREDICATE_LANES)) * 32'd16777619;
-            h = (h ^ 32'(PREDICATE_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_RECORD_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(CONTROL_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(CONTROL_REGISTER_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(FU_PROFILE)) * 32'd16777619;
-            if (ENABLE_PREDICATE != (1))
-                h = (h ^ (32'(ENABLE_PREDICATE) + 32'd1)) * 32'd16777619;
-            if (ENABLE_LOOP_CONTROLLER != (1))
-                h = (h ^ (32'(ENABLE_LOOP_CONTROLLER) + 32'd2)) * 32'd16777619;
-            if (ENABLE_EVENT_BARRIER != (1))
-                h = (h ^ (32'(ENABLE_EVENT_BARRIER) + 32'd3)) * 32'd16777619;
-            if (ENABLE_ACTIONS != (FU_PROFILE >= 1))
-                h = (h ^ (32'(ENABLE_ACTIONS) + 32'd4)) * 32'd16777619;
-            h = (h ^ 32'(MAX_LOOP_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(INDEX_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(TRIP_COUNT_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(LINEAR_COUNT_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(LOOP_II_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(LOOP_EXPORT_LEVELS)) * 32'd16777619;
-            h = (h ^ 32'(NUM_EVENTS)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_COUNT_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(NUM_EVENT_NAMESPACES)) * 32'd16777619;
-            h = (h ^ 32'(MAX_EVENT_SOURCES)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_INPUT_FIFO_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_OUTPUT_FIFO_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(NUM_WAIT_SLOTS)) * 32'd16777619;
-            h = (h ^ 32'(WAIT_RESULT_QUEUE_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(NUM_BARRIERS)) * 32'd16777619;
-            h = (h ^ 32'(MAX_PARTICIPANTS)) * 32'd16777619;
-            h = (h ^ 32'(BARRIER_RELEASE_QUEUE_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(BARRIER_GENERATION_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(ACTION_QUEUE_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(ACTION_RESPONSE_DEPTH)) * 32'd16777619;
-            h = (h ^ 32'(MAX_OUTSTANDING_ACTIONS)) * 32'd16777619;
-            h = (h ^ 32'(ACTION_TAG_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_SEQUENCE_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(TIMEOUT_COUNTER_WIDTH)) * 32'd16777619;
-            h = (h ^ 32'(MAX_PRIORITY_BURST)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_CONTEXT_COORDINATION)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_CLUSTER_LIFECYCLE)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_TIMEOUT)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_CHECKPOINT)) * 32'd16777619;
-            h = (h ^ 32'(SUPPORT_PREDICATED_TOKEN)) * 32'd16777619;
-            h = (h ^ 32'(REQUIRE_CANONICAL_FORMAT)) * 32'd16777619;
-            h = (h ^ 32'(PREDICATE_PROTECTION)) * 32'd16777619;
-            h = (h ^ 32'(EVENT_PROTECTION)) * 32'd16777619;
-            h = (h ^ 32'(CONFIG_WORD_COUNT)) * 32'd16777619;
-            return h;
-        endfunction
 
         localparam logic [31:0] BODY_CAPABILITY = body_fingerprint();
         assign o_status_capability_id = shell_capability ^ BODY_CAPABILITY;

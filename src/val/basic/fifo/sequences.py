@@ -28,16 +28,16 @@ class FifoSequence(uvm_sequence):
         return (self.rng.getrandbits(self.config.width) ^ self.index) & ((1 << self.config.width) - 1)
 
     async def reset(self):
-        await self.send('reset_edge', i_rstb=0, i_valid=1, i_ready=1, i_data=self.data())
+        await self.send('reset_edge', i_rstb=0, i_flush=0, i_valid=1, i_ready=1, i_data=self.data())
         await self.send('release', edge=False, i_rstb=1, i_valid=0, i_ready=0)
 
     async def fill(self, count):
         for _ in range(count):
-            await self.send('fill', i_valid=1, i_ready=0, i_data=self.data())
+            await self.send('fill', i_flush=0, i_valid=1, i_ready=0, i_data=self.data())
 
     async def drain(self):
         for _ in range(self.config.depth + 1):
-            await self.send('drain', i_rstb=1, i_valid=0, i_ready=1)
+            await self.send('drain', i_rstb=1, i_flush=0, i_valid=0, i_ready=1)
 
     async def boundaries(self):
         for count in range(self.config.depth + 1):
@@ -61,6 +61,25 @@ class FifoSequence(uvm_sequence):
         for _ in range(4):
             await self.fill(self.config.depth)
             await self.drain()
+
+    async def flushes(self):
+        # Spec 8.7.1: flush discards every entry and blocks both handshakes.
+        for count in range(self.config.depth + 1):
+            await self.reset()
+            await self.fill(count)
+            await self.send('flush', i_flush=1, i_valid=1, i_ready=1, i_data=self.data())
+            await self.send('after_flush', i_flush=0, i_valid=0, i_ready=1)
+        if self.config.fall_through:
+            for _ in range(32):
+                await self.send('fall_through', i_valid=1, i_ready=1, i_data=self.data())
+            await self.send('fall_through_hold', i_valid=1, i_ready=0, i_data=self.data())
+            await self.drain()
+        if self.config.depth > 1 and self.config.check_internals:
+            await self.fill(1)
+            await self.send('pointer_fault', i_valid=0, i_ready=0)
+            await self.send('error_held', i_valid=0, i_ready=0)
+            await self.send('error_flush', i_flush=1, i_valid=0, i_ready=0)
+            await self.send('after_error_flush', i_flush=0, i_valid=0, i_ready=1)
 
     async def resets_and_payloads(self):
         for count in sorted({0, 1, self.config.depth // 2, self.config.depth}):
@@ -87,12 +106,13 @@ class FifoSequence(uvm_sequence):
         held = None
         for index in range(self.config.random_cycles):
             reset = self.rng.randrange(97) == 0
+            flush = int(self.rng.randrange(61) == 0)
             valid, data = held if held is not None else (int(self.rng.randrange(4) != 0), self.data())
-            item = await self.send(f'random:{index}', random=True, i_rstb=int(not reset),
+            item = await self.send(f'random:{index}', random=True, i_rstb=int(not reset), i_flush=flush,
                                    i_valid=valid, i_data=data, i_ready=int(self.rng.randrange(2) == 0))
             held = ((valid, data) if not reset and valid and item.pre.ports['o_ready'] == '0' else None)
         if held is not None:
-            await self.send('finish_held', i_rstb=1, i_valid=held[0], i_data=held[1], i_ready=1)
+            await self.send('finish_held', i_rstb=1, i_flush=0, i_valid=held[0], i_data=held[1], i_ready=1)
         await self.drain()
 
     async def probe(self):
@@ -115,5 +135,6 @@ class FifoSequence(uvm_sequence):
             await self.probe()
             return
         await self.boundaries()
+        await self.flushes()
         await self.resets_and_payloads()
         await self.randomized()

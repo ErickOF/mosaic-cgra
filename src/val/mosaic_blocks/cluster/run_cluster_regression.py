@@ -17,10 +17,11 @@ from mosaic_uvm.regression import (campaign_status, finish_summary, parse_args, 
     require_simulator, run_simulation, verification_hashes, license_unavailable, parameter_guard)
 from cluster.test_model import ModelTests
 from cluster.events_regression import EVENT_PROFILES, EVENT_INVALID, run_events
-from sources import SOURCES
+from sources import CPT_SOURCES, SFT_SOURCES, SOURCES, VCT_SOURCES
 import generate
 
-PROFILES = ('mvp','permuted','gating_off','small_scratchpad','four_by_four_smoke','partial_commit')
+PROFILES = ('mvp','permuted','gating_off','small_scratchpad','four_by_four_smoke','partial_commit','predicate_network','torus_diagonal','heterogeneous_sft',
+            'heterogeneous_vct','control_cpt','tile_power','tile_power_sft','tile_power_vct')
 
 
 def descriptor_for(name):
@@ -34,6 +35,25 @@ def descriptor_for(name):
     elif name=='gating_off': d['clock_gating']=False
     elif name=='small_scratchpad':
         d.update(scratchpad_banks=2,scratchpad_bank_words=32)
+    elif name=='predicate_network': d['predicate_network']=True
+    elif name=='torus_diagonal': d.update(topology_wrap=1, diagonal_links=1)
+    elif name=='heterogeneous_sft':
+        # Spec 9.2 heterogeneous cluster: one stage of the cycle is an SFT.
+        d['tiles'][2]['class']='SFT'
+        d['tiles'][2]['parameters']=dict(FU_PROFILE=0)
+    elif name=='heterogeneous_vct':
+        # Spec 9.2: a two-lane VCT stage; lane-tagged adapters own its metadata.
+        d['tiles'][0]['class']='VCT'
+    elif name=='control_cpt':
+        # Spec 5.4/9.2: one control tile beside the data tiles.
+        d['tiles'][2]['class']='CPT'
+    elif name.startswith('tile_power'):
+        # Per-tile body power domains; the SFT and VCT variants put those classes in the pipeline.
+        d['power_domains']=True
+        if name=='tile_power_sft':
+            d['tiles'][2]['class']='SFT'
+            d['tiles'][2]['parameters']=dict(FU_PROFILE=0)
+        elif name=='tile_power_vct': d['tiles'][0]['class']='VCT'
     elif name=='four_by_four_smoke':
         d.update(rows=4,cols=4,tiles=[dict(id=100+r*4+c, row=r,col=c,
             **{'class':'MST' if (r,c)==(2,1) else 'BCT'}) for r in range(4) for c in range(4)])
@@ -48,12 +68,15 @@ def write_toml(path, d):
         lines.append(f'{key} = {encoded}')
     for tile in d['tiles']:
         lines.append('\n[[tiles]]')
-        lines.extend(f'{key} = {json.dumps(value)}' for key,value in tile.items())
+        lines.extend(f'{key} = ' + ('{' + ', '.join(f'{k} = {v}' for k,v in value.items()) + '}'
+            if isinstance(value,dict) else json.dumps(value)) for key,value in tile.items())
     path.write_text('\n'.join(lines)+'\n')
 
 
 def hashes():
-    files=[ROOT/f'src/rtl/{name}.sv' for name in SOURCES]
+    files=[ROOT/f'src/rtl/{name}.sv' for name in dict.fromkeys(
+        SOURCES+SFT_SOURCES+('mosaic_blocks/sft',)+VCT_SOURCES+('mosaic_blocks/vct',)+
+        CPT_SOURCES+('mosaic_blocks/cpt',))]
     files += list((ROOT/'src/gen/cluster').glob('*.py'))
     files += [ROOT/'src/gen/cluster/mvp.toml']
     return dict(source_sha256={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
@@ -69,15 +92,23 @@ def run_profile(task):
     artifacts=target/'architecture'
     top=target/'cluster.sv'
     contract=generate.generate(descriptor,top,artifacts)
-    sources=' '.join(str(ROOT/f'src/rtl/{s}.sv') for s in SOURCES)+' '+str(top)
+    # The generator's ordered closure (adds the predicate network, SFT or VCT when used).
+    sources=' '.join(str(ROOT/s) for s in contract['dependency_sha256'])+' '+str(top)
     smoke=name.endswith('_smoke')
-    test_class=('ClusterSmokeTest' if smoke else
+    mode=('smoke' if smoke else 'partial' if name=='partial_commit' else
+          'tile_power' if name.startswith('tile_power') else
+          'predicate' if name=='predicate_network' else
+          'control' if name=='control_cpt' else 'full')
+    test_class=('ClusterSmokeTest' if smoke else 'ClusterPredicateTest' if mode=='predicate' else
+        'ClusterTilePowerTest' if mode=='tile_power' else
+        'ClusterControlTest' if mode=='control' else
         'ClusterCommitFaultTest' if name=='partial_commit' else 'ClusterTest')
     result,log,results,coverage=run_simulation(args,ROOT,TEST_DIR,'cluster','test_cluster',
         test_class,target/'simulation',sources,parameters=contract['descriptor'],environment={
             'CLUSTER_ARTIFACTS':str(artifacts),'CLUSTER_SEED':str(args.seed+index),
-            'CLUSTER_RANDOM_CYCLES':str(args.random_cycles),'CLUSTER_MODE':'smoke' if smoke else 'partial' if name=='partial_commit' else 'full'})
-    row=dict(name=name,status='FAIL',log=str(log),scope='control smoke' if smoke else 'full integration')
+            'CLUSTER_RANDOM_CYCLES':str(args.random_cycles),'CLUSTER_MODE':mode})
+    row=dict(name=name,status='FAIL',log=str(log),scope='control smoke' if smoke else 'tile power domains' if mode=='tile_power' else 'predicate network' if mode=='predicate' else
+        'control tile' if mode=='control' else 'full integration')
     try:
         if result.returncode: raise ValueError(f'make exited {result.returncode}')
         passed_test(results,test_class,'test_cluster')

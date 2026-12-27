@@ -48,7 +48,7 @@ def validate(manifest, functional, trace):
             equal(tags["output"], tags["input"], f"tile {ident} context/version conservation")
             compute_packets += len(tags["output"])
     mapping = functional["schedule"]["mapping"]
-    if functional["job"]["case"]["workload"] in ("dot", "fir"):
+    if functional["job"]["case"]["workload"] in ("dot", "fir", "matvec"):
         routes = [e for e in trace if e["kind"] == "route"]
         for index, route in enumerate(routes):
             stop = routes[index + 1]["cycle"] if index + 1 < len(routes) else float("inf")

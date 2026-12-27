@@ -104,7 +104,8 @@ class SftSequence(TileShellSequence):
         assert not number((await self.runtime(1))['o_runtime_response_error'])
 
     async def traffic(self,ctx,values,*,predicates=None,phases=None,complete=True,
-                      blocked=0,limit=None,allow_recoverable=False,expected_fatal=None):
+                      blocked=0,limit=None,allow_recoverable=False,expected_fatal=None,late=None,
+                      early=None,hold=False,gaps=0.0):
         c=self.c
         ports=required(ctx)
         sent={p:0 for p in ports}
@@ -114,11 +115,18 @@ class SftSequence(TileShellSequence):
         cid=number(self.last['o_status_active_context'])
         identity=cid | version << c.aliases['CI']
         self.active['observed']=[]
+        offered={p:False for p in ports}
         for tick in range(limit or 200+count*80):
             valid=payload=metas=0
             for port in ports:
                 index=sent[port]
-                if index<count:
+                # Spec 8.18 latency injection: a producer may idle between operands,
+                # but an offered operand stays valid and stable until it is accepted.
+                if gaps and not offered[port] and self.rng.random()<gaps:
+                    continue
+                # A late port models a producer whose operand arrives after its partner's.
+                if index<count and tick>=(late or {}).get(port,0):
+                    offered[port]=True
                     # Preserve valid/data until acceptance, including independent stalls.
                     valid |= 1 << port
                     payload |= (values[index][port] & ((1 << c.SHELL_DATA_WIDTH)-1)) << (port*c.SHELL_DATA_WIDTH)
@@ -132,7 +140,13 @@ class SftSequence(TileShellSequence):
                 i_predicate_in_valid=pred_valid,i_predicate_in_payload=pred,
                 i_predicate_in_metadata=cid)
             edge={n:number(v) for n,v in item.edges['core'].items()}
-            for port in ports:sent[port]+=int(bool(valid >> port & edge['o_data_in_ready'] >> port & 1))
+            for port in ports:
+                taken=bool(valid >> port & edge['o_data_in_ready'] >> port & 1)
+                sent[port]+=int(taken)
+                offered[port]=offered[port] and not taken
+            # Operands accepted before a late partner shows how many entries were held.
+            if early and tick==max(late.values())-1:
+                assert sent==sent | early,('Held operands',sent,early)
             pred_sent+=int(bool(pred_valid and edge['o_predicate_in_ready']))
             if number(self.last['o_status_fatal_error']):
                 assert expected_fatal is not None and number(self.last['o_status_error_code'])==expected_fatal
@@ -145,7 +159,7 @@ class SftSequence(TileShellSequence):
                 assert all(n==count for n in sent.values()),sent
                 await self.idle(12)
                 return self.active['observed'].copy()
-            if not complete and tick>=blocked and all(n==count for n in sent.values()):
+            if not complete and (hold or tick>=blocked) and all(n==count for n in sent.values()):
                 return self.active['observed'].copy()
         import cocotb
         body=cocotb.top.g_sft.u_body
@@ -158,7 +172,30 @@ class SftSequence(TileShellSequence):
     async def case(self,ctx,values,**kwargs):
         ctx=ctx | {'steps':len(values)}
         await self.setup_case(ctx)
-        return await self.traffic(ctx,values,**kwargs)
+        observed=await self.traffic(ctx,values,**kwargs)
+        if kwargs.get('expected_fatal') is None and kwargs.get('complete',True):
+            await self.approximation_counters(ctx,len(values))
+        return observed
+
+    async def approximation_counters(self,ctx,beats):
+        """Spec 6.11.2 SFT counters, predicted independently of the RTL."""
+        if not self.c.parameters.get('SUPPORT_PERFORMANCE_COUNTERS',1):return
+        op=ctx['operation']
+        if 10 <= op <= 15 and ctx['predicate_mode']==0:
+            for index,value in {25:beats,26:0,27:0,**{28+m:0 for m in range(4)}}.items():
+                await self.debug(0x80+index,expected=value)
+            self.coverage.hit('approximation_counters')
+            return
+        if not 2 <= op <= 6 or ctx['predicate_mode']!=0:
+            return
+        expected={25:beats*int(op in (2,4,5,6)),
+                  26:beats*ctx['degree']*int(op==3),
+                  27:beats*ctx['iterations']*int(op in (4,5))}
+        for mode in range(4):
+            expected[28+mode]=beats*int(ctx['quality']==mode)
+        for index,value in expected.items():
+            await self.debug(0x80+index,expected=value)
+        self.coverage.hit('approximation_counters')
 
     async def body(self):
         c=self.c
@@ -172,6 +209,13 @@ class SftSequence(TileShellSequence):
             if opcode==20:values += [(1 << (c.SHELL_DATA_WIDTH-1),0)]
             await self.case(ctx,values,blocked=18)
         await self.case(self.context(opcode=15,source_b=1,select_condition=1),[(4,7),(0,3)])
+        # More operands than the FU pipeline and its queue hold, against a stalling
+        # consumer: the readiness offered to the FU must not depend on its valid.
+        for op,enable in ((3,c.FU_PROFILE>=1),(4,c.FU_PROFILE>=2),(5,c.FU_PROFILE>=2 and c.ENABLE_RSQRT),(6,c.FU_PROFILE==3)):
+            if not enable:continue
+            fields={3:dict(degree=min(2,c.POLY_MAX_DEGREE)),6:dict(interpolate=1)}.get(op,dict(quality=2,iterations=2))
+            step=max(1,(1 << (c.INPUT_WIDTH-1))//40)
+            await self.case(self.context(operation=op,signed_data=1,rounding=1,**fields),[(1+k*step%((1 << (c.INPUT_WIDTH-1))-1),0) for k in range(36)])
         for reduction in range(4):
             packed=sum((n & ((1 << c.REDUCTION_ELEMENT_WIDTH)-1)) << (i*c.REDUCTION_ELEMENT_WIDTH)
                        for i,n in enumerate((-3,2,5,-1)[:c.REDUCTION_LANES]))
@@ -211,6 +255,14 @@ class SftSequence(TileShellSequence):
             for base in (0,1):
                 await self.case(self.context(operation=6,base=base,interpolate=1,rounding=1),
                     [(-256 & dmask,0),(0,0),(256,0),(-4096 & dmask,0),(4096,0)])
+        if c.SUPPORT_FUNCTIONS or c.SUPPORT_SOFTMAX:
+            await self.function_cases()
+        if c.SUPPORT_TRIG:
+            await self.trig_cases()
+        if c.SUPPORT_FP16 or c.SUPPORT_BF16:
+            await self.float_cases()
+        else:
+            await self.float_rejections()
         for mode in (0,1):
             await self.case(self.context(operation=8,shift=1,rounding=mode,signed_data=1,
                 saturate=int(bool(c.SUPPORT_SATURATION))),[(5,0),(-5 & dmask,0),(1 << (c.OUTPUT_WIDTH+2),0)])
@@ -226,13 +278,224 @@ class SftSequence(TileShellSequence):
             await self.idle(40)
             # A fresh context preserves state only with explicit source format/version.
             self.coverage.hit('write_accumulator')
+        if c.SYNC_PROFILE==1:
+            await self.rdu_cases()
         await self.validation_and_lifecycle()
         await self.temporal_and_replay()
+        await self.table_overlap()
+        await self.congestion_and_deadlock()
         values=[(self.rng.getrandbits(c.SHELL_DATA_WIDTH),self.rng.getrandbits(c.SHELL_DATA_WIDTH))
                 for _ in range(c.random_cycles)]
         await self.case(self.context(opcode=4,source_b=1),values)
         self.coverage.random_cycles=len(values)
         await self.reset()
+
+    def rdu_capacity(self,port):
+        allocation=self.c.parameters.get('RDU_ALLOCATION',0)
+        total=self.c.RDU_TOTAL_DELAY_ENTRIES
+        return allocation >> (8*port) & 255 if allocation else total//2+int(port<total%2)
+
+    async def rdu_cases(self):
+        """Spec 8.10.1 SFT RDU: each operand may be delayed up to its allocation."""
+        c=self.c
+        dmask=(1 << c.SHELL_DATA_WIDTH)-1
+        caps=[self.rdu_capacity(p) for p in (0,1)]
+        values=[(self.rng.getrandbits(c.SHELL_DATA_WIDTH),self.rng.getrandbits(c.SHELL_DATA_WIDTH))
+                for _ in range(12)]
+        for port in (0,1):
+            if not caps[port]:
+                continue
+            for delay in sorted({1,caps[port]}):
+                ctx=self.context(opcode=4,source_b=1,delays=delay << (8*port))
+                await self.case(ctx,values)
+                self.coverage.hit('rdu_delay')
+                # The undelayed partner arrives later than the delayed operand.
+                await self.case(ctx,values,late={1-port:3*delay+5},blocked=4,
+                                # A one-entry shell buffer with registered ready holds two items.
+                                early={port:delay+(2 if c.INPUT_BUFFER_DEPTH==1 else c.INPUT_BUFFER_DEPTH),1-port:0})
+                self.coverage.hit('rdu_skew')
+        # Both operands delayed by their whole allocation at once.
+        ctx=self.context(opcode=0,source_b=1,signed_data=1,delays=caps[0] | caps[1] << 8)
+        await self.case(ctx,[(n,(-n) & dmask) for n in range(9)],late={0:7})
+        # Delays beyond an operand's allocation are rejected at validation.
+        for port in (0,1):
+            if caps[port]<255:
+                await self.reset()
+                assert not number((await self.runtime(0))['o_runtime_response_error'])
+                await self.provision(self.context(opcode=4,source_b=1,
+                    delays=(caps[port]+1) << (8*port)),activate=False,error=True)
+        self.coverage.hit('rdu_capacity_rejection')
+
+    async def trig_cases(self):
+        """Spec 7.5.7 sine/cosine: quadrant boundaries, negative phases and saturation."""
+        c=self.c
+        dmask=(1 << c.SHELL_DATA_WIDTH)-1
+        f=c.INPUT_FRAC_BITS
+        from sft.model import sine_coefficients
+        degree,fit=sine_coefficients(c.parameters)
+        quarter=1 << (f-2)
+        limit=(1 << (c.INPUT_WIDTH-1))-1
+        phases=[0,1,quarter-1,quarter,quarter+1,2*quarter,3*quarter,4*quarter-1,
+                -1,-quarter,-3*quarter-1,limit,-limit-1]
+        phases+=[self.rng.randrange(-limit-1,limit+1) for _ in range(8)]
+        values=[(x & dmask,0) for x in phases]
+        for trig in (1,2):
+            ctx=self.context(operation=3,trig=trig,degree=degree,signed_data=1,rounding=1,
+                x_min=0,x_max=1 << f)
+            ctx['coefficients']=[fit]*c.POLY_BANKS
+            await self.case(ctx,values)
+            self.coverage.hit(f'trig_{trig}')
+        # A most negative polynomial result has no negation: it saturates.
+        low=-(1 << (c.OUTPUT_WIDTH-1))
+        if -(1 << (c.POLY_COEFFICIENT_WIDTH-1)) <= low:
+            ctx=self.context(operation=3,trig=1,degree=0,signed_data=1)
+            ctx['coefficients']=[[low]+[0]*c.POLY_MAX_DEGREE]*c.POLY_BANKS
+            await self.case(ctx,[((2*quarter) & dmask,0),(0,0)])
+            self.coverage.hit('trig_saturation')
+
+    def float_words(self,fmt):
+        exp,man={1:(5,10),2:(8,7)}[fmt]
+        top=(1 << exp)-1
+        words=[0,1 << 15,(top >> 1) << man,(1 << 15) | (top >> 1) << man,
+               ((top >> 1)-1) << man | 1 << (man-1),1,(1 << man)-1,
+               (top-1) << man | ((1 << man)-1),top << man,(1 << 15) | top << man,
+               top << man | 1 << (man-1),((top >> 1)+3) << man | 5]
+        return words+[self.rng.getrandbits(16) for _ in range(6)]
+
+    async def float_cases(self):
+        """Spec 7.8.1 FP16/BF16 operands and results around the native FUs."""
+        c=self.c
+        sat=int(bool(c.SUPPORT_SATURATION))
+        for fmt in (1,2):
+            if not (c.SUPPORT_FP16 if fmt==1 else c.SUPPORT_BF16):
+                continue
+            values=[(w,0) for w in self.float_words(fmt)]
+            name='fp16' if fmt==1 else 'bf16'
+            for rounding in (0,1):
+                ctx=self.context(operation=2,output_float=fmt,signed_data=1,rounding=rounding,
+                    saturate=sat,interpolate=int(bool(c.SUPPORT_INTERPOLATION)))
+                await self.case(ctx,[(0,0),(1 << c.LUT_INDEX_FRACTION_WIDTH,0),(3,0)])
+            if c.FU_PROFILE:
+                for rounding in (0,1):
+                    await self.case(self.context(operation=3,input_float=fmt,output_float=fmt,
+                        degree=min(2,c.POLY_MAX_DEGREE),signed_data=1,rounding=rounding,
+                        saturate=sat),values)
+                await self.case(self.context(operation=3,input_float=fmt,degree=1,
+                    signed_data=1,rounding=1),values)
+                if c.SUPPORT_TRIG:
+                    await self.case(self.context(operation=3,input_float=fmt,output_float=fmt,
+                        trig=2,degree=1,signed_data=1,rounding=1),values)
+            if c.FU_PROFILE>=2:
+                for op in (4,5):
+                    await self.case(self.context(operation=op,input_float=fmt,output_float=fmt,
+                        signed_data=1,quality=2,iterations=2,rounding=1),values)
+            if c.FU_PROFILE==3:
+                await self.case(self.context(operation=6,input_float=fmt,output_float=fmt,
+                    signed_data=1,interpolate=1,rounding=1),values)
+            self.coverage.hit(f'{name}_conversion')
+        await self.float_rejections()
+
+    async def function_cases(self):
+        """Elementary functions 10..14: LOG (three bases), ERF, ATAN2, SIGMOID, TANH."""
+        c=self.c
+        dmask=(1 << c.SHELL_DATA_WIDTH)-1
+        f=c.INPUT_FRAC_BITS
+        top=(1 << (c.INPUT_WIDTH-1))-1
+        grid=[0,1,-1,1 << (f-1),-(1 << (f-1)),1 << f,-(1 << f),3 << f,-(3 << f),
+              (1 << f)+(1 << (f-2)),top,-top-1,7 << (f-1),-(7 << (f-1))]
+        grid=[x for x in grid if -top-1 <= x <= top]
+        beats=[(x & dmask,0) for x in grid]
+        enabled=lambda k:bool(c.SUPPORT_FUNCTIONS >> k & 1)
+        if enabled(0):
+            positive=[(x & dmask,0) for x in (1,1 << (f-1),1 << f,(1 << f)+(1 << (f-1)),
+                      2 << f,5 << f,top,0,-1 & dmask)]
+            for base in range(3):
+                await self.case(self.context(operation=10,opcode=base,signed_data=1),positive)
+            self.coverage.hit('function_log')
+        if enabled(1):
+            await self.case(self.context(operation=11,signed_data=1),beats)
+            self.coverage.hit('function_erf')
+        if enabled(2):
+            quadrants=[(1 << f,1 << f),(-(1 << f),1 << f),(1 << f,-(1 << f)),(-(1 << f),-(1 << f)),
+                (0,0),(0,1 << f),(1 << f,0),(0,-(1 << f)),(top,-top-1),(1,top),(-top-1,-1),(3 << f,5)]
+            quadrants=[(y & dmask,x & dmask) for y,x in quadrants if abs(y)<=top+1 and abs(x)<=top+1]
+            await self.case(self.context(operation=12,source_b=1,signed_data=1),quadrants)
+            self.coverage.hit('function_atan2')
+        if enabled(3):
+            await self.case(self.context(operation=13,signed_data=1),beats)
+            self.coverage.hit('function_sigmoid')
+        if enabled(4):
+            await self.case(self.context(operation=14,signed_data=1),beats)
+            self.coverage.hit('function_tanh')
+        if c.SUPPORT_SOFTMAX:
+            await self.softmax_cases(beats)
+        rejected=[]
+        if c.SUPPORT_FUNCTIONS:
+            # Back to back requests with a blocked consumer exercise the busy handshake.
+            first=next(k for k in range(5) if enabled(k))
+            await self.case(self.context(operation=10+first,signed_data=1,source_b=int(first==2)),beats[:6],blocked=18)
+            rejected+=[dict(operation=10+first,signed_data=0,datatype=1),
+                       dict(operation=10+first,signed_data=1,input_float=1),
+                       dict(operation=10+first,signed_data=1,opcode=3)]
+        if c.SUPPORT_SOFTMAX:
+            rejected+=[dict(operation=15,signed_data=0,datatype=1),
+                       dict(operation=15,signed_data=1,opcode=4),
+                       dict(operation=15,signed_data=1,input_float=1)]
+        else:
+            rejected.append(dict(operation=15,signed_data=1))
+        rejected+=[dict(operation=10+k,signed_data=1) for k in range(5) if not enabled(k)]
+        for change in rejected:
+            await self.reset()
+            assert not number((await self.runtime(0))['o_runtime_response_error'])
+            await self.provision(self.context(**change),error=True)
+        self.coverage.hit('function_rejection')
+        if c.SUPPORT_SOFTMAX:self.coverage.hit('softmax_rejection')
+
+    async def softmax_cases(self,beats):
+        """Row softmax with the fused primitives: CLEAR, EXPSUM over the row, NORM over the row."""
+        c=self.c
+        dmask=(1 << c.SHELL_DATA_WIDTH)-1
+        f=c.INPUT_FRAC_BITS
+        top=(1 << (c.INPUT_WIDTH-1))-1
+        maximum=min(top,3 << f)
+        logits=[x for x in (maximum,maximum-(1 << f),maximum-(1 << (f-1)),maximum-(2 << f),
+                maximum-(4 << f),maximum-(1 << (f-2)),maximum,-top-1) if -top-1 <= x <= top]
+        def row(op):
+            return [((x & dmask),(maximum & dmask)) for x in logits]
+        for opcode in (3,):
+            await self.case(self.context(operation=15,opcode=opcode,signed_data=1),[(0,0)])
+        self.coverage.hit('softmax_clear')
+        await self.case(self.context(operation=15,opcode=0,signed_data=1,source_b=1),row(0))
+        await self.case(self.context(operation=15,opcode=1,signed_data=1,source_b=1),row(1))
+        await self.case(self.context(operation=15,opcode=2,signed_data=1,source_b=1),row(2))
+        # A positive difference clamps to exp(0); NORM after CLEAR reports the empty sum.
+        await self.case(self.context(operation=15,opcode=0,signed_data=1,source_b=1),
+            [(maximum & dmask,(maximum-(1 << f)) & dmask)])
+        await self.case(self.context(operation=15,opcode=3,signed_data=1),[(0,0)])
+        await self.case(self.context(operation=15,opcode=2,signed_data=1,source_b=1),row(2)[:2])
+        # Second row without CLEAR keeps accumulating (the program owns the clear).
+        await self.case(self.context(operation=15,opcode=3,signed_data=1),[(0,0)])
+        await self.case(self.context(operation=15,opcode=1,signed_data=1,source_b=1),row(1),blocked=18)
+        self.coverage.hit('softmax_row')
+
+    async def float_rejections(self):
+        """Conversion and trigonometry fields outside the profile fail validation."""
+        c=self.c
+        fmt=1 if c.SUPPORT_FP16 else 2 if c.SUPPORT_BF16 else 0
+        rejected=[dict(operation=3,trig=3),dict(operation=3,input_float=3)]
+        if not c.SUPPORT_FP16:rejected.append(dict(operation=3,signed_data=1,input_float=1))
+        if not c.SUPPORT_BF16:rejected.append(dict(operation=2,output_float=2))
+        if not c.SUPPORT_TRIG:rejected.append(dict(operation=3,trig=1,signed_data=1))
+        else:rejected.append(dict(operation=2,trig=1))
+        if fmt:
+            rejected+=[dict(operation=2,input_float=fmt),dict(operation=8,output_float=fmt),
+                       dict(operation=3,input_float=fmt,signed_data=0,datatype=1),
+                       dict(operation=0,input_float=fmt,signed_data=1)]
+        for change in rejected:
+            await self.reset()
+            assert not number((await self.runtime(0))['o_runtime_response_error'])
+            await self.provision(self.context(**change),error=True)
+        self.coverage.hit('float_rejection')
 
     async def validation_and_lifecycle(self):
         c=self.c
@@ -275,7 +538,8 @@ class SftSequence(TileShellSequence):
         await self.traffic(ctx,[(8,0),(9,0),(10,0)],complete=False)
         await self.idle(90)
         value=await self.debug(0x80)
-        assert value>=4,value
+        # Without performance counters the counter address answers zero.
+        assert value>=4 if self.c.parameters.get('SUPPORT_PERFORMANCE_COUNTERS',1) else value==0,value
         self.coverage.hit('counters')
         assert not number((await self.runtime(4))['o_runtime_response_error'])
         await self.idle(20)
@@ -353,6 +617,69 @@ class SftSequence(TileShellSequence):
             assert number(self.last['o_status_fatal_error'])==1
             self.coverage.hit('fault_containment')
             await self.reset()
+
+    async def table_overlap(self):
+        """Spec 8.6: table slices are per context, so a new table or coefficient set
+        loads into an inactive context while the active context keeps using its own."""
+        c=self.c
+        if c.CONTEXT_DEPTH<2:
+            return
+        size=1 << c.LUT_ADDRESS_WIDTH
+        swapped=[[(bank+5)*29+7*(size-1-i) for i in range(size)] for bank in range(c.LUT_BANKS)]
+        top=(1 << (c.LUT_ADDRESS_WIDTH+c.LUT_INDEX_FRACTION_WIDTH))-1
+        values=[(i << c.LUT_INDEX_FRACTION_WIDTH & top,0) for i in (0,1,3,size-1)]
+        pairs=[(self.context(operation=2,bank=0,steps=len(values)),
+                self.context(operation=2,bank=c.LUT_BANKS-1,tables=swapped,steps=len(values)),values)]
+        if c.FU_PROFILE:
+            coefficients=[[(bank+3) << c.INPUT_FRAC_BITS,*[1]*c.POLY_MAX_DEGREE]
+                          for bank in range(c.POLY_BANKS)]
+            pairs.append((self.context(operation=3,degree=1,bank=0,signed_data=1,rounding=1),
+                          self.context(operation=3,degree=c.POLY_MAX_DEGREE,bank=0,signed_data=1,
+                                       rounding=1,coefficients=coefficients,steps=3),
+                          [(0,0),(1 << c.INPUT_FRAC_BITS,0),
+                           (-min(17,1 << (c.INPUT_WIDTH-1)) & ((1 << c.SHELL_DATA_WIDTH)-1),0)]))
+        for current,preload,values in pairs:
+            current=current | {'steps':len(values)}
+            preload=preload | {'steps':len(values)}
+            await self.setup_case(current)
+            # Results stay blocked, so context 0 is executing while context 1 loads.
+            self.base['i_data_out_ready']=0
+            await self.traffic(current,values,complete=False,blocked=10**6,limit=200,hold=True)
+            assert number(self.last['o_status_active_context'])==0
+            await self.provision(preload,1,activate=False)
+            assert number(self.last['o_status_active_context'])==0
+            self.base['i_data_out_ready']=(1 << c.DATA_OUTPUT_PORTS)-1
+            for _ in range(400):
+                await self.cycle()
+                if number(self.last['o_status_execution_state'])==11:
+                    break
+            else:
+                raise AssertionError('Active table context did not finish after the overlap')
+            await self.idle(12)
+            # The preloaded context then runs on the table it loaded.
+            assert not number((await self.cfg(3,1))['o_cfg_response_error'])
+            await self.idle(4)
+            assert not number((await self.runtime(1,context=1))['o_runtime_response_error'])
+            await self.traffic(preload,values)
+            self.coverage.hit('table_overlap')
+
+    async def congestion_and_deadlock(self):
+        """Spec 8.18: randomized producer latency with valid-ready congestion, and
+        deadlock-directed starvation of one operand while results are blocked."""
+        c=self.c
+        dmask=(1 << c.SHELL_DATA_WIDTH)-1
+        ctx=self.context(opcode=0,source_b=1,signed_data=1)
+        for gaps in (0.3,0.7):
+            values=[(self.rng.getrandbits(c.SHELL_DATA_WIDTH),self.rng.getrandbits(c.SHELL_DATA_WIDTH))
+                    for _ in range(24)]
+            await self.case(ctx,values,gaps=gaps,limit=4000)
+        self.coverage.hit('latency_injection')
+        # Operand B is withheld long after A fills every buffer and results stay
+        # blocked; once B arrives the context must still finish without loss.
+        values=[(n,(-n) & dmask) for n in range(1,13)]
+        await self.case(ctx,values,late={1:150},blocked=220,limit=4000)
+        await self.case(ctx,values,late={0:150},blocked=40,gaps=0.5,limit=4000)
+        self.coverage.hit('deadlock_directed')
 
     async def temporal_and_replay(self):
         c=self.c

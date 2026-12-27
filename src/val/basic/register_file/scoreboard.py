@@ -2,7 +2,7 @@
 
 from pyuvm import ConfigDB, uvm_analysis_export, uvm_scoreboard
 from register_file.model import RegisterFileModel, read_violation, write_violation
-from register_file.transaction import Activity, INPUTS, fields
+from register_file.transaction import Activity, INPUTS, fields, known
 
 
 class RegisterFileScoreboard(uvm_scoreboard):
@@ -32,6 +32,9 @@ class RegisterFileScoreboard(uvm_scoreboard):
         if stage == 'post' and item.edge:
             self.coverage.record_writes(observation, model)
             model.step(ports)
+        conflicts = ''.join('1' if c else '0' for c in reversed(model.conflicts(ports)))
+        if known(ports['i_read_enable']):
+            assert ports['o_read_conflict'] == conflicts, f'Bank-conflict assertion failed: {stage}, {item.get_name()}'
         for r, (actual, expected) in enumerate(zip(fields(ports['o_read_data'], config.width), model.reads(ports))):
             if expected is not None:
                 assert actual == expected, f'Read-data assertion failed: port {r}, {stage}, {item.get_name()}: {actual} != {expected}'

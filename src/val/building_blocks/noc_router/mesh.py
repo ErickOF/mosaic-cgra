@@ -46,11 +46,12 @@ class MeshConfig(RouterConfig):
             'o_output_credit_count',
             'o_input_packet_locked',
             'o_output_packet_locked',
+            'o_link_stuck',
             'i_config_port_enable',
             'i_config_fault_port_mask',
         ):
             r[name] *= n
-        for name in EVENTS:
+        for name in (*EVENTS, 'link_stuck'):
             r['o_event_' + name] = n
         return r
 

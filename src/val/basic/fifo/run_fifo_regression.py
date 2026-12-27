@@ -19,15 +19,20 @@ from mosaic_uvm.regression import (
 ROOT = Path(__file__).resolve().parents[4]
 TEST_DIR = Path(__file__).resolve().parent
 DEPENDENCIES = tuple(ROOT / path for path in ('src/rtl/common/dff.sv', 'src/rtl/common/operand_isolation.sv'))
-NAMES = ('DATA_WIDTH', 'DEPTH', 'ASYNC_RESET', 'ALMOST_FULL_LEVEL', 'ALMOST_EMPTY_LEVEL')
+NAMES = ('DATA_WIDTH', 'DEPTH', 'ASYNC_RESET', 'ALMOST_FULL_LEVEL', 'ALMOST_EMPTY_LEVEL', 'FALL_THROUGH')
 PROFILES = tuple((f'w{width}_d{depth}_{style}', width, depth, asynchronous,
-                  depth - 1 if depth > 1 else 1, 1 if depth > 1 else 0)
+                  depth - 1 if depth > 1 else 1, 1 if depth > 1 else 0, 0)
                  for width, depth in product((1, 8, 32, 64, 128, 256), (1, 2, 3, 4, 5, 8, 16, 31))
                  for style, asynchronous in (('sync', 0), ('async', 1)))
-PROFILES += tuple((f'threshold_d{depth}_{style}', 32, depth, asynchronous, 1, depth - 1)
+PROFILES += tuple((f'threshold_d{depth}_{style}', 32, depth, asynchronous, 1, depth - 1, 0)
                   for depth in (2, 3, 4, 5, 8, 16, 31) for style, asynchronous in (('sync', 0), ('async', 1)))
-PROFILES += tuple((f'middle_d{depth}_{style}', 8, depth, asynchronous, depth // 2, depth // 2 - 1)
+PROFILES += tuple((f'middle_d{depth}_{style}', 8, depth, asynchronous, depth // 2, depth // 2 - 1, 0)
                   for depth in (8, 31) for style, asynchronous in (('sync', 0), ('async', 1)))
+# Spec 8.7.1 fall-through (zero-latency empty bypass) profiles.
+PROFILES += tuple((f'fall_through_w{width}_d{depth}_{style}', width, depth, asynchronous,
+                   depth - 1 if depth > 1 else 1, 1 if depth > 1 else 0, 1)
+                  for width, depth in ((1, 1), (8, 2), (32, 3), (32, 4), (64, 8), (8, 31))
+                  for style, asynchronous in (('sync', 0), ('async', 1)))
 INVALID = (
     *((f'{name.lower()}_{label}', {name: value}) for name in ('DATA_WIDTH', 'DEPTH')
       for label, value in (('zero', 0), ('negative', -1), ('x', "32'bx"), ('z', "32'bz"))),
@@ -37,10 +42,12 @@ INVALID = (
       for name, values in (('ALMOST_FULL_LEVEL', (('zero', 0), ('negative', -1), ('above_depth', 5))),
                            ('ALMOST_EMPTY_LEVEL', (('negative', -1), ('equal_depth', 4))))
       for label, value in (*values, ('x', "32'bx"), ('z', "32'bz"))),
+    *((f'fall_through_{label}', {'FALL_THROUGH': value}) for label, value in
+      (('two', 2), ('negative', -1), ('x', "32'bx"), ('z', "32'bz"))),
 )
 PROBES = tuple((f'{style}_{field}_{state}', asynchronous, f'{field}:{state}', field)
                for style, asynchronous in (('sync', 0), ('async', 1))
-               for field, state in product(('i_rstb', 'i_valid', 'i_ready'), 'xz'))
+               for field, state in product(('i_rstb', 'i_flush', 'i_valid', 'i_ready'), 'xz'))
 PROBES += tuple((f'{style}_{field}', asynchronous, f'{field}:1', 'input_stability')
                 for style, asynchronous in (('sync', 0), ('async', 1))
                 for field in ('producer_data', 'producer_valid'))
@@ -50,11 +57,17 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def assertion_define(args, name):
+    """Spec 8.18 HDL assertions run in every profile and probe."""
+    return f'+define+{name}' if args.sim == 'vcs' else f'-D{name}'
+
+
 def simulate(args, build, rtl, parameters, seed, *, probe=''):
     prefix = '-Pfifo.' if args.sim == 'icarus' else '-pvalue+fifo.'
     flags = ' '.join(shlex.quote(f'{prefix}{name}={value}') for name, value in parameters.items())
     return run_simulation(args, ROOT, TEST_DIR, 'fifo', 'test_fifo', 'FifoTest', build,
-        ' '.join(map(str, (*DEPENDENCIES, rtl))), parameters=parameters, compile_args=f'{args.compile_args} {flags}',
+        ' '.join(map(str, (*DEPENDENCIES, rtl, TEST_DIR / 'fifo_assertions.sv'))), parameters=parameters,
+        compile_args=f'{args.compile_args} {flags} {assertion_define(args, "MOSAIC_FIFO_ASSERTIONS")}',
         environment={**{f'FIFO_{name}': str(value) for name, value in parameters.items()},
                      'FIFO_SEED': str(seed), 'FIFO_RANDOM_CYCLES': str(args.random_cycles),
                      'FIFO_CHECK_INTERNALS': '1', 'FIFO_ASSERTION_PROBE': probe})
@@ -63,7 +76,7 @@ def simulate(args, build, rtl, parameters, seed, *, probe=''):
 def assertion_probes(args, build, rtl):
     reports = []
     for name, asynchronous, probe, expected in PROBES:
-        parameters = dict(zip(NAMES, (8, 3, asynchronous, 2, 1)))
+        parameters = dict(zip(NAMES, (8, 3, asynchronous, 2, 1, 0)))
         result, log, results, _ = simulate(args, build / 'assertion_probes' / name, rtl, parameters, args.seed, probe=probe)
         diagnostic = log.read_text(encoding='utf-8')
         detected = False

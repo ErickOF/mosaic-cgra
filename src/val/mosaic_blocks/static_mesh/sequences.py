@@ -8,6 +8,9 @@ from pyuvm import uvm_sequence
 from cocotb.types import LogicArray
 from static_mesh.transaction import INPUTS, MeshItem
 from static_mesh.topology import (
+    allowed,
+    directions,
+    extra_links,
     dimensions,
     physical,
     image,
@@ -596,15 +599,24 @@ class MeshSequence(uvm_sequence):
         self.coverage.hit("flush")
         # All cardinal directions/channels are tested independently, including
         # physically asymmetric masks; absent links are never given substitute routes.
-        for direction in range(4):
+        # Spec 9.3.2/9.9: every port slot, including wraparound, diagonal and
+        # express directions; forward-only profiles have no reverse links at all.
+        for direction, code in enumerate(directions(p)):
             for channel in range(a["H"]):
                 routes = self.one_hop(direction, channel)
+                if not allowed(p, code, channel):
+                    assert not routes, ("Reverse link present", code, channel)
+                    self.coverage.hit("direction_profile")
+                    continue
                 if not routes:
                     continue
                 await self.reset()
                 await self.load(routes)
                 await self.traffic(routes, beats=8, stalls=not p["FLOW_PROFILE"])
-                self.coverage.hit(f"direction_{direction}_channel_{channel}")
+                self.coverage.hit(f"direction_{code}_channel_{channel}")
+                extra = {(n, d) for n, d, _ in extra_links(p)}
+                if any((n, code) in extra for n, o in routes if o >= a["RX"]):
+                    self.coverage.hit("topology_links")
         routes = self.longest_path()
         if routes:
             await self.reset()
@@ -724,8 +736,15 @@ class MeshSequence(uvm_sequence):
                 "registered_path_latency",
             )
         }
-        if p["EXPOSE_BOUNDARY_PORTS"] and self.g["mask"] >> a["IL"]:
+        # Boundary traffic needs one port slot with both ingress and egress.
+        if p["EXPOSE_BOUNDARY_PORTS"] and any(
+            self.g["mask"] >> (a["IL"] + 2 * b) & 3 == 3 for b in range(a["B"])
+        ):
             self.coverage.goals["boundary"] = bool(self.coverage.bins["boundary"])
+        if extra_links(p):
+            self.coverage.goals["topology_links"] = bool(self.coverage.bins["topology_links"])
+        if p["DIRECTION_PROFILE"]:
+            self.coverage.goals["direction_profile"] = bool(self.coverage.bins["direction_profile"])
         for goal in (
             "counters_isolation",
             "dependency_certificate",

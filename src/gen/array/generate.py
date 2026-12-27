@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import sys
 import tomllib
@@ -22,8 +23,58 @@ cluster = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cluster)
 from global_noc_contract import validate as noc_validate, PORTS, ALIASES
 from global_noc_sources import SOURCES as NOC_SOURCES
+PROFILES = {1: 'Array-Single-Cluster', 2: 'Array-MVP', 4: 'Array-Balanced'}
+CLUSTER_KEYS = {'id', 'row', 'col', 'scratchpad_banks', 'scratchpad_bank_words', 'noc_ingress', 'noc_egress'}
 HELPERS = ('mosaic_blocks/array_pkg', 'mosaic_blocks/array_control',
            'mosaic_blocks/array_events', 'mosaic_blocks/array_noc_gateway')
+POWER_HELPERS = ('mosaic_blocks/array_power_control',)
+spec = importlib.util.spec_from_file_location('array_cluster_pg_generator', HERE.parent/'cluster_pg/generate.py')
+cluster_pg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cluster_pg)
+# Per-cluster manager hooks of the power wrapper. Platform inputs and physical outputs are array ports
+# (one slice per cluster); everything else is bound to the array power controller or tied off.
+PG_PLATFORM_IN = ('power_good', 'power_switch_ack', 'isolation_ack', 'retention_save_ack', 'retention_restore_ack',
+                  'sram_power_ack', 'voltage_ready', 'clock_source_ready', 'thermal_emergency', 'voltage_fault',
+                  'clock_fault')
+PG_PLATFORM_OUT = ('power_switch_enable', 'isolation_enable', 'retention_save', 'retention_restore',
+                   'sram_power_mode', 'sram_array_enable', 'sram_periph_enable', 'rail_point', 'power_state',
+                   'transition_active', 'fatal_error')
+PG_CONST = dict(command_authorized="1'b1", system_privileged="1'b1", cancel_valid="1'b0", config_auto_clock_gate="1'b0",
+    config_owner_check="1'b1", config_break_even="1'b1",
+    array_transition_authorized="1'b1", system_transition_authorized="1'b1", global_endpoint_drained="1'b1",
+    fault_excluded="1'b0", counter_snapshot_idle="1'b1", debug_idle="1'b1",
+    mbist_enable="1'b0", test_clock_enable="1'b0", test_authorized="1'b0", response_ready="1'b1",
+    event_ready="1'b1", counter_read="1'b0", counter_read_snapshot="1'b0", counter_snapshot="1'b0",
+    cancel_identity="'0", cancel_tag="'0", config_idle_entry_cycles="32'd32", config_min_gated_residency="32'd8",
+    config_wake_enable="'1", config_allowed_points="1'b1", system_reset_generation="'0", tile_stall_reason="'0",
+    stall_reason="'0", clock_group_request="'0", wakeup_event="'0", wakeup_identity="'0",
+    boundary_drained="'1", boundary_source_valid="'1", boundary_source_ready="'1", counter_index="'0")
+PG_LOOP = dict(reset_ack='o_pm_cluster_reset_request', boundary_endpoint_ack='o_pm_boundary_endpoint_enable',
+               clock_stopped='~o_pm_cluster_clock_enable')
+# Tile power request/response ports of a cluster wrapper and the array_power_control port they meet.
+TILE_REQUEST = {'i_tile_power_request_valid': 'request_valid', 'i_tile_power_request_state': 'request_state',
+                'o_tile_power_request_ready': 'request_ready', 'o_tile_power_response_valid': 'response_valid',
+                'o_tile_power_response_error': 'response_error', 'i_tile_power_response_ready': '1',
+                'o_tile_power_response_state': ''}
+PG_PARAMS = dict(NUM_WAKE_SOURCES=16, NUM_STALL_REASONS=8, NUM_ISOLATION_GROUPS=4, NUM_RETENTION_GROUPS=4,
+                 NUM_POWER_SWITCH_GROUPS=1, NUM_RESET_GROUPS=4, NUM_OPERATING_POINTS=3, NUM_SRAM_POWER_GROUPS=1,
+                 NUM_BOUNDARY_ENDPOINTS=4, NUM_TILES=4, NUM_CLOCK_GROUPS=4)
+
+
+def wrapper_ports(path):
+    """Public ports of a generated wrapper as {name: (direction, width)}."""
+    source = Path(path).read_text()
+    header = source.split(") (", 1)[1].split(");", 1)[0]
+    result = {}
+    for direction, extent, name in re.findall(r"\b(input|output)\s+(?:wire|logic|reg)\s*"
+                                              r"(?:\[([^\]]+)\]\s*)?(\w+)", header):
+        if extent:
+            high, low = extent.split(":")
+            width = cluster.arithmetic(high, PG_PARAMS) - cluster.arithmetic(low, PG_PARAMS) + 1
+        else:
+            width = 1
+        result[name] = direction, width
+    return result
 
 
 def validate(d):
@@ -36,35 +87,82 @@ def validate(d):
     if any(type(d[k]) is not int for k in ('array_id', 'rows', 'cols', 'lifecycle_timeout')):
         raise ValueError('Geometry, identity and timeout must be known integers')
     n = len(d['clusters'])
-    if n not in (1, 2) or d['rows'] != 1 or d['cols'] != n:
-        raise ValueError('Qualified geometries: single-cluster bypass or linear two-cluster MVP')
-    if d['profile'] != ('Array-Single-Cluster' if n == 1 else 'Array-MVP'):
+    if (n, d['rows'], d['cols']) not in ((1, 1, 1), (2, 1, 2), (4, 2, 2)):
+        raise ValueError('Qualified geometries: single cluster, linear two-cluster MVP or 2x2 Balanced array')
+    if d['profile'] != PROFILES[n]:
         raise ValueError('Profile/topology mismatch')
-    if any(d[k] is not False for k in ('power_gating', 'dvfs', 'async_clocks', 'migration', 'resizing')):
-        raise ValueError('Advanced power/CDC/migration/resizing profiles are unsupported')
+    if any(d[k] is not False for k in ('dvfs', 'async_clocks')):
+        raise ValueError('DVFS at array level and CDC profiles are unsupported')
+    if type(d['power_gating']) is not bool:
+        raise ValueError('power_gating must be a boolean')
+    if any(type(d[k]) is not bool for k in ('migration', 'resizing')) or (
+            (d['migration'] or d['resizing']) and len(d['clusters']) < 2):
+        raise ValueError('Migration/resizing need booleans and at least two clusters')
     if type(d['clock_gating']) is not bool or type(d['array_id']) is not int or not 0 <= d['array_id'] < 256:
         raise ValueError('Invalid array identity/clock policy')
     if type(d['lifecycle_timeout']) is not int or not 16 <= d['lifecycle_timeout'] <= 0xffffff:
         raise ValueError('Invalid transition timeout')
     ids, coordinates = set(), set()
     for c in d['clusters']:
-        if set(c) != {'id', 'row', 'col', 'scratchpad_banks', 'scratchpad_bank_words', 'noc_ingress', 'noc_egress'}:
+        if not CLUSTER_KEYS <= set(c) <= CLUSTER_KEYS | {'peer', 'dvfs_rail'}:
             raise ValueError('Incomplete cluster/boundary placement')
         if type(c['id']) is not int or not 0 <= c['id'] < 240 or c['id'] in ids:
             raise ValueError('Duplicate/invalid logical cluster ID')
         if any(type(c[k]) is not int for k in c):
             raise ValueError('Cluster coordinates, SRAM geometry and ports must be integers')
         coordinate = c['row'], c['col']
-        if coordinate in coordinates or c['row'] != 0 or not 0 <= c['col'] < n:
+        if coordinate in coordinates or not 0 <= c['row'] < d['rows'] or not 0 <= c['col'] < d['cols']:
             raise ValueError('Duplicate/invalid coordinate')
         if not all(type(c[k]) is int and 0 <= c[k] < 8 for k in ('noc_ingress', 'noc_egress')):
             raise ValueError('Invalid native mesh boundary')
+        if 'dvfs_rail' in c and (not d['power_gating'] or not 0 <= c['dvfs_rail'] < n):
+            raise ValueError('dvfs_rail needs power_gating and a rail index below the cluster count')
         ids.add(c['id'])
         coordinates.add(coordinate)
+    if n == 4 and any(c['row']*2 + c['col'] != i for i, c in enumerate(d['clusters'])):
+        raise ValueError('Balanced clusters must be listed in row-major order (slot = router index)')
+    peers(d)
     geometries = {(c['scratchpad_banks'], c['scratchpad_bank_words']) for c in d['clusters']}
     if len(geometries) != 1:
         raise ValueError('The qualified MVP requires uniform native cluster memory widths')
     return n
+
+
+def peers(d):
+    """Slot of each cluster's stream peer (the only gateway partner of that cluster).
+
+    A cluster streams with exactly one peer, so a kernel that spans clusters is a set of
+    disjoint pairs. The default is slot ^ 1 (0-1 and 2-3 on a 2x2 array). The optional
+    descriptor key `peer` names the peer's logical cluster ID and must be symmetric.
+    """
+    n = len(d['clusters'])
+    if n == 1: return [None]
+    slot = {c['id']: i for i, c in enumerate(d['clusters'])}
+    result = []
+    for i, c in enumerate(d['clusters']):
+        if 'peer' not in c: result.append(i ^ 1)
+        elif c['peer'] in slot and slot[c['peer']] != i: result.append(slot[c['peer']])
+        else: raise ValueError('Invalid peer cluster')
+    if any(result[result[i]] != i for i in range(n)):
+        raise ValueError('Stream peers must be symmetric pairs')
+    return result
+
+
+def mesh_links(rows, cols):
+    """Directed neighbor links with router ports 1 north, 2 east, 3 south, 4 west."""
+    links = []
+    for r in range(rows):
+        for c in range(cols):
+            node = r*cols + c
+            for port, (dr, dc) in ((1, (-1, 0)), (2, (0, 1)), (3, (1, 0)), (4, (0, -1))):
+                if 0 <= r+dr < rows and 0 <= c+dc < cols:
+                    links.append(dict(source=node, destination=(r+dr)*cols + c+dc, port=port))
+    return links
+
+
+def rails(d):
+    """DVFS rail of every slot; clusters that name the same rail share one regulator and one operating point."""
+    return [c.get('dvfs_rail', i) for i, c in enumerate(d['clusters'])]
 
 
 def toml_text(d):
@@ -135,11 +233,14 @@ def generate(descriptor, output, artifacts):
     n = validate(d)
     artifacts = Path(artifacts)
     artifacts.mkdir(parents=True, exist_ok=True)
-    native, native_paths, catalogs = [], [], []
+    pg = d['power_gating']
+    native, native_paths, catalogs, wrappers = [], [], [], []
     for index, entry in enumerate(d['clusters']):
         cd = tomllib.loads((HERE.parent/'cluster/mvp.toml').read_text())
         cd.update(cluster_id=entry['id'], clock_gating=d['clock_gating'], lifecycle_timeout=d['lifecycle_timeout'],
                   scratchpad_banks=entry['scratchpad_banks'], scratchpad_bank_words=entry['scratchpad_bank_words'])
+        # Power-gated arrays also gate tiles inside the cluster (CPT stays on: its RTL forbids gating).
+        if pg: cd['power_domains'] = True
         target = artifacts/f'cluster_{index}'
         target.mkdir(exist_ok=True)
         path = target/'descriptor.toml'
@@ -152,9 +253,16 @@ def generate(descriptor, output, artifacts):
         native.append(contract)
         native_paths.append(rtl)
         catalogs.append(json.loads((target/'ports.json').read_text()))
-    p = noc_validate(dict(NOC_X=n, NOC_Y=1, NUM_ROUTERS=n, NUM_ENDPOINTS=n,
+        if pg:
+            wrtl, wtcl, _ = cluster_pg.build(cluster_module=f'array_cluster_{index}', cluster_path=rtl,
+                                             wrapper=f'array_cluster_{index}_pg')
+            wpath = target/f'array_cluster_{index}_pg.sv'
+            wpath.write_text(wrtl)
+            (target/'cluster_ports.tcl').write_text(wtcl)
+            wrappers.append(wpath)
+    p = noc_validate(dict(NOC_X=d['cols'], NOC_Y=d['rows'], NUM_ROUTERS=n, NUM_ENDPOINTS=n,
         FLIT_DATA_WIDTH=128, ENDPOINT_DATA_WIDTH=640, INPUT_VC_DEPTH=8, ENDPOINT_RX_VC_DEPTH=8,
-        MAX_ACTIVE_FLOWS=2, NUM_TX_CHANNELS_PER_ENDPOINT=2, NUM_RX_CHANNELS_PER_ENDPOINT=2))
+        MAX_ACTIVE_FLOWS=max(2, n), NUM_TX_CHANNELS_PER_ENDPOINT=2, NUM_RX_CHANNELS_PER_ENDPOINT=2))
     b = Builder()
     for name in ('i_clk', 'i_rstb', 'i_test_mode', 'i_scan_enable'): b.port(name, 'input')
     cp = cluster.ports('array_control', dict(N=n))
@@ -164,63 +272,153 @@ def generate(descriptor, output, artifacts):
     for name in ('o_allocated', 'o_running', 'o_fatal', 'o_completion_mask', 'o_group_masks',
         'o_owner_ids', 'o_kernel_ids', 'o_array_package_ids', 'o_local_package_ids', 'o_context_ids',
         'o_execution_epochs', 'o_allocation_generations', 'o_array_state', 'o_first_error', 'o_busy'):
-        b.port(name, 'output', cp[name][1]); b.assign(name, control[name])
+        source = control[name]
+        if pg and name == 'o_array_state': source = f"(power_o_busy ? 4'd7 : {source})"
+        if pg and name == 'o_busy': source = f'{source} || power_o_busy'
+        b.port(name, 'output', cp[name][1]); b.assign(name, source)
     b.instance('array_control', 'control', cp, control, dict(NUM_CLUSTERS=n, TIMEOUT_CYCLES=d['lifecycle_timeout'],
                     ARCHITECTURE_HASH="256'hMANIFEST"))
+    adaptive = dict(ENABLE_RESIZING=int(d['resizing']), ENABLE_MIGRATION=int(d['migration']))
     # The root and the runtime reserve mutually exclusive management operations.
     b.port('i_runtime_valid', 'input')
     b.port('o_runtime_ready', 'output')
     control['i_runtime_valid'] = b.wire('runtime_valid_admit')
     control['o_runtime_ready'] = b.wire('runtime_ready_native')
+    if pg:
+        # ARRAY_POWER_REQUEST belongs to the always-on power controller; the array root sees the rest.
+        for name in ('valid', 'command', 'status', 'error_code', 'cluster_mask', 'tag', 'array_state'):
+            full = 'o_runtime_response_' + name
+            del b.ports[full]
+            control[full] = b.wire('control_native_' + full, cp[full][1])
     # Replace the instance after changing its two private handshake bindings.
     b.instances.pop()
     b.instance('array_control', 'control', cp, control,
                dict(NUM_CLUSTERS=n, TIMEOUT_CYCLES=d['lifecycle_timeout'],
-                    ARCHITECTURE_HASH="256'hMANIFEST"))
+                    ARCHITECTURE_HASH="256'hMANIFEST", **adaptive))
     # One array root reserves a gateway until the last local response retires.
-    b.port('i_cfg_cluster_slot', 'input')
+    sw = max(1, (n-1).bit_length())
+    b.port('i_cfg_cluster_slot', 'input', sw)
     b.port('i_cfg_array_package_id', 'input', 32)
     b.port('o_cfg_cluster_id', 'output', 8)
-    b.code += ['    logic cfg_busy;', '    logic cfg_slot;',
-               '    wire cfg_select = cfg_busy ? cfg_slot : i_cfg_cluster_slot;']
+    b.code += ['    logic cfg_busy;', f'    logic [{sw-1}:0] cfg_slot;',
+               f'    wire [{sw-1}:0] cfg_select = cfg_busy ? cfg_slot : i_cfg_cluster_slot;']
     maintenance = "!cfg_busy && (i_cfg_request_valid === 1'b0)"
     if n > 1: maintenance += " && (i_noc_cfg_valid === 1'b0) && !o_noc_cfg_response_valid"
-    b.assign('runtime_valid_admit', 'i_runtime_valid && '+maintenance)
-    b.assign('o_runtime_ready', 'runtime_ready_native && '+maintenance)
+    if pg:
+        pc = cluster.ports('array_power_control', dict(N=n, T=len(native[0]['tile_class_table'])))
+        pm = {}
+        for name, (direction, width) in pc.items():
+            if name in ('i_clk', 'i_rstb', 'i_test_mode'): pm[name] = name
+            elif name == 'i_runtime_valid': pm[name] = b.wire('power_valid')
+            elif name == 'o_runtime_ready': pm[name] = b.wire('power_ready')
+            elif name == 'i_response_ready': pm[name] = 'i_runtime_response_ready'
+            elif name == 'i_control_busy': pm[name] = 'control_o_busy'
+            elif name.startswith('i_runtime_'): pm[name] = b.port(name, 'input', width)
+            elif name in ('i_allocated', 'i_running', 'i_fatal', 'i_owner_ids', 'i_kernel_ids',
+                          'i_array_package_ids', 'i_allocation_generations', 'i_execution_epochs'):
+                pm[name] = control['o_' + name[2:]]
+            else: pm[name] = b.wire('power_' + name, width)
+        b.assign(pm['i_runtime_valid'], "i_runtime_valid && (i_runtime_command == 5'd15) && " + maintenance)
+        is_power = "(i_runtime_command == 5'd15)"
+        b.assign('runtime_valid_admit', f'i_runtime_valid && !{is_power} && !power_o_busy && ' + maintenance)
+        b.assign('o_runtime_ready', f'{is_power} ? power_ready : (runtime_ready_native && !power_o_busy && ' + maintenance + ')')
+        for full, power in (('valid', 'o_response_valid'), ('command', 'o_response_command'),
+                            ('status', 'o_response_status'), ('error_code', 'o_response_error_code'),
+                            ('cluster_mask', 'o_response_cluster_mask'), ('tag', 'o_response_tag')):
+            name = 'o_runtime_response_' + full
+            b.port(name, 'output', cp[name][1])
+            b.assign(name, f'power_o_busy ? {pm[power]} : ' + control[name])
+        b.port('o_runtime_response_array_state', 'output', 4)
+        b.assign('o_runtime_response_array_state', "power_o_busy ? 4'd7 : " + control['o_runtime_response_array_state'])
+        tiles = native[0]['tile_power_gating_mask']
+        tcount = len(native[0]['tile_class_table'])
+        b.instance('array_power_control', 'power', pc, pm, dict(NUM_CLUSTERS=n, TIMEOUT_CYCLES=d['lifecycle_timeout'],
+            ARCHITECTURE_HASH="256'hMANIFEST", CLUSTER_IDS=cluster.packed([c['id'] for c in d['clusters']], 8),
+            RAIL_GROUPS=cluster.packed(rails(d), 4), TILES_PER_CLUSTER=tcount, TILE_PG_MASK=f"8'd{tiles}"))
+        b.port('o_power_busy', 'output'); b.assign('o_power_busy', 'power_o_busy')
+        b.port('o_cluster_usable', 'output', n); b.assign('o_cluster_usable', pm['o_cluster_usable'])
+    else:
+        b.assign('runtime_valid_admit', 'i_runtime_valid && '+maintenance)
+        b.assign('o_runtime_ready', 'runtime_ready_native && '+maintenance)
     cmaps = []
     for c, catalog in enumerate(catalogs):
         mapping = {name: name if name in ('i_clk', 'i_rstb', 'i_test_mode', 'i_scan_enable') else
             b.wire(f'c{c}_{name}', width) for name, (_, width) in catalog.items()}
-        b.instance(f'array_cluster_{c}', f'cluster{c}', catalog, mapping)
+        if pg:
+            wcat = wrapper_ports(wrappers[c])
+            # Group resets (i_rstb_g*) are derived inside the wrapper from the manager.
+            pgmap = {k: v for k, v in mapping.items() if k != 'i_clk' and not re.fullmatch(r'i_rstb_g\d', k)}
+            pgmap.update(i_aon_clk='i_clk', i_aon_rstb='i_rstb', i_functional_clk='i_clk')
+            for name, (direction, width) in wcat.items():
+                if name.startswith(('i_tile_', 'o_tile_')):
+                    short = name.split('_', 2)[2]
+                    if name in TILE_REQUEST:
+                        # Requests come from the always-on array_power_control; answers go back to it.
+                        ctl = TILE_REQUEST[name]
+                        if ctl == '1':
+                            pgmap[name] = "'1"
+                        elif name.startswith('i_'):
+                            pgmap[name] = sl(f'power_o_tile_{ctl}', c, width)
+                        else:
+                            pgmap[name] = mapping[name]
+                            if ctl: b.assign(sl(f'power_i_tile_{ctl}', c, width), pgmap[name])
+                    elif name.startswith('i_'):
+                        pgmap[name] = sl(b.port('i_pg_tile_' + short, 'input', n*width), c, width)
+                    else:
+                        pgmap[name] = mapping[name]
+                        b.port('o_pg_tile_' + short, 'output', n*width)
+                        b.assign(sl('o_pg_tile_' + short, c, width), pgmap[name])
+                        if name == 'o_tile_power_state': b.assign(sl('power_i_tile_power_state', c, width), pgmap[name])
+                    continue
+                if not name.startswith(('i_pm_', 'o_pm_')): continue
+                short = name[5:]
+                if name.startswith('i_pm_'):
+                    if short in PG_PLATFORM_IN:
+                        pgmap[name] = sl(b.port('i_pg_' + short, 'input', n*width), c, width)
+                    elif short in PG_CONST: pgmap[name] = PG_CONST[short]
+                    elif short in PG_LOOP: pgmap[name] = PG_LOOP[short].replace('o_pm_', f'c{c}_o_pm_')
+                    elif name in ('i_pm_test_mode', 'i_pm_scan_enable'): pgmap[name] = f'i_{short}'
+                    else: pgmap[name] = sl(b.wire(f'power_o_ctl_{short}', n*width), c, width)
+                else:
+                    pgmap[name] = b.wire(f'c{c}_{name}', width)
+                    if short in PG_PLATFORM_OUT:
+                        b.port('o_pg_' + short, 'output', n*width)
+                        b.assign(sl('o_pg_' + short, c, width), pgmap[name])
+                    if f'i_ctl_{short}' in pc:
+                        b.assign(sl(f'power_i_ctl_{short}', c, width), pgmap[name])
+            b.instance(f'array_cluster_{c}_pg', f'cluster{c}', pgmap, pgmap, dict(CLUSTER_ID=d['clusters'][c]['id']))
+        else:
+            b.instance(f'array_cluster_{c}', f'cluster{c}', catalog, mapping)
         cmaps.append(mapping)
     req = [k for k in catalogs[0] if k.startswith('i_cfg_request_')]
     rsp = [k for k in catalogs[0] if k.startswith('o_cfg_response_')]
     for name in req + rsp + ['o_cfg_request_ready', 'i_cfg_response_ready']:
         b.port(name, *catalogs[0][name])
     b.wire('cfg_authorized')
-    auth = [f"(cfg_select === 1'd{c} && control_o_allocated[{c}] && !control_o_fatal[{c}] && "
+    auth = [f"(cfg_select === {sw}'d{c} && control_o_allocated[{c}] && !control_o_fatal[{c}] && "
         f'i_cfg_request_owner_id === control_o_owner_ids[{16*c}+:16] && '
         f'i_cfg_request_kernel_id === control_o_kernel_ids[{16*c}+:16] && '
-        f'i_cfg_array_package_id === control_o_array_package_ids[{32*c}+:32])' for c in range(n)]
-    b.assign('cfg_authorized', '!control_o_busy && (i_test_mode === 1\'b0) && (' + ' || '.join(auth) + ')')
+        f'i_cfg_array_package_id === control_o_array_package_ids[{32*c}+:32]' +
+        (f' && power_o_cluster_usable[{c}]' if pg else '') + ')' for c in range(n)]
+    b.assign('cfg_authorized', '!control_o_busy && ' + ('!power_o_busy && ' if pg else '') + '(i_test_mode === 1\'b0) && (' + ' || '.join(auth) + ')')
     b.assign('o_cfg_request_ready', '!cfg_busy && cfg_authorized && (' + ' || '.join(
-        f"(cfg_select === 1'd{c} && {cmaps[c]['o_cfg_request_ready']})" for c in range(n)) + ')')
+        f"(cfg_select === {sw}'d{c} && {cmaps[c]['o_cfg_request_ready']})" for c in range(n)) + ')')
     for name in rsp:
-        b.assign(name, 'cfg_busy ? (' + ' : '.join(f"cfg_slot == 1'd{c} ? {cmaps[c][name]}"
+        b.assign(name, 'cfg_busy ? (' + ' : '.join(f"cfg_slot == {sw}'d{c} ? {cmaps[c][name]}"
             for c in range(n)) + " : '0) : '0")
-    b.assign('o_cfg_cluster_id', ' : '.join(f"cfg_slot == 1'd{c} ? 8'd{x['id']}"
+    b.assign('o_cfg_cluster_id', ' : '.join(f"cfg_slot == {sw}'d{c} ? 8'd{x['id']}"
         for c, x in enumerate(d['clusters'])) + " : 8'hff")
     b.code += ['', '    always @(posedge i_clk) begin', "        if (i_rstb !== 1'b1) begin",
-        "            cfg_busy <= 1'b0;", "            cfg_slot <= 1'b0;", '        end else begin',
+        "            cfg_busy <= 1'b0;", f"            cfg_slot <= {sw}'d0;", '        end else begin',
         '            if (i_cfg_request_valid && o_cfg_request_ready) begin',
         "                cfg_busy <= 1'b1;", '                cfg_slot <= i_cfg_cluster_slot;', '            end',
         '            if (o_cfg_response_valid && i_cfg_response_ready &&',
         "                o_cfg_response_last) cfg_busy <= 1'b0;", '        end', '    end', '']
     for c, m in enumerate(cmaps):
         for name in req:
-            b.assign(m[name], f"i_cfg_request_valid && !cfg_busy && cfg_authorized && cfg_select === 1'd{c}"
+            b.assign(m[name], f"i_cfg_request_valid && !cfg_busy && cfg_authorized && cfg_select === {sw}'d{c}"
                 if name == 'i_cfg_request_valid' else name)
-        b.assign(m['i_cfg_response_ready'], f"cfg_busy && cfg_slot == 1'd{c} && i_cfg_response_ready")
+        b.assign(m['i_cfg_response_ready'], f"cfg_busy && cfg_slot == {sw}'d{c} && i_cfg_response_ready")
         runtime = dict(i_runtime_valid=sl(control['o_cluster_valid'], c, 1),
             i_runtime_command=control['o_cluster_command'], i_runtime_owner_id=control['o_command_owner'],
             i_runtime_kernel_id=control['o_command_kernel'], i_runtime_tag=control['o_command_tag'],
@@ -231,7 +429,8 @@ def generate(descriptor, output, artifacts):
         for suffix, target, width in [('ready', 'i_cluster_ready', 1), ('response_valid', 'i_cluster_response_valid', 1),
             ('response_command', 'i_cluster_response_command', 4), ('response_tag', 'i_cluster_response_tag', 16),
             ('response_error_code', 'i_cluster_response_error', 8)]:
-            b.assign(sl(control[target], c, width), m['o_runtime_'+suffix])
+            b.assign(sl(control[target], c, width), m['o_runtime_'+suffix] +
+                     (f' && power_o_cluster_usable[{c}]' if pg and suffix == 'ready' else ''))
         commits = dict(i_cfg_commit_valid=sl(control['o_cluster_commit_valid'], c, 1),
             i_cfg_commit_destination_mask="6'h3f", i_cfg_commit_owner_id=sl(control['o_owner_ids'], c, 16),
             i_cfg_commit_kernel_id=sl(control['o_kernel_ids'], c, 16),
@@ -308,31 +507,42 @@ def generate(descriptor, output, artifacts):
         b.assign(control['i_network_error'], "1'b0")
     b.port('o_manifest_hash', 'output', 256); b.assign('o_manifest_hash', "256'hMANIFEST")
     b.port('o_array_id', 'output', 8); b.assign('o_array_id', f"8'd{d['array_id']}")
-    dependencies = tuple(dict.fromkeys((*cluster.SOURCES, *NOC_SOURCES, 'mosaic_blocks/global_noc', *HELPERS)))
+    extra_front, extra_back = (), ()
+    if pg:
+        sys.path.insert(0, str(HERE.parent/'cluster_power_manager'))
+        from cluster_power_manager_sources import SOURCES as CPM_SOURCES
+        extra_front = ('common/isolation_cell', 'mosaic_blocks/cluster_power_manager_pkg')
+        extra_back = (*CPM_SOURCES, *POWER_HELPERS)
+    dependencies = tuple(dict.fromkeys((*extra_front, *cluster.SOURCES, *NOC_SOURCES, 'mosaic_blocks/global_noc',
+                                        *HELPERS, *extra_back)))
     contract = dict(schema='mosaic-array-contract-v1', descriptor=d, noc_parameters=p,
         cluster_table=[dict(slot=i, **entry, manifest_sha256=native[i]['manifest_sha256'],
             tile_count=4, capacity=native[i]['geometry']['capacity'], profile='Cluster-MVP',
             memory_boundary=i, config_gateway=i, noc_endpoint=i, clock='i_clk', reset='i_rstb')
             for i, entry in enumerate(d['clusters'])],
         packet=dict(endpoint_bits=640, flit_bits=128, fragments=5, vc=0, envelope=[32, 512], padding=[544, 96]),
-        allocation='disjoint whole clusters, immutable mask per owner/kernel; no resize',
+        allocation='disjoint whole clusters, immutable mask per owner/kernel except an enabled RESIZE (grow or shrink '
+            'before configuration) or cold MIGRATE (allocate destination, then release source); a multi-cluster '
+            'kernel is a set of disjoint stream pairs',
         configuration='one reserved array gateway; native configuration_network roots',
         commit='all PREPARE/manifests, captured versions; native COMMIT then VALIDATE; held START',
         events='dedicated ungated parity-protected control network; payload256/sequence32',
         epoch='8-bit array ABI restricted to native nonwrapping epochs 0..15; reset at exhaustion',
         noc_epoch='independent transport epoch; privileged configuration only while all clusters free',
         memory='three native permission-checked SRAM clients and one MST per cluster',
-        power='native clock gating; common clock; always powered',
-        unsupported=['balanced/heterogeneous/sparse arrays', 'standalone services', 'global barriers',
-            'power gating/retention/DVFS', 'CDC/asynchronous reset', 'migration/resizing',
-            'NoC reconfiguration/flush while allocated', 'per-class inter-cluster request/response protocols'],
+        power=('per-cluster cluster_power_domain (always-on cluster_power_manager + switchable cluster); '
+               'array_power_control owns ARRAY_POWER_REQUEST' if pg else
+               'native clock gating; common clock; always powered'),
+        unsupported=['heterogeneous/sparse arrays', 'more than one stream peer per cluster', 'standalone services', 'global barriers',
+            'array-level DVFS coordination' if pg else 'power gating/retention/DVFS', 'CDC/asynchronous reset', 'live migration (migration is cold: destination reconfigured from scratch)',
+            'resizing after configuration', 'NoC reconfiguration/flush while allocated', 'per-class inter-cluster request/response protocols'],
         dependency_sha256={f'src/rtl/{s}.sv': hashlib.sha256((RTL/f'{s}.sv').read_bytes()).hexdigest() for s in dependencies},
         generator_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for directory in (HERE, HERE.parent/'cluster', HERE.parent/'global_noc') for path in directory.glob('*.py')},
         signoff=dict(validation='Python-only', synthesis='Design Compiler (deferred)', lint='NOT_RUN',
                      formal='NOT_RUN', physical='NOT_CHARACTERIZED'))
     contract['features'] = dict(global_noc=n > 1, synchronous=True, cluster_exclusive=True,
-        clock_gating=d['clock_gating'], power_gating=False, migration=False, resizing=False)
+        clock_gating=d['clock_gating'], power_gating=pg, migration=d['migration'], resizing=d['resizing'])
     contract['tables'] = dict(
         CLUSTER_PRESENT_MASK=(1 << n)-1,
         CLUSTER_ID_TABLE=[c['id'] for c in d['clusters']],
@@ -344,11 +554,13 @@ def generate(descriptor, output, artifacts):
         CLUSTER_SCRATCHPAD_TABLE=[dict(capacity=c['geometry']['capacity'],
             banks=c['descriptor']['scratchpad_banks']) for c in native],
         CLUSTER_CLOCK_DOMAIN_TABLE=['i_clk']*n,
-        CLUSTER_POWER_DOMAIN_TABLE=['always_powered']*n,
+        CLUSTER_POWER_DOMAIN_TABLE=[f'PD_CLUSTER_{i} (array_cluster_{i}_pg, rail {rails(d)[i]})' if pg else 'always_powered'
+                                    for i in range(n)],
         STANDALONE_TILE_TABLE=[],
-        GLOBAL_ROUTER_TABLE=[dict(id=c, x=c, y=0) for c in range(n)] if n > 1 else [],
-        GLOBAL_LINK_TABLE=[dict(source=0, destination=1, port=2),
-            dict(source=1, destination=0, port=4)] if n > 1 else [],
+        GLOBAL_ROUTER_TABLE=[dict(id=c, x=c % d['cols'], y=c // d['cols']) for c in range(n)] if n > 1 else [],
+        GLOBAL_LINK_TABLE=mesh_links(d['rows'], d['cols']) if n > 1 else [],
+        STREAM_PEER_TABLE=[dict(cluster=c['id'], peer=d['clusters'][q]['id'])
+            for c, q in zip(d['clusters'], peers(d))] if n > 1 else [],
         NOC_ENDPOINT_TABLE=[dict(cluster=c['id'], endpoint=i, channel=0,
             ingress=c['noc_ingress'], egress=c['noc_egress']) for i, c in enumerate(d['clusters'])]
             if n > 1 else [],
@@ -370,7 +582,9 @@ def generate(descriptor, output, artifacts):
                             'NoC transport and authenticated stream gateways'],
         RESET_ORDER_TABLE=['common synchronous assertion, gate wake, native validity reset',
                            'explicit configuration and runtime launch after reset'],
-        POWER_SEQUENCE_TABLE=['always powered; native gate-safe clock enable only'])
+        POWER_SEQUENCE_TABLE=(['ARRAY_POWER_REQUEST -> cluster_power_manager: RUN, IDLE_ON, CLOCK_GATE, RETENTION, '
+            'OFF, SET_POINT, RECOVER; drain, save, isolate, switch, restore, clock'] if pg else
+            ['always powered; native gate-safe clock enable only']))
     identity = hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
     contract['manifest_sha256'] = identity
     output = Path(output); output.parent.mkdir(parents=True, exist_ok=True)
@@ -380,7 +594,7 @@ def generate(descriptor, output, artifacts):
     (artifacts/'ports.json').write_text(json.dumps(b.ports, indent=2)+'\n')
     def relative(path): return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
     (artifacts/'sources.f').write_text('\n'.join([f'src/rtl/{s}.sv' for s in dependencies] +
-        [relative(path) for path in native_paths] + [relative(output)])+'\n')
+        [relative(path) for path in native_paths] + [relative(path) for path in wrappers] + [relative(output)])+'\n')
     return contract
 
 
@@ -411,8 +625,9 @@ def build_noc(b, n, p, d, control, cmaps):
     for k, width in [('idle', 1), ('accepted_packets', 64), ('delivered_packets', 64)]:
         b.port('o_noc_'+k, 'output', width); b.assign('o_noc_'+k, nm['o_'+k])
     gc = cluster.ports('array_noc_gateway', {})
+    partner = peers(d)
     for c, m in enumerate(cmaps):
-        other = 1-c
+        other = partner[c]
         gm = dict(i_clk='i_clk', i_rstb='i_rstb', i_sequence_clear=
             "i_noc_cfg_valid && o_noc_cfg_ready && i_noc_cfg_command == 3'd4",
             i_enable=f'control_o_running[{c}] && control_o_running[{other}] && '

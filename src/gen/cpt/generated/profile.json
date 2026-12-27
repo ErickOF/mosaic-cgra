@@ -37,6 +37,8 @@
     "CONTEXT_PROTECTION": 0,
     "CONTROL_PROTECTION": 0,
     "ASYNC_RESET": 0,
+    "CHANNEL_TIMEOUT_CYCLES": 0,
+    "ERROR_DISABLE_THRESHOLD": 0,
     "PREDICATE_LANES": 8,
     "PREDICATE_DEPTH": 8,
     "EVENT_RECORD_WIDTH": 256,
@@ -399,10 +401,393 @@
     "physical": "NOT_RUN",
     "power": "NOT_RUN"
   },
+  "tile_class": "CPT",
+  "tile_id": 0,
+  "variant": "CPT-Cluster",
+  "supported_operations": {
+    "0": "PREDICATE",
+    "1": "COMPARE",
+    "2": "LOOP_CONFIG",
+    "3": "LOOP_CONTROL",
+    "4": "EVENT",
+    "5": "BARRIER",
+    "6": "ACTION",
+    "7": "STATUS"
+  },
+  "datatypes": {
+    "predicates": "8-lane Boolean vectors",
+    "compare": "32-bit signed or unsigned integers",
+    "loop_indices": "32-bit signed, 32-bit trip counts",
+    "control_registers": "32-bit typed values (types 1..6)"
+  },
+  "timing": {
+    "latency": "command: execute, optional native wait, retire; native engines report completion through accepted/rejected pulses",
+    "initiation_interval": "one reserved command at a time; event/loop/action engines run concurrently",
+    "loop_initiation_interval": "configurable, 8-bit loop_ii",
+    "precision_dependent_latency": false,
+    "context_switch": "quiet boundary after waits, barriers and actions resolve"
+  },
+  "storage": {
+    "predicate_registers": {
+      "depth": 8,
+      "width": 8,
+      "protection": 0
+    },
+    "control_registers": {
+      "depth": 8,
+      "width": 32
+    },
+    "loop_counters": {
+      "levels": 4,
+      "index_width": 32
+    },
+    "events": {
+      "count": 16,
+      "count_width": 4,
+      "wait_slots": 4,
+      "protection": 0
+    },
+    "barriers": {
+      "count": 4,
+      "participants": 16
+    },
+    "event_fifos": {
+      "input": 8,
+      "output": 8
+    },
+    "context_depth": 4
+  },
+  "result_destinations": [
+    "data output (command results, loop frames)",
+    "predicate registers",
+    "predicate outputs",
+    "control registers",
+    "event output records"
+  ],
+  "ports": {
+    "data_in": {
+      "count": 2,
+      "width": 64,
+      "metadata": 128,
+      "backpressure": true
+    },
+    "data_out": {
+      "count": 1,
+      "width": 64,
+      "metadata": 128,
+      "backpressure": true
+    },
+    "predicate_in": {
+      "count": 2,
+      "width": 8
+    },
+    "predicate_out": {
+      "count": 2,
+      "width": 8
+    },
+    "event_in": {
+      "count": 1,
+      "width": 256
+    },
+    "event_out": {
+      "count": 1,
+      "width": 256
+    },
+    "configuration": {
+      "width": 64,
+      "shared_with_data": false
+    },
+    "routing": "static; events carry shell envelopes with per-source sequence numbers"
+  },
+  "synchronization": {
+    "kind": "elastic command join; event waits and barriers",
+    "event_sequence_width": 16
+  },
+  "execution_modes": [
+    "static spatial",
+    "spatial temporal",
+    "predicated",
+    "event-controlled",
+    "data-driven (elastic)"
+  ],
+  "low_power": {
+    "clock_gating": "body clock enabled only while commands, native engines, egress or timeouts need it; counter 0 observes gated idle cycles",
+    "operand_isolation": "compare ALU and predicate unit enabled only on their command",
+    "precision_gating": "not applicable (control)",
+    "lane_gating": "lane_mask selects active predicate lanes",
+    "writeback_gating": "false predicates suppress register and predicate writes",
+    "idle_states": [
+      "no command",
+      "waiting for event",
+      "waiting for barrier",
+      "waiting for downstream",
+      "completed"
+    ]
+  },
+  "counters": {
+    "0x80": "idle_monitor_cycles",
+    "0x81": "issue",
+    "0x82": "retire",
+    "0x83": "decode_errors",
+    "0x84": "wait_completions",
+    "0x85": "barrier_releases",
+    "0x86": "delivered_iterations",
+    "0x87": "processed_ingress",
+    "0x88": "rejected_ingress",
+    "0x89": "action_timeouts",
+    "0x8a": "command_engine_cycles",
+    "0x8b": "predicate_operations",
+    "0x8c": "event_posts",
+    "0x8d": "event_acknowledgements",
+    "0x8e": "barrier_arrivals",
+    "0x8f": "event_records_out"
+  },
+  "legal_configuration": [
+    "magic and schema match; reserved bits zero",
+    "loop levels bounded: nonzero step for nonzero trips, depth within MAX_LOOP_DEPTH",
+    "command class/opcode legal for the profile; lane mask within PREDICATE_LANES",
+    "predicate/register sources owned by the active context and version",
+    "event, wait-slot and barrier ids in range; participants within MAX_PARTICIPANTS",
+    "actions only with FU_PROFILE and the enabled lifecycle/coordination features"
+  ],
+  "reference_model": "src/val/mosaic_blocks/cpt/model.py",
+  "rtl_generation": {
+    "top": "src/rtl/mosaic_blocks/cpt.sv",
+    "sources": [
+      "src/rtl/common/ecc_pkg.sv",
+      "src/rtl/common/crc_pkg.sv",
+      "src/rtl/mosaic_blocks/tile_shell_pkg.sv",
+      "src/rtl/basic/context_sequencer_pkg.sv",
+      "src/rtl/building_blocks/tile_power_controller_pkg.sv",
+      "src/rtl/building_blocks/predicate_unit_pkg.sv",
+      "src/rtl/building_blocks/scalar_alu_pkg.sv",
+      "src/rtl/building_blocks/event_barrier_pkg.sv",
+      "src/rtl/building_blocks/loop_controller_pkg.sv",
+      "src/rtl/mosaic_blocks/cpt_pkg.sv",
+      "src/rtl/common/dff.sv",
+      "src/rtl/common/counter.sv",
+      "src/rtl/common/decoder.sv",
+      "src/rtl/common/operand_isolation.sv",
+      "src/rtl/common/reset_synchronizer.sv",
+      "src/rtl/common/priority_encoder.sv",
+      "src/rtl/common/write_gate.sv",
+      "src/rtl/common/lane_mask.sv",
+      "src/rtl/common/mux.sv",
+      "src/rtl/basic/fifo.sv",
+      "src/rtl/basic/parity.sv",
+      "src/rtl/basic/ecc.sv",
+      "src/rtl/basic/context_memory.sv",
+      "src/rtl/basic/context_sequencer.sv",
+      "src/rtl/basic/async_fifo.sv",
+      "src/rtl/basic/performance_counters.sv",
+      "src/rtl/basic/register_file.sv",
+      "src/rtl/basic/packer.sv",
+      "src/rtl/basic/stream_join.sv",
+      "src/rtl/basic/round_robin_arbiter.sv",
+      "src/rtl/building_blocks/event_barrier_state.sv",
+      "src/rtl/building_blocks/event_barrier_queue.sv",
+      "src/rtl/building_blocks/event_barrier.sv",
+      "src/rtl/building_blocks/loop_controller.sv",
+      "src/rtl/building_blocks/tile_power_controller.sv",
+      "src/rtl/mosaic_blocks/tile_shell_codec.sv",
+      "src/rtl/mosaic_blocks/tile_shell_state.sv",
+      "src/rtl/mosaic_blocks/tile_shell_queue.sv",
+      "src/rtl/mosaic_blocks/tile_shell.sv",
+      "src/rtl/building_blocks/predicate_unit.sv",
+      "src/rtl/building_blocks/scalar_alu.sv",
+      "src/rtl/mosaic_blocks/cpt_actions.sv",
+      "src/rtl/mosaic_blocks/cpt_egress.sv",
+      "src/rtl/mosaic_blocks/cpt_body.sv"
+    ]
+  },
+  "verification": {
+    "regression": "make cpt-regression"
+  },
+  "characterization": {
+    "area": "NOT_RUN",
+    "timing": "NOT_RUN",
+    "power": "NOT_RUN",
+    "synthesis": "Design Compiler (deferred)"
+  },
+  "timing_classes": {
+    "spec": "7.9",
+    "classes": {
+      "C0": "combinational within the tile cycle",
+      "C1": "fixed one-cycle operation",
+      "CM": "fixed multi-cycle latency",
+      "CI": "iterative variable or configured latency",
+      "CE": "elastic or data-dependent latency"
+    },
+    "mapper_rule": "A mapping may assume only the timing behavior of an FU class; the exact latency comes from characterization, and a mapping that assumes a fixed latency for a CI or CE unit must be rejected (spec 7.9).",
+    "units": {
+      "predicate_unit": "C1",
+      "scalar_alu": "C1",
+      "loop_controller": "CI",
+      "event_barrier": "CE",
+      "tagged_actions": "CE",
+      "timeout_counters": "CI",
+      "dispatch": "CE",
+      "status": "C1"
+    }
+  },
+  "reliability": {
+    "channel_timeout_cycles": 0,
+    "channel_timeout": "disabled",
+    "error_disable_threshold": 0,
+    "tile_disable": "disabled",
+    "rdu_integrity": "per-channel token count (BCT, VCT, SFT RDUs)",
+    "fifo_integrity": "occupancy/pointer check in basic FIFOs; parity/ECC per CONTROL_PROTECTION"
+  },
+  "buffers": [
+    {
+      "name": "shell data input (per port)",
+      "depth": 1,
+      "data_width": 64,
+      "metadata_width": 128,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell data output (per port)",
+      "depth": 1,
+      "data_width": 64,
+      "metadata_width": 128,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell predicate input (per port)",
+      "depth": 1,
+      "data_width": 8,
+      "metadata_width": 64,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell predicate output (per port)",
+      "depth": 1,
+      "data_width": 8,
+      "metadata_width": 64,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell event input (per port)",
+      "depth": 1,
+      "data_width": 256,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell event output (per port)",
+      "depth": 1,
+      "data_width": 256,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "event input FIFO",
+      "depth": 8,
+      "data_width": 256,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "event output FIFO",
+      "depth": 8,
+      "data_width": 256,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    }
+  ],
   "rtl_sha256": {
     "src/rtl/common/ecc_pkg.sv": "16b496a92d3d47cf2943e452aaa1232eae92fd0ab7f679df212a731bd41235f8",
     "src/rtl/common/crc_pkg.sv": "d876f4f2ab9c63e935eae6e9ca81222d4e0fe4648a974f62fd2263a0b5fb9b22",
-    "src/rtl/mosaic_blocks/tile_shell_pkg.sv": "71e5f1abfbcd84971008df02dae1dbcea0d97393b1ffd4f59acd05eaebcf3614",
+    "src/rtl/mosaic_blocks/tile_shell_pkg.sv": "ca6b06cec44840f77c64dfb2645c20fa71b524f7d3d27ff0c7cb891620f1fd0d",
     "src/rtl/basic/context_sequencer_pkg.sv": "367638a64c1a3796b37acdf53c3ab59a9d65cebefccdb40939bc625a9feba070",
     "src/rtl/building_blocks/tile_power_controller_pkg.sv": "b4a598f47e491ca7689bb098597c33c9a05b68a6463e8471e6a7e20913963dd6",
     "src/rtl/building_blocks/predicate_unit_pkg.sv": "8efbedace49cfad4dec5a7a04fe184ba91a8bdc7fb7079b748fa37979ceb7d5c",
@@ -413,38 +798,38 @@
     "src/rtl/common/dff.sv": "578b511eedf04e100d039f14c35998d8079653fd2006c33baad432ea4622fd38",
     "src/rtl/common/counter.sv": "d02f311941ef1fc913b80ab2bb5d66cdc35c817dddacb459e7400b9597d8806f",
     "src/rtl/common/decoder.sv": "ed39d268ad87f931ada335a517e850a0c300f6275d3ffce969150e5422c836cf",
-    "src/rtl/common/operand_isolation.sv": "0ee8a947cb68dcc40f0100ef9eeb5ae1cfc2c60cc0e56957dfac553bc2b5fc51",
-    "src/rtl/common/reset_synchronizer.sv": "3503d53aef9da5d7a8dd1579b807093cfa441106e9727457646d3cb89e6fe2f8",
+    "src/rtl/common/operand_isolation.sv": "738b8b2c4e242a301338d9821bdd46dc69974eee05c91afb21d209774a7fd779",
+    "src/rtl/common/reset_synchronizer.sv": "0147ddb6d8fbce8c27e2c498eb1a9d837a6a44c34cd28e04044cc7a572d4de0d",
     "src/rtl/common/priority_encoder.sv": "78ae31ee0db47b901b7b3df785574cfe50436afdf7029b4aa4d3e1346ac58f4c",
     "src/rtl/common/write_gate.sv": "cd14228f0e72f10e674cf0ed274b01d0bd1b7f7417868ae9d9009420889299b7",
     "src/rtl/common/lane_mask.sv": "ff058d5364ced0ad56b963e8d6403b2fcb04697da1489c4dd60d8a5d3972ec61",
-    "src/rtl/common/mux.sv": "4baec3ae2e53d24121c28f4012839ac6b488249baa4801530d0f5547af6602c5",
-    "src/rtl/basic/fifo.sv": "0937c66148bce63f3ff912a300f28cd4aedc215fab7ba936b53174c170f51a79",
-    "src/rtl/basic/parity.sv": "cb503fb1f9d3ad04c9d1e307f675715e22a555c4ba108b3cad1a5ec1efb63ab6",
-    "src/rtl/basic/ecc.sv": "e370e1cff7d8360a2b8955621a49bcd32b93c7069de31443e03030eeb0406686",
-    "src/rtl/basic/context_memory.sv": "5b160dc782ea71a5e2c89d4ec7f9c03248f15d0d2f98860b5782279099927c5e",
-    "src/rtl/basic/context_sequencer.sv": "e75a5db85861a9c6b9461d3eaf80135166852615cded2b7943c652445ecd5523",
+    "src/rtl/common/mux.sv": "507af8a5d3b51e69fd02bc621b81084abb302aac226c071bb3e92f33cac3dff4",
+    "src/rtl/basic/fifo.sv": "567a853e32b96d72b4f0613d21b6778a5c5e6c44094f8bf706e8ddf34214b05c",
+    "src/rtl/basic/parity.sv": "eeae94e0c039b1206f70d388bea0683d4a2b9c2d3a16ce3dfe01681e2c3a9428",
+    "src/rtl/basic/ecc.sv": "59d3cd0d34b482b431a58abb366a76b144d3117574c826bdc716a5a82fc9ce9c",
+    "src/rtl/basic/context_memory.sv": "e1942504fbc138299d964aae264c0f53d91609e0bf8f56d1f736d7050d3d029c",
+    "src/rtl/basic/context_sequencer.sv": "0e3acbd1f99ba282048cf603a74cbb5125ef0092a30045a69d83382458f012dd",
     "src/rtl/basic/async_fifo.sv": "f1ff5695a5f69916c9ee0bd9d98f0aad2f0b3173390f848378b5cfc21b4fe29a",
-    "src/rtl/basic/performance_counters.sv": "4790d96341d466827b2f215f51c22557c753a0409a765ad614b3efff8ccac704",
-    "src/rtl/basic/register_file.sv": "8c47195e840f5e4f4dc00168d983c5649c8e84624aadc6e6778d6d6d777c7bcc",
-    "src/rtl/basic/packer.sv": "4be33b1a9e8f78e25aef0fc939ee207bb700a301e15e3237b013472169064f9a",
-    "src/rtl/basic/stream_join.sv": "5ca00b530e83229ff8c60fef170253f4424dd545828b782bef611e759fd79fe8",
-    "src/rtl/basic/round_robin_arbiter.sv": "82b9032c942a8221c373b36b4aca58ef03175f4923553a5532d25d1c157d5720",
+    "src/rtl/basic/performance_counters.sv": "9fb38dec3a933caeaa5491f8d83e4f865654c07691278afd6096325c9c3c9013",
+    "src/rtl/basic/register_file.sv": "efb9c571527351372f30100a7711075d4855eab64798651c3dff2300555446c1",
+    "src/rtl/basic/packer.sv": "6e516bf07a0d9e00fe8e4a0f9c202a553064a53c5381a3f2d4ec0bf05cdfc643",
+    "src/rtl/basic/stream_join.sv": "50a40157e6dcb07e61964169aed0b4ded0216882de1b9d1ebea461e82b8034ec",
+    "src/rtl/basic/round_robin_arbiter.sv": "43af683db271620316ed2fd03843f07d23b866af537aa3518a3931b899bc544c",
     "src/rtl/building_blocks/event_barrier_state.sv": "0b04b66385ce678b62d08ad6b4db0a4b27f21f41c7affdb315fc855a3ff85a51",
-    "src/rtl/building_blocks/event_barrier_queue.sv": "0c3c936f9aed20e76e8c84d983dff23fb4c64748c4aea7c09954eef0ad63aca9",
-    "src/rtl/building_blocks/event_barrier.sv": "923028f6088af6ec2b4cd0c7c184af5082e23f7aefff06aa14e9f0d6708bf77c",
-    "src/rtl/building_blocks/loop_controller.sv": "9e55ffc5497f7f60a67db9dd5b00314ab6df3c89eb1d3a25204130a97b72d365",
-    "src/rtl/building_blocks/tile_power_controller.sv": "bb017271a05fd1de8e194016f069cbf5814d54ce6ca231bf0c313c647f9d67b4",
-    "src/rtl/mosaic_blocks/tile_shell_codec.sv": "1b5168c1f58845865c7c2211e3f997ca6ffdd4584cf13c983a77ab63a3f02cf9",
+    "src/rtl/building_blocks/event_barrier_queue.sv": "c53b2ecbf9d5f68ebef2f22b587715aabeb754b6f843a75d405630303fc5f95e",
+    "src/rtl/building_blocks/event_barrier.sv": "da24989b2107cd32f280bae1930e07c9ccafac1fb98154084908a74158d3af9f",
+    "src/rtl/building_blocks/loop_controller.sv": "1a24cd15acf1b753171781d3387a9d2e34ba0d6d78483f32d6373c775f85b70e",
+    "src/rtl/building_blocks/tile_power_controller.sv": "b92627e79301fe08684e773e2c31b563bc67cf387a07f64f3acfc5fda74bc524",
+    "src/rtl/mosaic_blocks/tile_shell_codec.sv": "0fbc28115e26d7c2fb0ecab888c1d0acbefaaaf771931f02414a14f810ca2299",
     "src/rtl/mosaic_blocks/tile_shell_state.sv": "b93b8685f3deb50d39f01f28828fee60fbab91503984d9befea9475dd2983f4e",
     "src/rtl/mosaic_blocks/tile_shell_queue.sv": "6008d3817c7c5f117ab371b67d4b28401161d51d1ade28ee26032a49bb00ed49",
-    "src/rtl/mosaic_blocks/tile_shell.sv": "c7ec7e7bd6069578d0cee8d6ede47b73e5a98831795c7a7c03191c6f38076212",
-    "src/rtl/building_blocks/predicate_unit.sv": "bab0eb80cd2ce054859e84387cfb6512c4f75a06415101411c5a5e2799c0fe9d",
-    "src/rtl/building_blocks/scalar_alu.sv": "8b584da1594f739011a9b83775cb58985bd518b7a025860f36c3aa2180d3b7cd",
-    "src/rtl/mosaic_blocks/cpt_actions.sv": "2ccd343d105b41a12e8db771c80baabd29b28a2f53c374942ab6157e3b498d9d",
+    "src/rtl/mosaic_blocks/tile_shell.sv": "95a913ebb2c620d7b3d87120a46e40e524603e801e725220c2db416436bc0d1d",
+    "src/rtl/building_blocks/predicate_unit.sv": "60fa37094566b2e6d9f2ce5289daa7c8ff1f924e0fef91b83499ac72743340db",
+    "src/rtl/building_blocks/scalar_alu.sv": "803e86d7cc0fc90b9e6a494c2d0fc724b7417cf74a6bc795ef5008a99db325a2",
+    "src/rtl/mosaic_blocks/cpt_actions.sv": "e3e33925b55fe4a7756fd9691a3ae18dc8b0cdc74603e2d7d50fb80b2db67d92",
     "src/rtl/mosaic_blocks/cpt_egress.sv": "406bf0d7d43eebe1614789e93eec4da8fe284af64c3a4641e9d2a1ac57d1917a",
-    "src/rtl/mosaic_blocks/cpt_body.sv": "53e871eef28cf5ad0b5f0450bd0879e30bcd9704d46094d0e0e85abdff71eae9",
-    "src/rtl/mosaic_blocks/cpt.sv": "e223a7c330448a838430e552c0e7b818f587ad56cd24ec2e5f87aec76d15c57b"
+    "src/rtl/mosaic_blocks/cpt_body.sv": "2f5c623d05721f9c3cba981b185d73def782b175487b8672c9914a1023f40358",
+    "src/rtl/mosaic_blocks/cpt.sv": "d75504bfdab08d6917b558587945eae5797689945c75429e2c146c86f413240b"
   },
-  "contract_sha256": "16b6dc6c341b6eda2ed2399c54ddd1ab15504b378ea3960ac9ed3d5aaeb41c39"
+  "contract_sha256": "5157c7dacb28da5bc84b7da561f854971e4629f3eaecb7d59c00a7dce8c30dbd"
 }

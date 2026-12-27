@@ -8,6 +8,51 @@ def bits(n):
     return max(1, (n - 1).bit_length())
 
 
+TOPOLOGY_KEYS = ("TOPOLOGY_WRAP", "DIAGONAL_LINKS", "EXPRESS_SPAN", "DIRECTION_PROFILE")
+# Direction codes: 0 N, 1 S, 2 E, 3 W, 4 NE, 5 SW, 6 NW, 7 SE, 8..11 express N, S, E, W.
+STEPS = {0: (-1, 0), 1: (1, 0), 2: (0, 1), 3: (0, -1), 4: (-1, 1), 5: (1, -1), 6: (-1, -1),
+         7: (1, 1), 8: (-1, 0), 9: (1, 0), 10: (0, 1), 11: (0, -1)}
+FORWARD = {1, 2, 5, 7, 9, 10}
+
+
+def topo(p):
+    return {k: p.get(k, 0) for k in TOPOLOGY_KEYS}
+
+
+def directions(p):
+    """Port slot order: cardinal, then diagonal, then express direction codes."""
+    t = topo(p)
+    return [*range(4), *(range(4, 8) if t["DIAGONAL_LINKS"] else ()),
+            *(range(8, 12) if t["EXPRESS_SPAN"] else ())]
+
+
+def slot(p, code):
+    return directions(p).index(code)
+
+
+def peer(p, node, code):
+    r, c = p["MESH_ROWS"], p["MESH_COLS"]
+    t = topo(p)
+    if code not in directions(p):
+        return -1
+    dr, dc = STEPS[code]
+    if code >= 8:
+        dr, dc = dr * t["EXPRESS_SPAN"], dc * t["EXPRESS_SPAN"]
+    row, col = node // c + dr, node % c + dc
+    if code < 4 and dc and t["TOPOLOGY_WRAP"] & 1:
+        col %= c
+    if code < 4 and dr and t["TOPOLOGY_WRAP"] & 2:
+        row %= r
+    if not (0 <= row < r and 0 <= col < c) or row * c + col == node:
+        return -1
+    return row * c + col
+
+
+def allowed(p, code, channel):
+    profile = topo(p)["DIRECTION_PROFILE"]
+    return profile == 0 or code in FORWARD or (profile == 2 and channel == 0)
+
+
 def dimensions(p):
     r, c, h, tx, rx = (
         p[k]
@@ -27,8 +72,8 @@ def dimensions(p):
         TX=tx,
         RX=rx,
         N=n,
-        I=tx + 4 * h,
-        O=rx + 4 * h,
+        I=tx + len(directions(p)) * h,
+        O=rx + len(directions(p)) * h,
         D=p["LINK_DATA_WIDTH"],
         M=p["LINK_METADATA_WIDTH"],
         CD=p["CONTEXT_DEPTH"],
@@ -42,7 +87,7 @@ def dimensions(p):
     )
     a.update(
         B=2 * h * (r + c),
-        IL=2 * h * (r * (c - 1) + (r - 1) * c),
+        IL=2 * h * (r * (c - 1) + (r - 1) * c) + h * len(extra_links(p)),
         S=bits(a["I"]),
         OS=bits(a["O"]),
         NI=bits(n),
@@ -63,6 +108,20 @@ def dimensions(p):
     return a
 
 
+def extra_links(p):
+    """Wraparound, diagonal and express links, one entry per (node, direction)."""
+    r, c = p["MESH_ROWS"], p["MESH_COLS"]
+    result = []
+    for node in range(r * c):
+        for code in directions(p):
+            dst = peer(p, node, code)
+            row, col = node // c, node % c
+            base = code < 4 and (row > 0, row + 1 < r, col + 1 < c, col > 0)[code]
+            if dst >= 0 and not base:
+                result.append((node, code, dst))
+    return result
+
+
 def links(p):
     a = dimensions(p)
     r, c, h = a["R"], a["C"], a["H"]
@@ -79,10 +138,14 @@ def links(p):
                 result.extend(
                     [(north, 1, channel, north + c, 0), (north + c, 0, channel, north, 1)]
                 )
+    for node, code, dst in extra_links(p):
+        for channel in range(h):
+            result.append((node, code, channel, dst, code ^ 1))
     return result
 
 
 def boundary(p):
+    """Boundary slots keep their numbering; wrapped sides are never present."""
     a = dimensions(p)
     r, c, h = a["R"], a["C"], a["H"]
     return (
@@ -104,9 +167,10 @@ def physical(p):
             dict(
                 index=index,
                 source_node=src,
-                source_port=a["RX"] + d * a["H"] + k,
+                source_port=a["RX"] + slot(p, d) * a["H"] + k,
                 destination_node=dst,
-                destination_port=a["TX"] + arrival * a["H"] + k,
+                destination_port=a["TX"] + slot(p, arrival) * a["H"] + k,
+                allowed=allowed(p, d, k),
             )
         )
     if p["EXPOSE_BOUNDARY_PORTS"]:
@@ -118,19 +182,22 @@ def physical(p):
                         boundary_input=b,
                         destination_node=node,
                         destination_port=a["TX"] + d * a["H"] + k,
+                        allowed=peer(p, node, d) < 0 and allowed(p, d ^ 1, k),
                     ),
                     dict(
                         index=a["IL"] + 2 * b + 1,
                         source_node=node,
                         source_port=a["RX"] + d * a["H"] + k,
                         boundary_output=b,
+                        allowed=peer(p, node, d) < 0 and allowed(p, d, k),
                     ),
                 ]
             )
     default = sum(
         1 << e["index"]
         for e in edges
-        if all((nodes >> e[key]) & 1 for key in ("source_node", "destination_node") if key in e)
+        if e["allowed"]
+        and all((nodes >> e[key]) & 1 for key in ("source_node", "destination_node") if key in e)
     )
     mask = p.get("LINK_PRESENT_MASK", default)
     for e in edges:
@@ -145,8 +212,9 @@ def physical(p):
             for source in range(a["I"]):
                 ip = source < a["TX"] or (node, source) in ins
                 op = out < a["RX"] or (node, out) in outs
-                incoming = (source - a["TX"]) // a["H"] if source >= a["TX"] else -1
-                outgoing = (out - a["RX"]) // a["H"] if out >= a["RX"] else -1
+                codes = directions(p)
+                incoming = codes[(source - a["TX"]) // a["H"]] if source >= a["TX"] else -1
+                outgoing = codes[(out - a["RX"]) // a["H"]] if out >= a["RX"] else -1
                 straight = incoming >= 0 and outgoing == (incoming ^ 1)
                 turn = incoming >= 0 and outgoing >= 0 and outgoing != incoming
                 legal = (
@@ -172,7 +240,10 @@ def topology_id(p):
     a = dimensions(p)
     g = physical(p)
     value = 0x534D0101
-    values = [p[k] for k in DEFAULTS]
+    values = [p[k] for k in DEFAULTS if k not in TOPOLOGY_KEYS]
+    # Topology options mix in only when used, so released IDs are unchanged.
+    if any(topo(p).values()):
+        values += [topo(p)[k] for k in TOPOLOGY_KEYS]
     # The RTL consumes all mask bits in little-endian bit order.
     values += [(g["nodes"] >> k) & 1 for k in range(a["N"])]
     values += [(g["mask"] >> k) & 1 for k in range(a["L"])]
@@ -301,6 +372,16 @@ def manifest(p):
         links=g["mask"],
         connectivity=g["connectivity"],
         directed_edges=g["edges"],
+        topology=dict(
+            wrap=dict(east_west=bool(topo(p)["TOPOLOGY_WRAP"] & 1),
+                      north_south=bool(topo(p)["TOPOLOGY_WRAP"] & 2)),
+            port_directions=directions(p),
+            direction_codes="0 N, 1 S, 2 E, 3 W, 4 NE, 5 SW, 6 NW, 7 SE, 8-11 express N/S/E/W",
+            express_span=topo(p)["EXPRESS_SPAN"],
+            directionality=("bidirectional", "forward only (south/east-going)",
+                            "forward on every channel, reverse on channel 0")[
+                                topo(p)["DIRECTION_PROFILE"]],
+            reverse_links_assumed=False),
         latency="neighbor_hops + 1 node stages; one per queued boundary",
         reverse_ready_nodes=1,
         late_stall_entries_per_internal_link=1,

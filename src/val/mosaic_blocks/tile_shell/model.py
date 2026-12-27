@@ -94,7 +94,7 @@ class ShellModel:
                     result['read_data'] = self.images[ctx][word]
                 elif command == 2:
                     snapshot = dict(context=ctx, version=self.versions[ctx], image=self.image(ctx), tag=tag,
-                                    crc=crc32c(self.image(ctx)), sent=False)
+                                    crc=crc32c(self.image(ctx)) if c.SUPPORT_CONTEXT_CHECKSUM else 0, sent=False)
                     self.validations.append(snapshot)
                     result = None
                 elif command == 3:
@@ -104,7 +104,7 @@ class ShellModel:
                     self.validated[ctx] = False
                 elif command == 5:
                     result.update(read_data=(self.written[ctx] | int(self.validated[ctx]) << c.CONFIG_WORD_COUNT) &
-                                  ((1 << c.CONFIG_DATA_WIDTH) - 1), crc=crc32c(self.image(ctx)))
+                                  ((1 << c.CONFIG_DATA_WIDTH) - 1), crc=crc32c(self.image(ctx)) if c.SUPPORT_CONTEXT_CHECKSUM else 0)
         if result is not None:
             result['error_code'] = error
         self.cfg_responses[tag] = result
@@ -238,12 +238,21 @@ class ShellModel:
         return transfers
 
 
+RELIABILITY = ('CHANNEL_TIMEOUT_CYCLES', 'ERROR_DISABLE_THRESHOLD')
+
+
 def capability_id(parameters):
-    descriptor = b''.join(parameters[n].to_bytes(4, 'little') for n in DEFAULTS if n != 'TILE_ID')
+    descriptor = b''.join(parameters[n].to_bytes(4, 'little') for n in DEFAULTS
+                          if n not in ('TILE_ID', *RELIABILITY))
     for name, count in (('INPUT_ELASTIC_MASK', 'DATA_INPUT_PORTS'),
                         ('OUTPUT_ELASTIC_MASK', 'DATA_OUTPUT_PORTS')):
         descriptor += parameters[name].to_bytes(4 * ((parameters[count] + 31) // 32), 'little')
     digest = 2166136261
     for byte in descriptor:
         digest = ((digest ^ byte) * 16777619) % (1 << 32)
+    # Spec 8.15 options change the identity only when enabled.
+    if any(parameters.get(n, 0) for n in RELIABILITY):
+        for byte in (parameters.get('CHANNEL_TIMEOUT_CYCLES', 0).to_bytes(4, 'little') +
+                     parameters.get('ERROR_DISABLE_THRESHOLD', 0).to_bytes(4, 'little')):
+            digest = ((digest ^ byte) * 16777619) % (1 << 32)
     return digest % (1 << parameters['CAPABILITY_ID_WIDTH'])

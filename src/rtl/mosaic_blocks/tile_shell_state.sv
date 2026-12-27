@@ -5,6 +5,9 @@ module tile_shell_state #(
     parameter int WIDTH = 32,
     parameter int PROTECTION = 0,
     parameter logic [WIDTH-1:0] RESET_VALUE = '0,
+    // 1 gives the state its own reset when there is no protection, so the
+    // outputs do not pass through the validity witness. 0 keeps the original.
+    parameter int RESET_PAYLOAD = 0,
     localparam int CODE = ecc_pkg::code_width(WIDTH, PROTECTION)
 ) (
     input logic i_clk,
@@ -62,7 +65,28 @@ module tile_shell_state #(
         .o_q(stored)
     );
 
-    assign o_data = valid || valid_bad ? decoded : RESET_VALUE;
-    assign o_bad = valid_bad || (valid && bad) || (valid_corrected && corrected);
-    assign o_corrected = !o_bad && (valid_corrected || (valid && corrected));
+    if (PROTECTION == 0 && RESET_PAYLOAD == 1) begin : g_reset_payload
+        // The validity witness is the same register in every instance, so
+        // synthesis merges it into one flop that gates every state bit of the
+        // tile. Here a copy of the state resets to RESET_VALUE itself and the
+        // outputs read it directly. The witnessed copy above has no load left.
+        wire [WIDTH-1:0] reset_payload;
+
+        dff #(.WIDTH(WIDTH), .RESET_VALUE(RESET_VALUE)) u_reset_payload (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb),
+            .i_enable(i_enable),
+            .i_d(i_data),
+            .o_q(reset_payload)
+        );
+
+        assign o_data = reset_payload;
+        // Same unknown check as the plain codec. Synthesis folds it away.
+        assign o_bad = !(^ reset_payload === 1'b0 || ^ reset_payload === 1'b1);
+        assign o_corrected = 1'b0;
+    end else begin : g_witnessed
+        assign o_data = valid || valid_bad ? decoded : RESET_VALUE;
+        assign o_bad = valid_bad || (valid && bad) || (valid_corrected && corrected);
+        assign o_corrected = !o_bad && (valid_corrected || (valid && corrected));
+    end
 endmodule

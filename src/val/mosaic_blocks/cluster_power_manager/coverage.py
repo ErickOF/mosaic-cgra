@@ -37,6 +37,13 @@ class PowerCoverage(CoverageCollector):
             'unprotected_profile_has_known_registered_physical_controls')] = False
         if p['CONTROL_PROTECTION'] == 2:
             self.goals['secded_corrects_single_bit_control_storage_fault'] = False
+        if p['SUPPORT_POWER_GATING'] or p['SUPPORT_DVFS']:
+            if p['SUPPORT_POWER_GATING']:
+                self.goals['retention_and_off_save_isolate_power_down_and_restore_in_order'] = False
+            if p['SUPPORT_DVFS']:
+                self.goals['dvfs_stops_clock_changes_point_and_restarts_after_stable_supply'] = False
+        else:
+            self.goals['low_power_states_are_rejected_when_not_configured'] = False
         self.goals.update(dict.fromkeys((
             'coordinated_reset_reconciles_each_startup_and_gate_phase',
             'power_glitch_requires_full_requalification_and_startup_ack_timeouts_contain',

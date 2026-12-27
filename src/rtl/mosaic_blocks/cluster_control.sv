@@ -433,6 +433,7 @@ module cluster_control #(
                 CLUSTER_RELEASE: begin
                     n.state = CLUSTER_FREE;
                     n.allocated = 1'b0;
+                    n.epoch = '0;
                     n.package_id = '0;
                     n.context_id = '0;
                     n.launched = 1'b0;

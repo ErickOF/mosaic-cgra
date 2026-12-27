@@ -89,15 +89,18 @@ class SftScoreboard(uvm_subscriber):
                                ('empty','result_empty'),('suppress','result_suppress')]:
                 assert expected[key]==b[signal], (key,expected[key],b[signal],op['ctx']['operation'],op['ctx']['opcode'],op)
             latency=self.cycles-op['cycle']
-            assert latency>=3, ('Premature retirement',latency)
+            # STREAM_DIRECT issues on FU accept, one cycle later than the queued path.
+            minimum=2 if c.parameters.get('STREAM_DIRECT',0)==1 and c.parameters.get('STREAM_ISSUE',0)==1 and op['ctx']['operation'] in (2,3,4,5,6) else 3
+            assert latency>=minimum, ('Premature retirement',latency)
             coverage.latencies.setdefault(str(op['ctx']['operation']),set()).add(latency)
             ctx=op['ctx']
             assert b['write_rf']==int(op['predicate'] and not expected['flags']&1 and ctx['write_rf'])
             meta=op['metadata']
             meta=(meta & ~(1 << (c.aliases['CI']+c.CONTEXT_VERSION_WIDTH))) | int(not op['predicate']) << (c.aliases['CI']+c.CONTEXT_VERSION_WIDTH)
-            for value,offset,bits in ((ctx['operation'],64,8),(ctx['quality'],72,2),
+            annotations=((ctx['operation'],64,8),(ctx['quality'],72,2),
                 (ctx['model'],80,32),(expected['flags'],112,16),(expected['count'],128,16),
-                (int(expected['empty']),144,1),(ctx['result_format'],152,8)):
+                (int(expected['empty']),144,1),(ctx['result_format'],152,8))
+            for value,offset,bits in annotations if c.parameters.get('RESULT_ANNOTATIONS',1) else ():
                 meta=(meta & ~(((1 << bits)-1) << offset)) | value << offset
             if not expected['suppress']:
                 for port in range(c.DATA_OUTPUT_PORTS):

@@ -17,6 +17,9 @@ class PhysicalPeers:
         self.foreign = deque()
         self.cycle = 0
         self.held_response = None
+        self.settled_point = 0
+        self.point_timer = 0
+        self.point_delay = 6
 
     def drive(self, ports, previous, parameters):
         if previous is not None:
@@ -29,6 +32,22 @@ class PhysicalPeers:
             ports['i_reset_ack'] = observed['o_cluster_reset_request']
             ports['i_boundary_endpoint_ack'] = observed['o_boundary_endpoint_enable']
             ports['i_clock_stopped'] = int(not observed['o_cluster_clock_enable'])
+            if parameters['SUPPORT_POWER_GATING']:
+                # Power switches, retention cells and SRAM macros acknowledge
+                # their requested level after the same latency as the rest.
+                ports['i_power_good'] = ports['i_power_switch_ack'] = observed['o_power_switch_enable']
+                ports['i_retention_save_ack'] = observed['o_retention_save']
+                ports['i_retention_restore_ack'] = observed['o_retention_restore']
+            if parameters['SUPPORT_DVFS']:
+                # The voltage/clock sources need a few cycles to reach a new point.
+                if observed['o_requested_operating_point'] != self.settled_point:
+                    self.point_timer += 1
+                    ports['i_voltage_ready'] = 0
+                    if self.point_timer >= self.point_delay:
+                        self.settled_point = observed['o_requested_operating_point']
+                        self.point_timer = 0
+                else:
+                    self.point_timer = 0
         ports['i_revalidate_ready'] = int('request' not in self.block)
         if self.held_response is None and 'response' not in self.block:
             if self.foreign:
@@ -54,3 +73,5 @@ class PhysicalPeers:
         self.held_response = None
         self.history.clear()
         self.foreign.clear()
+        self.settled_point = 0
+        self.point_timer = 0

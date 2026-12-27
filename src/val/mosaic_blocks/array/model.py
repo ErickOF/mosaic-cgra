@@ -30,7 +30,7 @@ def stream_images(descriptor, *, role='local', **identity):
         selected[order[0], 0] = edge['destination_port']
     else: raise ValueError(f'Unknown stream role: {role}')
     raw[-2], proof, certificate = mesh_image(p, selected,
-        version=dimensions(p)['WORDS'], kernel=identity['kernel'])
+        version=identity.get('mesh_version') or dimensions(p)['WORDS'], kernel=identity['kernel'])
     return raw, dict(proof=proof, certificate=certificate, ingress=ingress, egress=egress)
 
 
@@ -56,3 +56,27 @@ class AllocationModel:
     def release(self, mask, *identity):
         if not self.authorize(mask, *identity): raise ValueError('identity')
         del self.records[mask]
+
+    def migrate(self, source, destination, owner, kernel, package, generation):
+        """Cold relocation: the destination is allocated first, then the source retired."""
+        if not self.authorize(source, owner, kernel, package, generation): raise ValueError('identity')
+        if (not 0 < destination < 1 << self.count or destination & source or
+                bin(destination).count('1') != bin(source).count('1') or
+                any(destination & m for m in self.records)):
+            raise ValueError('overlap/resource')
+        del self.records[source]
+        self.serial += 1
+        self.records[destination] = owner, kernel, package, self.serial
+        return self.serial
+
+    def resize(self, old, new, owner, kernel, package, generation):
+        """Grow or shrink keeps identity and generation; only the cluster set changes."""
+        if not self.authorize(old, owner, kernel, package, generation): raise ValueError('identity')
+        if not 0 < new < 1 << self.count or new == old:
+            raise ValueError('overlap/resource')
+        if new & old != old and new & old != new:
+            raise ValueError('neither grow nor shrink')
+        if any(new & m for key, m in ((m, m) for m in self.records) if m != old):
+            raise ValueError('overlap/resource')
+        del self.records[old]
+        self.records[new] = owner, kernel, package, generation

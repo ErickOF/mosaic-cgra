@@ -58,8 +58,11 @@ class PowerScoreboard(uvm_subscriber):
         for name in ('o_cluster_clock_enable','o_clock_group_enable','o_isolation_enable',
                      'o_cluster_reset_request','o_power_switch_enable','o_boundary_endpoint_enable'):
             assert p[name] is not None, ('Unknown physical control', name)
-        assert p['o_power_switch_enable'] == (1 << params['NUM_POWER_SWITCH_GROUPS']) - 1
-        assert not p['o_retention_save'] and not p['o_retention_restore'] and not p['o_sram_power_mode']
+        if not params['SUPPORT_POWER_GATING']:
+            assert p['o_power_switch_enable'] == (1 << params['NUM_POWER_SWITCH_GROUPS']) - 1
+            assert not p['o_retention_save'] and not p['o_retention_restore'] and not p['o_sram_power_mode']
+        else:
+            self.check_power_gating(p, params)
         self.physical.step(p)
         if p['i_command_valid'] == 1 and p['o_command_ready']:
             self.ledger.accept(command_from_ports(p))
@@ -145,6 +148,26 @@ class PowerScoreboard(uvm_subscriber):
             self.drain_proven = False
             c.counts['gates'] += 1
         self.last = p.copy()
+
+    def check_power_gating(self, p, params):
+        full = (1 << params['NUM_POWER_SWITCH_GROUPS']) - 1
+        # Spec 11: isolation precedes switching a rail off; the rail is back
+        # before the clock restarts; save and restore never overlap.
+        if p['o_power_switch_enable'] != full:
+            assert p['o_isolation_enable'] == (1 << params['NUM_ISOLATION_GROUPS']) - 1, \
+                'Rail switched off without isolation'
+            assert not p['o_cluster_clock_enable'] and not p['o_boundary_endpoint_enable']
+            assert not p['o_retention_restore']
+        assert not (p['o_retention_save'] and p['o_retention_restore'])
+        if p['o_retention_save'] or p['o_retention_restore']:
+            assert not p['o_cluster_clock_enable'], 'Retention transfer with a running clock'
+            assert p['o_power_switch_enable'] == full, 'Retention transfer without power'
+        if self.last is not None and not self.last['o_cluster_clock_enable'] and \
+                p['o_cluster_clock_enable']:
+            assert p['o_power_switch_enable'] == full, 'Clock restarted before the rail'
+        if p['o_power_state'] in (STATE['RETENTION'], STATE['OFF']):
+            assert p['o_power_switch_enable'] == 0 and not p['o_cluster_accept_enable']
+            assert not p['o_cluster_clock_enable'] and not p['o_tile_clock_enable']
 
     def check_phase(self):
         assert self.ledger.pending is None

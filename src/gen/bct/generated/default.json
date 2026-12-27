@@ -1,0 +1,1246 @@
+{
+  "schema": "mosaic-bct-contract-v1",
+  "tile_class": "BCT",
+  "tile_id": 0,
+  "variant": "BCT-M",
+  "parameters": {
+    "TILE_ID": 0,
+    "TILE_ID_WIDTH": 16,
+    "ARCH_VERSION_WIDTH": 16,
+    "CAPABILITY_ID_WIDTH": 32,
+    "DATA_WIDTH": 32,
+    "DATA_METADATA_WIDTH": 32,
+    "DATA_INPUT_PORTS": 4,
+    "DATA_OUTPUT_PORTS": 4,
+    "INPUT_BUFFER_DEPTH": 1,
+    "OUTPUT_BUFFER_DEPTH": 1,
+    "PREDICATE_WIDTH": 1,
+    "PREDICATE_METADATA_WIDTH": 16,
+    "PREDICATE_INPUT_PORTS": 1,
+    "PREDICATE_OUTPUT_PORTS": 1,
+    "EVENT_WIDTH": 32,
+    "EVENT_INPUT_PORTS": 1,
+    "EVENT_OUTPUT_PORTS": 1,
+    "CONTEXT_DEPTH": 4,
+    "CONFIG_DATA_WIDTH": 64,
+    "CONFIG_WORD_COUNT": 3,
+    "CONTEXT_CHECKSUM_WIDTH": 32,
+    "SUPPORT_CONTEXT_CHECKSUM": 1,
+    "CONFIG_ASYNC": 0,
+    "CONFIG_QUEUE_DEPTH": 4,
+    "OWNER_ID_WIDTH": 16,
+    "KERNEL_ID_WIDTH": 16,
+    "CONTEXT_VERSION_WIDTH": 16,
+    "RUNTIME_TAG_WIDTH": 8,
+    "STALL_REASON_WIDTH": 8,
+    "ERROR_CODE_WIDTH": 8,
+    "TRACE_WIDTH": 64,
+    "SUPPORT_TRACE": 0,
+    "SUPPORT_RETENTION": 0,
+    "SUPPORT_POWER_OFF": 0,
+    "CONTEXT_PROTECTION": 0,
+    "CONTROL_PROTECTION": 0,
+    "ASYNC_RESET": 0,
+    "FU_PROFILE": 1,
+    "MULTIPLY_OPERAND_WIDTH": 16,
+    "ALU_LATENCY": 1,
+    "MULTIPLY_LATENCY": 1,
+    "MAC_LATENCY": 1,
+    "RF_DEPTH": 8,
+    "RF_READ_PORTS": 2,
+    "RF_WRITE_PORTS": 1,
+    "PREDICATE_DEPTH": 2,
+    "IMMEDIATE_COUNT": 1,
+    "ACCUMULATOR_COUNT": 1,
+    "BYPASS_PROFILE": 1,
+    "REGISTER_BYPASS": 0,
+    "SYNC_PROFILE": 1,
+    "RDU_TOTAL_DELAY_ENTRIES": 8,
+    "INPUT_FIFO_DEPTH": 2,
+    "RESULT_QUEUE_DEPTH": 2,
+    "SUPPORT_SPATIAL_TEMPORAL": 1,
+    "SUPPORT_PREDICATED_TOKEN": 1,
+    "SUPPORT_SATURATION": 1,
+    "SUPPORT_MINMAX": 1,
+    "EXTENSION_PROFILE": 0,
+    "SUPPORTED_FORMATS": 1,
+    "EXTENDED_COUNTERS": 0,
+    "SUPPORT_PERFORMANCE_COUNTERS": 1,
+    "REQUIRE_CANONICAL_NARROW": 1,
+    "RF_PROTECTION": 0,
+    "RF_ORGANIZATION": 0,
+    "RF_BANKS": 2,
+    "RDU_ALLOCATION": 0,
+    "CHANNEL_TIMEOUT_CYCLES": 0,
+    "ERROR_DISABLE_THRESHOLD": 0,
+    "ENABLE_ALU": 1,
+    "ENABLE_MULTIPLIER": 1,
+    "ENABLE_MAC": 0,
+    "INPUT_ELASTIC_MASK": 15,
+    "OUTPUT_ELASTIC_MASK": 15
+  },
+  "fu_inventory": [
+    {
+      "id": "alu",
+      "fu": 0,
+      "unit": "scalar_alu",
+      "operations": [
+        "ADD",
+        "SUB",
+        "AND",
+        "OR",
+        "XOR",
+        "NOT",
+        "SLL",
+        "SRL",
+        "SRA",
+        "EQ",
+        "NE",
+        "LT",
+        "LE",
+        "GT",
+        "GE",
+        "SELECT",
+        "PASS_A",
+        "PASS_B",
+        "MIN",
+        "MAX"
+      ],
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "outputs": [
+        "data",
+        "flags"
+      ],
+      "latency": 1,
+      "initiation_interval": 1,
+      "pipeline": "combinational FU plus configured enabled stages",
+      "saturation": [
+        "ADD",
+        "SUB"
+      ],
+      "rounding": "not applicable",
+      "exceptions": [
+        "signed overflow (optional trap)"
+      ],
+      "timing_class": "C1"
+    },
+    {
+      "id": "multiplier",
+      "fu": 1,
+      "unit": "multiplier",
+      "operations": [
+        "MUL"
+      ],
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "outputs": [
+        "data"
+      ],
+      "latency": 1,
+      "initiation_interval": 1,
+      "operand_width": 16,
+      "product": "exact, extended to DATA_WIDTH",
+      "saturation": [],
+      "rounding": "exact",
+      "timing_class": "C1"
+    }
+  ],
+  "datatypes": [
+    {
+      "encoding": 0,
+      "name": "native",
+      "legal_fus": [
+        0,
+        1
+      ],
+      "interpretation": "32-bit integer, signedness per operand"
+    }
+  ],
+  "storage": {
+    "register_file": {
+      "depth": 8,
+      "width": 32,
+      "logical_read_ports": 2,
+      "logical_write_ports": 1,
+      "physical_read_ports": 2,
+      "physical_write_ports": 1,
+      "read_during_write": "no forwarding; dependent reads interlock until commit",
+      "reset": "payload not reset; validity cleared",
+      "protection": 0,
+      "organization": "multi_ported",
+      "read_latency_cycles": 0,
+      "banks": 1,
+      "access_constraints": "none"
+    },
+    "predicates": {
+      "depth": 2
+    },
+    "accumulators": {
+      "count": 0
+    },
+    "immediates": 1,
+    "context_depth": 4,
+    "result_queue_depth": 2
+  },
+  "operand_sources": {
+    "indexes": [
+      "input_0",
+      "input_1",
+      "input_2",
+      "input_3",
+      "rf_read_a",
+      "rf_read_b",
+      "immediate_0",
+      "zero",
+      "one",
+      "accumulator_0",
+      "bypass",
+      "previous_result",
+      "local_predicate"
+    ],
+    "legal": {
+      "A": [
+        "input_0",
+        "input_1",
+        "input_2",
+        "input_3",
+        "rf_read_a",
+        "rf_read_b",
+        "immediate_0",
+        "zero",
+        "one",
+        "bypass",
+        "previous_result"
+      ],
+      "B": [
+        "input_0",
+        "input_1",
+        "input_2",
+        "input_3",
+        "rf_read_a",
+        "rf_read_b",
+        "immediate_0",
+        "zero",
+        "one",
+        "bypass",
+        "previous_result"
+      ],
+      "C": [
+        "zero"
+      ]
+    }
+  },
+  "result_destinations": [
+    "output ports (mask)",
+    "rf write",
+    "local predicate",
+    "predicate output",
+    "accumulator",
+    "bypass register"
+  ],
+  "ports": {
+    "i_clk": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "i_rstb": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "i_cfg_clk": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "i_cfg_rstb": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "i_test_enable": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "i_scan_enable": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_body_clock_enable": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_monitor_clock_enable": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_data_in_valid": {
+      "direction": "Input",
+      "width": "NI"
+    },
+    "o_data_in_ready": {
+      "direction": "Output",
+      "width": "NI"
+    },
+    "i_data_in_payload": {
+      "direction": "Input",
+      "width": "NI*D"
+    },
+    "i_data_in_metadata": {
+      "direction": "Input",
+      "width": "NI*M"
+    },
+    "o_data_out_valid": {
+      "direction": "Output",
+      "width": "NO"
+    },
+    "i_data_out_ready": {
+      "direction": "Input",
+      "width": "NO"
+    },
+    "o_data_out_payload": {
+      "direction": "Output",
+      "width": "NO*D"
+    },
+    "o_data_out_metadata": {
+      "direction": "Output",
+      "width": "NO*M"
+    },
+    "i_predicate_in_valid": {
+      "direction": "Input",
+      "width": "PI"
+    },
+    "o_predicate_in_ready": {
+      "direction": "Output",
+      "width": "PI"
+    },
+    "i_predicate_in_payload": {
+      "direction": "Input",
+      "width": "PI*P"
+    },
+    "i_predicate_in_metadata": {
+      "direction": "Input",
+      "width": "PI*PM"
+    },
+    "o_predicate_out_valid": {
+      "direction": "Output",
+      "width": "PO"
+    },
+    "i_predicate_out_ready": {
+      "direction": "Input",
+      "width": "PO"
+    },
+    "o_predicate_out_payload": {
+      "direction": "Output",
+      "width": "PO*P"
+    },
+    "o_predicate_out_metadata": {
+      "direction": "Output",
+      "width": "PO*PM"
+    },
+    "i_event_in_valid": {
+      "direction": "Input",
+      "width": "EI"
+    },
+    "o_event_in_ready": {
+      "direction": "Output",
+      "width": "EI"
+    },
+    "i_event_in_payload": {
+      "direction": "Input",
+      "width": "E*EI"
+    },
+    "o_event_out_valid": {
+      "direction": "Output",
+      "width": "EO"
+    },
+    "i_event_out_ready": {
+      "direction": "Input",
+      "width": "EO"
+    },
+    "o_event_out_payload": {
+      "direction": "Output",
+      "width": "E*EO"
+    },
+    "i_cfg_request_valid": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_cfg_request_ready": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_cfg_request_command": {
+      "direction": "Input",
+      "width": "3"
+    },
+    "i_cfg_request_tile_id": {
+      "direction": "Input",
+      "width": "TI"
+    },
+    "i_cfg_request_owner_id": {
+      "direction": "Input",
+      "width": "O"
+    },
+    "i_cfg_request_context_id": {
+      "direction": "Input",
+      "width": "CI"
+    },
+    "i_cfg_request_word_index": {
+      "direction": "Input",
+      "width": "WI"
+    },
+    "i_cfg_request_write_data": {
+      "direction": "Input",
+      "width": "W"
+    },
+    "i_cfg_request_write_strobe": {
+      "direction": "Input",
+      "width": "BY"
+    },
+    "i_cfg_request_expected_crc": {
+      "direction": "Input",
+      "width": "32"
+    },
+    "i_cfg_request_tag": {
+      "direction": "Input",
+      "width": "T"
+    },
+    "o_cfg_response_valid": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_cfg_response_ready": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_cfg_response_command": {
+      "direction": "Output",
+      "width": "3"
+    },
+    "o_cfg_response_context_id": {
+      "direction": "Output",
+      "width": "CI"
+    },
+    "o_cfg_response_read_data": {
+      "direction": "Output",
+      "width": "W"
+    },
+    "o_cfg_response_context_version": {
+      "direction": "Output",
+      "width": "V"
+    },
+    "o_cfg_response_crc": {
+      "direction": "Output",
+      "width": "32"
+    },
+    "o_cfg_response_error": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_cfg_response_error_code": {
+      "direction": "Output",
+      "width": "ER"
+    },
+    "o_cfg_response_tag": {
+      "direction": "Output",
+      "width": "T"
+    },
+    "i_runtime_request_valid": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_runtime_request_ready": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_runtime_request_command": {
+      "direction": "Input",
+      "width": "3"
+    },
+    "i_runtime_request_owner_id": {
+      "direction": "Input",
+      "width": "O"
+    },
+    "i_runtime_request_kernel_id": {
+      "direction": "Input",
+      "width": "K"
+    },
+    "i_runtime_request_context_id": {
+      "direction": "Input",
+      "width": "CI"
+    },
+    "i_runtime_request_tag": {
+      "direction": "Input",
+      "width": "T"
+    },
+    "o_runtime_response_valid": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_runtime_response_ready": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_runtime_response_command": {
+      "direction": "Output",
+      "width": "3"
+    },
+    "o_runtime_response_state": {
+      "direction": "Output",
+      "width": "4"
+    },
+    "o_runtime_response_error": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_runtime_response_error_code": {
+      "direction": "Output",
+      "width": "ER"
+    },
+    "o_runtime_response_tag": {
+      "direction": "Output",
+      "width": "T"
+    },
+    "i_power_request_valid": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_power_request_ready": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_power_request_state": {
+      "direction": "Input",
+      "width": "3"
+    },
+    "o_power_response_valid": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_power_response_ready": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_power_response_state": {
+      "direction": "Output",
+      "width": "3"
+    },
+    "o_power_response_error": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_power_response_error_code": {
+      "direction": "Output",
+      "width": "ER"
+    },
+    "o_body_save": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_body_save_done": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_body_restore": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_body_restore_done": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_body_isolate": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_body_isolation_ack": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_body_power_enable": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_body_power_good": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_status_tile_id": {
+      "direction": "Output",
+      "width": "TI"
+    },
+    "o_status_tile_class": {
+      "direction": "Output",
+      "width": "3"
+    },
+    "o_status_arch_version": {
+      "direction": "Output",
+      "width": "AV"
+    },
+    "o_status_capability_id": {
+      "direction": "Output",
+      "width": "CP"
+    },
+    "o_status_execution_state": {
+      "direction": "Output",
+      "width": "4"
+    },
+    "o_status_power_state": {
+      "direction": "Output",
+      "width": "3"
+    },
+    "o_status_stall_reasons": {
+      "direction": "Output",
+      "width": "S"
+    },
+    "o_status_active_context": {
+      "direction": "Output",
+      "width": "CI"
+    },
+    "o_status_context_version": {
+      "direction": "Output",
+      "width": "V"
+    },
+    "o_status_owner_id": {
+      "direction": "Output",
+      "width": "O"
+    },
+    "o_status_kernel_id": {
+      "direction": "Output",
+      "width": "K"
+    },
+    "o_status_context_valid": {
+      "direction": "Output",
+      "width": "C"
+    },
+    "o_status_busy": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_status_idle": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_status_quiescent": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_status_error": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_status_fatal_error": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_status_error_code": {
+      "direction": "Output",
+      "width": "ER"
+    },
+    "i_debug_request_valid": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_debug_request_ready": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_debug_request_write": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "i_debug_request_owner_id": {
+      "direction": "Input",
+      "width": "O"
+    },
+    "i_debug_request_privileged": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "i_debug_request_address": {
+      "direction": "Input",
+      "width": "8"
+    },
+    "i_debug_request_write_data": {
+      "direction": "Input",
+      "width": "W"
+    },
+    "i_debug_request_write_strobe": {
+      "direction": "Input",
+      "width": "BY"
+    },
+    "o_debug_response_valid": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_debug_response_ready": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_debug_response_read_data": {
+      "direction": "Output",
+      "width": "W"
+    },
+    "o_debug_response_error": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "o_trace_valid": {
+      "direction": "Output",
+      "width": "1"
+    },
+    "i_trace_ready": {
+      "direction": "Input",
+      "width": "1"
+    },
+    "o_trace_data": {
+      "direction": "Output",
+      "width": "TR"
+    }
+  },
+  "synchronization": {
+    "profile": "shared RDU",
+    "rdu_total_entries": 8,
+    "input_fifo_depth": 2,
+    "delay_per_context": true,
+    "rdu": {
+      "organization": "shared RDU per tile",
+      "allocation": "equal split",
+      "total_entries": 8,
+      "channel_capacity": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "delay_unit": "tile issue steps; zero delay bypasses the RDU",
+      "rule": "a context delay above its operand capacity is rejected at validation",
+      "integrity": "per-channel token count checked against valid stages (spec 8.15)"
+    }
+  },
+  "context_fields": {
+    "schema": {
+      "offset": 0,
+      "width": 8
+    },
+    "fu": {
+      "offset": 8,
+      "width": 2
+    },
+    "opcode": {
+      "offset": 10,
+      "width": 5
+    },
+    "signed_a": {
+      "offset": 15,
+      "width": 1
+    },
+    "signed_b": {
+      "offset": 16,
+      "width": 1
+    },
+    "saturate": {
+      "offset": 17,
+      "width": 1
+    },
+    "source_a": {
+      "offset": 18,
+      "width": 4
+    },
+    "source_b": {
+      "offset": 22,
+      "width": 4
+    },
+    "source_c": {
+      "offset": 26,
+      "width": 4
+    },
+    "rf_read_a": {
+      "offset": 30,
+      "width": 3
+    },
+    "rf_read_b": {
+      "offset": 33,
+      "width": 3
+    },
+    "output_mask": {
+      "offset": 36,
+      "width": 4
+    },
+    "write_rf": {
+      "offset": 40,
+      "width": 1
+    },
+    "rf_write": {
+      "offset": 41,
+      "width": 3
+    },
+    "write_predicate": {
+      "offset": 44,
+      "width": 1
+    },
+    "predicate_write": {
+      "offset": 45,
+      "width": 1
+    },
+    "predicate_output": {
+      "offset": 46,
+      "width": 1
+    },
+    "write_accumulator": {
+      "offset": 47,
+      "width": 1
+    },
+    "accumulator_write": {
+      "offset": 48,
+      "width": 1
+    },
+    "write_bypass": {
+      "offset": 49,
+      "width": 1
+    },
+    "predicate_mode": {
+      "offset": 50,
+      "width": 2
+    },
+    "predicate_read": {
+      "offset": 52,
+      "width": 1
+    },
+    "predicate_invert": {
+      "offset": 53,
+      "width": 1
+    },
+    "false_token": {
+      "offset": 54,
+      "width": 1
+    },
+    "flag_select": {
+      "offset": 55,
+      "width": 3
+    },
+    "select_condition": {
+      "offset": 58,
+      "width": 1
+    },
+    "trap_overflow": {
+      "offset": 59,
+      "width": 1
+    },
+    "iterations": {
+      "offset": 60,
+      "width": 16
+    },
+    "advance_mode": {
+      "offset": 76,
+      "width": 2
+    },
+    "next_context": {
+      "offset": 78,
+      "width": 2
+    },
+    "terminal": {
+      "offset": 80,
+      "width": 1
+    },
+    "required_rf": {
+      "offset": 81,
+      "width": 8
+    },
+    "invalidate_rf": {
+      "offset": 89,
+      "width": 8
+    },
+    "required_predicate": {
+      "offset": 97,
+      "width": 2
+    },
+    "invalidate_predicate": {
+      "offset": 99,
+      "width": 2
+    },
+    "required_accumulator": {
+      "offset": 101,
+      "width": 1
+    },
+    "clear_accumulator": {
+      "offset": 102,
+      "width": 1
+    },
+    "invalidate_accumulator": {
+      "offset": 103,
+      "width": 1
+    },
+    "invalidate_bypass": {
+      "offset": 104,
+      "width": 1
+    },
+    "delays": {
+      "offset": 105,
+      "width": 16
+    },
+    "immediates": {
+      "offset": 121,
+      "width": 32
+    },
+    "monitor": {
+      "offset": 153,
+      "width": 1
+    }
+  },
+  "context_bits": 154,
+  "context_image_bits": 192,
+  "timing": {
+    "issue_to_commit": "FU latency + registered bypass stage (if selected; with REGISTER_BYPASS=2 the per-context bypass_registered bit selects it) + 1",
+    "latency": {
+      "alu": 1,
+      "multiply": 1,
+      "mac": 1,
+      "extension": 1
+    },
+    "initiation_interval": 1,
+    "precision_dependent_latency": false,
+    "context_switch": "drains old operations and outputs before activation"
+  },
+  "low_power": {
+    "clock_gating": "shell body/monitor clock enables; enabled pipeline records",
+    "operand_isolation": "every FU input cone is isolated when not selected",
+    "precision_gating": "not configured",
+    "writeback_gating": "false predicates suppress RF/predicate/accumulator/bypass writes"
+  },
+  "counters": {
+    "base": {
+      "0x80": "issue",
+      "0x81": "commit",
+      "0x82": "alu_or_extension_issue",
+      "0x83": "multiply_issue",
+      "0x84": "mac_issue",
+      "0x85": "rf_reads",
+      "0x86": "rf_write",
+      "0x87": "invalid_rf_live_in",
+      "0x88": "predicate_reads",
+      "0x89": "predicate_write",
+      "0x8a": "false_suppression",
+      "0x8b": "false_token",
+      "0x8c": "bypass_use",
+      "0x8d": "bypass_capture",
+      "0x8e": "rdu_advance",
+      "0x8f": "rdu_wait",
+      "0x90": "elastic_join_wait",
+      "0x91": "input_stall",
+      "0x92": "output_stall",
+      "0x93": "activation",
+      "0x94": "advance",
+      "0x95": "overflow",
+      "0x96": "saturation_or_fp_invalid",
+      "0x97": "noncanonical",
+      "0x98": "error_cycles",
+      "0x99": "idle_cycles",
+      "0x9a": "clock_enabled_cycles",
+      "0x9b": "clock_disabled_cycles",
+      "0x9c": "input_transfers",
+      "0x9d": "output_copies",
+      "0x9e": "predicate_outputs",
+      "0x9f": "completed_residency"
+    },
+    "extended": {}
+  },
+  "legal_configuration": [
+    "schema == 1 and unused image bits above the context are zero",
+    "fu present in the profile; opcode legal for that FU",
+    "format supported by SUPPORTED_FORMATS and implemented by the FU (spec 6.5.2)",
+    "saturation only on saturable operations when SUPPORT_SATURATION",
+    "operand sources inside the generated graph; RF/predicate/accumulator indexes in range",
+    "required and invalidated live-in masks disjoint",
+    "MAC feedback signedness/saturation compatible with stored accumulator type",
+    "delays within RDU capacity (RDU profile) or zero otherwise",
+    "terminal and automatic advance not combined; next context in range"
+  ],
+  "reference_model": "src/val/mosaic_blocks/bct/model.py",
+  "rtl_generation": {
+    "top": "src/rtl/mosaic_blocks/bct.sv",
+    "sources": [
+      "src/rtl/common/ecc_pkg.sv",
+      "src/rtl/common/crc_pkg.sv",
+      "src/rtl/mosaic_blocks/tile_shell_pkg.sv",
+      "src/rtl/basic/context_sequencer_pkg.sv",
+      "src/rtl/building_blocks/tile_power_controller_pkg.sv",
+      "src/rtl/common/dff.sv",
+      "src/rtl/common/counter.sv",
+      "src/rtl/common/decoder.sv",
+      "src/rtl/common/operand_isolation.sv",
+      "src/rtl/common/reset_synchronizer.sv",
+      "src/rtl/basic/fifo.sv",
+      "src/rtl/basic/parity.sv",
+      "src/rtl/basic/ecc.sv",
+      "src/rtl/basic/context_memory.sv",
+      "src/rtl/basic/context_sequencer.sv",
+      "src/rtl/basic/async_fifo.sv",
+      "src/rtl/basic/performance_counters.sv",
+      "src/rtl/building_blocks/event_barrier_state.sv",
+      "src/rtl/building_blocks/event_barrier_queue.sv",
+      "src/rtl/building_blocks/tile_power_controller.sv",
+      "src/rtl/mosaic_blocks/tile_shell_codec.sv",
+      "src/rtl/mosaic_blocks/tile_shell_state.sv",
+      "src/rtl/mosaic_blocks/tile_shell_queue.sv",
+      "src/rtl/mosaic_blocks/tile_shell.sv",
+      "src/rtl/mosaic_blocks/bct_pkg.sv",
+      "src/rtl/building_blocks/scalar_alu_pkg.sv",
+      "src/rtl/building_blocks/scalar_extension_pkg.sv",
+      "src/rtl/building_blocks/predicate_unit_pkg.sv",
+      "src/rtl/building_blocks/accumulator_pkg.sv",
+      "src/rtl/common/write_gate.sv",
+      "src/rtl/common/lane_mask.sv",
+      "src/rtl/common/mux.sv",
+      "src/rtl/basic/register_file.sv",
+      "src/rtl/basic/bypass_network.sv",
+      "src/rtl/basic/rdu.sv",
+      "src/rtl/basic/stream_join.sv",
+      "src/rtl/building_blocks/scalar_alu.sv",
+      "src/rtl/building_blocks/scalar_extension.sv",
+      "src/rtl/building_blocks/multiplier.sv",
+      "src/rtl/building_blocks/fp_multiplier.sv",
+      "src/rtl/building_blocks/dot_product.sv",
+      "src/rtl/building_blocks/mac.sv",
+      "src/rtl/building_blocks/accumulator.sv",
+      "src/rtl/building_blocks/predicate_unit.sv",
+      "src/rtl/mosaic_blocks/bct_body.sv"
+    ]
+  },
+  "verification": {
+    "regression": "make bct-regression",
+    "unit_regressions": [
+      "make scalar-alu-regression",
+      "make scalar-extension-regression",
+      "make fp-multiplier-regression"
+    ]
+  },
+  "characterization": {
+    "area": "NOT_RUN",
+    "timing": "NOT_RUN",
+    "power": "NOT_RUN",
+    "synthesis": "Design Compiler (deferred)"
+  },
+  "timing_classes": {
+    "spec": "7.9",
+    "classes": {
+      "C0": "combinational within the tile cycle",
+      "C1": "fixed one-cycle operation",
+      "CM": "fixed multi-cycle latency",
+      "CI": "iterative variable or configured latency",
+      "CE": "elastic or data-dependent latency"
+    },
+    "mapper_rule": "A mapping may assume only the timing behavior of an FU class; the exact latency comes from characterization, and a mapping that assumes a fixed latency for a CI or CE unit must be rejected (spec 7.9).",
+    "units": {
+      "alu": "C1",
+      "multiplier": "C1",
+      "sync_wait": "C0"
+    }
+  },
+  "reliability": {
+    "channel_timeout_cycles": 0,
+    "channel_timeout": "disabled",
+    "error_disable_threshold": 0,
+    "tile_disable": "disabled",
+    "rdu_integrity": "per-channel token count (BCT, VCT, SFT RDUs)",
+    "fifo_integrity": "occupancy/pointer check in basic FIFOs; parity/ECC per CONTROL_PROTECTION"
+  },
+  "buffers": [
+    {
+      "name": "shell data input (per port)",
+      "depth": 1,
+      "data_width": 32,
+      "metadata_width": 32,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell data output (per port)",
+      "depth": 1,
+      "data_width": 32,
+      "metadata_width": 32,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell predicate input (per port)",
+      "depth": 1,
+      "data_width": 1,
+      "metadata_width": 16,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell predicate output (per port)",
+      "depth": 1,
+      "data_width": 1,
+      "metadata_width": 16,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell event input (per port)",
+      "depth": 1,
+      "data_width": 32,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell event output (per port)",
+      "depth": 1,
+      "data_width": 32,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "elastic operand FIFO (per input)",
+      "depth": 0,
+      "data_width": 32,
+      "metadata_width": 32,
+      "write_latency": 0,
+      "read_latency": 0,
+      "write_to_read_latency": 0,
+      "output": "combinational pass-through (no storage)",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "not applicable",
+      "overflow_underflow": "not applicable",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": false,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "result queue",
+      "depth": 2,
+      "data_width": 32,
+      "metadata_width": 32,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    }
+  ],
+  "rtl_sha256": {
+    "src/rtl/common/ecc_pkg.sv": "16b496a92d3d47cf2943e452aaa1232eae92fd0ab7f679df212a731bd41235f8",
+    "src/rtl/common/crc_pkg.sv": "d876f4f2ab9c63e935eae6e9ca81222d4e0fe4648a974f62fd2263a0b5fb9b22",
+    "src/rtl/mosaic_blocks/tile_shell_pkg.sv": "ca6b06cec44840f77c64dfb2645c20fa71b524f7d3d27ff0c7cb891620f1fd0d",
+    "src/rtl/basic/context_sequencer_pkg.sv": "367638a64c1a3796b37acdf53c3ab59a9d65cebefccdb40939bc625a9feba070",
+    "src/rtl/building_blocks/tile_power_controller_pkg.sv": "b4a598f47e491ca7689bb098597c33c9a05b68a6463e8471e6a7e20913963dd6",
+    "src/rtl/common/dff.sv": "578b511eedf04e100d039f14c35998d8079653fd2006c33baad432ea4622fd38",
+    "src/rtl/common/counter.sv": "d02f311941ef1fc913b80ab2bb5d66cdc35c817dddacb459e7400b9597d8806f",
+    "src/rtl/common/decoder.sv": "ed39d268ad87f931ada335a517e850a0c300f6275d3ffce969150e5422c836cf",
+    "src/rtl/common/operand_isolation.sv": "738b8b2c4e242a301338d9821bdd46dc69974eee05c91afb21d209774a7fd779",
+    "src/rtl/common/reset_synchronizer.sv": "0147ddb6d8fbce8c27e2c498eb1a9d837a6a44c34cd28e04044cc7a572d4de0d",
+    "src/rtl/basic/fifo.sv": "567a853e32b96d72b4f0613d21b6778a5c5e6c44094f8bf706e8ddf34214b05c",
+    "src/rtl/basic/parity.sv": "eeae94e0c039b1206f70d388bea0683d4a2b9c2d3a16ce3dfe01681e2c3a9428",
+    "src/rtl/basic/ecc.sv": "59d3cd0d34b482b431a58abb366a76b144d3117574c826bdc716a5a82fc9ce9c",
+    "src/rtl/basic/context_memory.sv": "e1942504fbc138299d964aae264c0f53d91609e0bf8f56d1f736d7050d3d029c",
+    "src/rtl/basic/context_sequencer.sv": "0e3acbd1f99ba282048cf603a74cbb5125ef0092a30045a69d83382458f012dd",
+    "src/rtl/basic/async_fifo.sv": "f1ff5695a5f69916c9ee0bd9d98f0aad2f0b3173390f848378b5cfc21b4fe29a",
+    "src/rtl/basic/performance_counters.sv": "9fb38dec3a933caeaa5491f8d83e4f865654c07691278afd6096325c9c3c9013",
+    "src/rtl/building_blocks/event_barrier_state.sv": "0b04b66385ce678b62d08ad6b4db0a4b27f21f41c7affdb315fc855a3ff85a51",
+    "src/rtl/building_blocks/event_barrier_queue.sv": "c53b2ecbf9d5f68ebef2f22b587715aabeb754b6f843a75d405630303fc5f95e",
+    "src/rtl/building_blocks/tile_power_controller.sv": "b92627e79301fe08684e773e2c31b563bc67cf387a07f64f3acfc5fda74bc524",
+    "src/rtl/mosaic_blocks/tile_shell_codec.sv": "0fbc28115e26d7c2fb0ecab888c1d0acbefaaaf771931f02414a14f810ca2299",
+    "src/rtl/mosaic_blocks/tile_shell_state.sv": "b93b8685f3deb50d39f01f28828fee60fbab91503984d9befea9475dd2983f4e",
+    "src/rtl/mosaic_blocks/tile_shell_queue.sv": "6008d3817c7c5f117ab371b67d4b28401161d51d1ade28ee26032a49bb00ed49",
+    "src/rtl/mosaic_blocks/tile_shell.sv": "95a913ebb2c620d7b3d87120a46e40e524603e801e725220c2db416436bc0d1d",
+    "src/rtl/mosaic_blocks/bct_pkg.sv": "7099dea4dd8bd5803c74432fb07954d47df8f4791106fdc6e9de81eb1b57bf1e",
+    "src/rtl/building_blocks/scalar_alu_pkg.sv": "e43b2a6b2934ece630f0b95a179696adbb1b5647f6c4893a8d1859abdf4f4e6b",
+    "src/rtl/building_blocks/scalar_extension_pkg.sv": "7062fb7df393ca9774b4275f37928eb224165f4ebbf7cdd5807172ca75088636",
+    "src/rtl/building_blocks/predicate_unit_pkg.sv": "8efbedace49cfad4dec5a7a04fe184ba91a8bdc7fb7079b748fa37979ceb7d5c",
+    "src/rtl/building_blocks/accumulator_pkg.sv": "7037ca445f5accb6a68ca469cd879b6c411f8a3997efbaccabd5c5ba558ba158",
+    "src/rtl/common/write_gate.sv": "cd14228f0e72f10e674cf0ed274b01d0bd1b7f7417868ae9d9009420889299b7",
+    "src/rtl/common/lane_mask.sv": "ff058d5364ced0ad56b963e8d6403b2fcb04697da1489c4dd60d8a5d3972ec61",
+    "src/rtl/common/mux.sv": "507af8a5d3b51e69fd02bc621b81084abb302aac226c071bb3e92f33cac3dff4",
+    "src/rtl/basic/register_file.sv": "efb9c571527351372f30100a7711075d4855eab64798651c3dff2300555446c1",
+    "src/rtl/basic/bypass_network.sv": "5e2b8dcb8329834707849d8130f2d8c0cecf68257fa2982ce8cf93b928d36a52",
+    "src/rtl/basic/rdu.sv": "98ffefd998adb0b25ee3cacf3b4c0abdefb3e4ad204c928165b7bf222e75a949",
+    "src/rtl/basic/stream_join.sv": "50a40157e6dcb07e61964169aed0b4ded0216882de1b9d1ebea461e82b8034ec",
+    "src/rtl/building_blocks/scalar_alu.sv": "803e86d7cc0fc90b9e6a494c2d0fc724b7417cf74a6bc795ef5008a99db325a2",
+    "src/rtl/building_blocks/scalar_extension.sv": "b0bd31d76e497bb3bf2d8e378ae039f50835f1fb5fc4e888e1e813341ac2d048",
+    "src/rtl/building_blocks/multiplier.sv": "ad8deefeececa46853e8b2857a9f8b45bf862ab700369e3b558e9cf55424bd65",
+    "src/rtl/building_blocks/fp_multiplier.sv": "146930aed41a4a70aa7541dbe6e64b81649b2643ea6cd94ac3674031b6b63809",
+    "src/rtl/building_blocks/dot_product.sv": "4061e76084668be9903914968c7c1e13cbc8915eba66f9042e32aa04c76fb930",
+    "src/rtl/building_blocks/mac.sv": "df970e29e3d85418f69a144e2015e36ebcd720ab2b944deb5f6fff57ac13d94a",
+    "src/rtl/building_blocks/accumulator.sv": "11561ffcb9ff7aaf823b89a7e4087951c31a9793ce78cb3b0c1656f6b52b5a89",
+    "src/rtl/building_blocks/predicate_unit.sv": "60fa37094566b2e6d9f2ce5289daa7c8ff1f924e0fef91b83499ac72743340db",
+    "src/rtl/mosaic_blocks/bct_body.sv": "74443264446f1dfca2cdff561703fb3b33230666809b0c5dc78f1eaceec9abdd",
+    "src/rtl/mosaic_blocks/bct.sv": "a8188e639db2953ff6f2f0e87672a71c39b866716942137e9a14600d595c2702"
+  },
+  "contract_sha256": "3ee1eb7b1dcbb11a114f8ffe35cf476556cbc3af30baa2d288908325ec3b1a2c"
+}

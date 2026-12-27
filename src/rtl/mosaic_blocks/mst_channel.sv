@@ -66,6 +66,7 @@ module mst_channel #(
     parameter ASYNC_SCRATCHPAD_CLOCK = 0,
     parameter ASYNC_DMA_CLOCK = 0,
     parameter ASYNC_RESET = 0,
+    parameter SHARE_ACTIVE_DESCRIPTOR = 0,
     parameter TILE_ID_WIDTH = 16,
     parameter ARCH_VERSION_WIDTH = 16,
     parameter CAPABILITY_ID_WIDTH = 32,
@@ -296,11 +297,12 @@ module mst_channel #(
     localparam int ER = PARAMETERS_VALID ? ERROR_CODE_WIDTH : 1,
     localparam int TR = PARAMETERS_VALID ? TRACE_WIDTH : 1,
     localparam int IDW = (J) + (DG) + (O) + (K) + (PK) + (CI) + (V) + (AL) + (EP),
-    localparam int MOW = (3) + (3) + (LCI) + (SCI),
-    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A),
-    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1),
+    localparam int MOW = (3) + (3) + (LCI) + (SCI) + (2),
+    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A) + (A) +
+        (A),
+    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1) + (1) + (3),
     localparam int EVW = (2) + (NE) + (J) + (DG) + (1) + (EI) + (1) + (J) + (DG),
-    localparam int CTW = (C) + (C) + (PR) + (TW) + (1),
+    localparam int CTW = (C) + (C) + (PR) + (TW) + (1) + (C) + (8),
     localparam int RGW = (1) + (DG) + (SP) + (A) + (A + 1) + (O) + (K) + (AL) + (1) + (1) + (1) +
         (1) + (1 << CH) + (NB),
     localparam int BUW = (1) + (DG) + (3) + (SP) + (RI) + (A) + (A + 1) + (O) + (K) + (PK) + (CI) +
@@ -321,6 +323,7 @@ module mst_channel #(
     input wire i_flush,
     input wire i_copy_worker,
     input wire [DESC-1:0] i_descriptor,
+    input wire [DESC-1:0] i_active_descriptor,
     input wire i_source_valid,
     output wire o_source_ready,
     output wire o_source_admit,
@@ -356,8 +359,23 @@ module mst_channel #(
     input wire [MD-1:0] i_response_data,
     input wire i_response_error,
     input wire [MBW-1:0] i_response_committed,
+    // Gather/scatter index reads (whole memory words; the body owns the port).
+    output wire o_index_valid,
+    input wire i_index_ready,
+    output wire [A-1:0] o_index_address,
+    output wire [MSZ-1:0] o_index_size,
+    output wire o_index_pending,
+    input wire i_index_response_valid,
+    input wire [MD-1:0] i_index_response_data,
+    input wire i_index_response_error,
+    // Atomic read-modify-write lock (spec 10.16.5); the body grants one owner.
+    output wire o_atomic_request,
+    input wire i_atomic_grant,
+    output wire o_atomic_busy,
     output wire o_done,
     output wire o_stopping,
+    // Registered part of o_stopping, without i_cancel or i_flush.
+    output wire o_stopping_held,
     output wire o_fatal,
     output wire [7:0] o_code,
     output wire [BC-1:0] o_bytes_read,
@@ -391,6 +409,7 @@ module mst_channel #(
     localparam int IDENTITY_BITS = $bits(identity_t);
 
     typedef struct packed {
+        logic [1:0] index_log2;
         logic [SCI-1:0] store_channel;
         logic [LCI-1:0] load_channel;
         logic [2:0] address_mode;
@@ -400,6 +419,8 @@ module mst_channel #(
     localparam int MODE_BITS = $bits(mode_t);
 
     typedef struct packed {
+        logic [A-1:0] index_base;
+        logic [A-1:0] plane_stride;
         logic [A-1:0] outer_stride;
         logic [A-1:0] inner_stride;
         logic [A-1:0] base;
@@ -415,6 +436,8 @@ module mst_channel #(
     localparam int ENDPOINT_BITS = $bits(endpoint_t);
 
     typedef struct packed {
+        logic [2:0] atomic_op;
+        logic byte_swap;
         logic eos;
         logic reverse;
         logic saturate;
@@ -442,6 +465,8 @@ module mst_channel #(
     localparam int EVENTS_BITS = $bits(events_t);
 
     typedef struct packed {
+        logic [7:0] multicast_mask;
+        logic [C-1:0] plane_count;
         logic cancelable;
         logic [TW-1:0] timeout;
         logic [PR-1:0] priority_hint;
@@ -572,6 +597,15 @@ module mst_channel #(
         logic [2*C-1:0] write_elements;
         logic [2*C-1:0] copy_positions;
         logic [2*C-1:0] store_positions;
+        logic [A-1:0] ring_offset;
+        logic [C-1:0] plane_row;
+        logic [A-1:0] plane_offset;
+        logic [1:0] index_state;
+        logic [2*C-1:0] index_count;
+        logic [A-1:0] index_offset;
+        logic [1:0] atomic_state;
+        logic atomic_commit;
+        logic [MD-1:0] atomic_word;
     } mst_channel_control_t;
 
     descriptor_t d;
@@ -585,6 +619,11 @@ module mst_channel #(
     wire active = q.phase == MST_CMD_ACTIVE;
     wire stopping = q.stopping || i_cancel === 1'b1 || i_flush === 1'b1;
     wire local_reset = run && q.phase != MST_CMD_FREE && q.phase != MST_CMD_COMPLETING;
+    // local_reset is decoded from the command phase. Driving an asynchronous reset
+    // with it lets a glitch on a phase change clear the engines, so the blocks it
+    // resets stay synchronous. Only blocks reset by i_rstb follow ASYNC_RESET.
+    // Same fix as bct_body.sv and vct_body.sv.
+    localparam int CLEAR_ASYNC_RESET = 0;
     wire issue = active && i_clock_enable === 1'b1 &&!stopping &&!q.fatal;
     wire load_memory = IS_LOAD == 1 && memory_source(d.mode.transfer);
     wire store_memory = IS_LOAD == 0 && memory_destination(d.mode.transfer);
@@ -593,7 +632,12 @@ module mst_channel #(
     wire stream_sink =!store_memory &&!copy_source;
     wire [SZ-1:0] source_size = d.format.source_log2 + d.format.lane_log2;
     wire [SZ-1:0] destination_size = d.format.destination_log2 + d.format.lane_log2;
-    wire [2*C-1:0] positions = (2 * C)'(d.control.inner_count) * (2 * C)'(d.control.outer_count);
+    // Spec 10.8.2 3D transfers: validation keeps outer_count * plane_count in C
+    // bits, so the AGU runs that many rows and planes add a per-plane offset.
+    wire planar = SUPPORT_3D == 1 && d.mode.address_mode == MST_ADDR_STRIDED_3D;
+    wire [C-1:0] rows = planar ? C'((2 * C)'(d.control.outer_count) * (2 * C)'(d.control.plane_count)) :
+        d.control.outer_count;
+    wire [2*C-1:0] positions = (2 * C)'(d.control.inner_count) * (2 * C)'(rows);
     wire [LOG:0] source_chunks = (LOG + 1)'(((64'd1 << source_size) + SY - 1) / SY);
     wire [LOG:0] destination_chunks = (LOG + 1)'(((64'd1 << destination_size) + SY - 1) / SY);
     wire [2*C+LOG:0] source_frame = (2 * C + LOG + 1)'(positions) * source_chunks;
@@ -648,19 +692,30 @@ module mst_channel #(
     assign memory_endpoint = IS_LOAD == 1 ? d.source : d.destination;
     assign d = stored_descriptor;
 
-    banked_scratchpad_state #(
-        .WIDTH(DESC),
-        .PROTECTION(COMMAND_PROTECTION),
-        .ASYNC_RESET(ASYNC_RESET)
-    ) u_descriptor (
-        .i_clk(i_clk),
-        .i_reset_n(i_rstb),
-        .i_data(i_launch ? i_descriptor : stored_descriptor),
-        .o_data(stored_descriptor),
-        .o_bad(descriptor_bad)
-    );
+    // The body keeps the same descriptor in its active record from launch to release,
+    // so with SHARE_ACTIVE_DESCRIPTOR the channel reads that record instead of keeping
+    // its own copy. The body only enables it when commands are not protected, so the
+    // protected configurations keep their separate checked copy.
+    if (SHARE_ACTIVE_DESCRIPTOR != 0) begin : g_shared_descriptor
+        assign stored_descriptor = i_active_descriptor;
+        assign descriptor_bad = 1'b0;
+    end else begin : g_own_descriptor
+        banked_scratchpad_state #(
+            .RESET_PAYLOAD(1),
+            .WIDTH(DESC),
+            .PROTECTION(COMMAND_PROTECTION),
+            .ASYNC_RESET(ASYNC_RESET)
+        ) u_descriptor (
+            .i_clk(i_clk),
+            .i_reset_n(i_rstb),
+            .i_data(i_launch ? i_descriptor : stored_descriptor),
+            .o_data(stored_descriptor),
+            .o_bad(descriptor_bad)
+        );
+    end
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(mst_channel_control_t)),
         .PROTECTION(CONTROL_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -672,6 +727,84 @@ module mst_channel #(
         .o_bad(control_bad)
     );
 
+    // Spec 7.6.1 circular addressing. The AGU keeps the handshake and runs a
+    // zero-stride pattern at the ring base; the ring offset advances modulo
+    // the power-of-two window held in the endpoint outer_stride field.
+    wire circular = SUPPORT_CIRCULAR == 1 && d.mode.address_mode == MST_ADDR_CIRCULAR;
+    wire [A-1:0] ring_mask = memory_endpoint.outer_stride - 1'b1;
+    wire [A-1:0] ring_base = memory_endpoint.base & ~ring_mask;
+    wire [A-1:0] affine_address;
+    wire real_row_last;
+    wire ring_advance = circular && real_valid && engine_request_valid && engine_request_ready;
+    // At the end of a plane the next row starts plane_stride after the plane's
+    // first row, not outer_stride after its last one.
+    wire plane_step = planar && real_valid && engine_request_valid && engine_request_ready &&
+        real_row_last;
+    wire [A-1:0] plane_jump = memory_endpoint.plane_stride -
+        A'((2 * C)'(d.control.outer_count) * (2 * C)'(memory_endpoint.outer_stride));
+    // Spec 10.8.3 gather/scatter (address mode 5). Element k is at base +
+    // index[k] * inner_stride, where index[k] is an unsigned 2^index_log2-byte
+    // entry at index_base + k * 2^index_log2. outer_stride is the data window:
+    // an index whose element leaves [base, base + window) stops the command
+    // with a bounds error. Index reads are serialized with data requests: one
+    // starts only when the fragment adapter is idle, so a single response is
+    // ever outstanding on this channel's index path.
+    localparam logic [1:0] INDEX_NEED = 2'd0;
+    localparam logic [1:0] INDEX_REQUEST = 2'd1;
+    localparam logic [1:0] INDEX_WAIT = 2'd2;
+    localparam logic [1:0] INDEX_READY = 2'd3;
+    wire indexed = (IS_LOAD == 1 ? SUPPORT_GATHER == 1 : SUPPORT_SCATTER == 1) &&
+        d.mode.address_mode == MST_ADDR_INDEXED && (load_memory || store_memory);
+    wire [A-1:0] index_address = memory_endpoint.index_base +
+        (A'(q.index_count) << d.mode.index_log2);
+    wire [A-1:0] index_lane = index_address & A'(MY - 1);
+    wire [63:0] index_raw = 64'(i_index_response_data >> (8 * index_lane));
+    wire [63:0] index_value = index_raw & ((64'd1 << (8 << d.mode.index_log2)) - 1'b1);
+    wire [2*A+63:0] index_scaled = (2 * A + 64)'(index_value) *
+        (2 * A + 64)'(memory_endpoint.inner_stride);
+    wire index_in_window = index_scaled + (2 * A + 64)'(64'd1 << engine_size) <=
+        (2 * A + 64)'(memory_endpoint.outer_stride);
+    wire index_accept = indexed && q.index_state == INDEX_WAIT &&
+        i_index_response_valid === 1'b1;
+    wire index_fault = index_accept && (i_index_response_error !== 1'b0 || !index_in_window);
+    wire index_ok = !indexed || q.index_state == INDEX_READY;
+    wire index_issue = indexed && active && !stopping && q.index_state == INDEX_NEED &&
+        adapter_idle && q.index_count < positions;
+    wire adapter_logical_ready;
+    // Spec 10.16.5 atomic update (format.atomic_op on a memory-destination
+    // store). Each position reads the memory word holding it through the index
+    // port, combines its lanes with the incoming lanes and writes the result.
+    // The body grants one MST-wide lock from the read until the write commits,
+    // so atomics on the same tile never interleave.
+    localparam logic [2:0] ATOMIC_ADD = 3'd1;
+    localparam logic [2:0] ATOMIC_MIN = 3'd2;
+    localparam logic [2:0] ATOMIC_MAX = 3'd3;
+    localparam logic [2:0] ATOMIC_AND = 3'd4;
+    localparam logic [2:0] ATOMIC_OR = 3'd5;
+    localparam logic [2:0] ATOMIC_XOR = 3'd6;
+    wire atomic = IS_LOAD == 0 && SUPPORT_ATOMICS == 1 && d.format.atomic_op != 3'd0 &&
+        store_memory && !q.copy_worker;
+    wire atomic_ok = !atomic || q.atomic_state == INDEX_READY;
+    wire atomic_accept = atomic && q.atomic_state == INDEX_WAIT && i_index_response_valid === 1'b1;
+    wire atomic_fault = atomic_accept && i_index_response_error !== 1'b0;
+    wire atomic_fire = atomic && q.atomic_state == INDEX_READY && engine_request_valid &&
+        engine_request_ready && real_valid;
+    assign o_atomic_request = atomic && active && !stopping && q.atomic_state == INDEX_NEED &&
+        !q.atomic_commit && index_ok && engine_request_valid && real_valid && adapter_idle;
+    assign o_atomic_busy = atomic && active && !stopping &&
+        (q.atomic_state != INDEX_NEED || q.atomic_commit);
+    assign engine_request_ready = adapter_logical_ready && index_ok && atomic_ok;
+    wire atomic_read = atomic && issue && q.atomic_state == INDEX_REQUEST;
+    assign o_index_valid = (indexed && issue && q.index_state == INDEX_REQUEST) || atomic_read;
+    assign o_index_address = atomic_read ? real_address & ~A'(MY - 1) :
+        o_index_valid ? index_address & ~A'(MY - 1) : {A{1'b0}};
+    assign o_index_size = o_index_valid ? MSZ'($clog2(MY)) : {MSZ{1'b0}};
+    assign o_index_pending = (indexed && q.index_state == INDEX_WAIT) ||
+        (atomic && q.atomic_state == INDEX_WAIT);
+    assign real_address = circular ? (ring_base | q.ring_offset) :
+        indexed ? memory_endpoint.base + q.index_offset :
+        affine_address + (planar ? q.plane_offset : {A{1'b0}});
+
     // Engines use a naturally aligned synthetic linear space. The real AGU runs
     // the validated signed affine pattern with byte alignment. Logical handshakes
     // advance both exactly once; the adapter owns physical word fragments.
@@ -682,18 +815,19 @@ module mst_channel #(
         .SPACE_ID_WIDTH(SP),
         .CHANNEL_ID_WIDTH(CH),
         .CONTEXT_ID_WIDTH(CI),
-        .ASYNC_RESET(ASYNC_RESET)
+        .ASYNC_RESET(CLEAR_ASYNC_RESET)
     ) u_address (
         .i_clk(i_clk),
         .i_rstb(local_reset),
         .i_error_clear(1'b0),
         .i_config_valid(reserving && (load_memory || store_memory)),
         .o_config_ready(real_config_ready),
-        .i_mode(d.mode.address_mode == MST_ADDR_STRIDED_2D ? 2'b10 : 2'b01),
-        .i_base_address(memory_endpoint.base),
+        .i_mode(d.mode.address_mode == MST_ADDR_STRIDED_2D || planar ? 2'b10 : 2'b01),
+        .i_base_address(circular ? ring_base : memory_endpoint.base),
         .i_inner_count(C'(d.control.inner_count)),
-        .i_outer_count(C'(d.control.outer_count)),
-        .i_inner_stride(d.mode.address_mode == MST_ADDR_LINEAR ?
+        .i_outer_count(rows),
+        .i_inner_stride(circular || indexed ? {A{1'b0}} :
+            d.mode.address_mode == MST_ADDR_LINEAR ?
             A'(64'd1 << engine_size) : memory_endpoint.inner_stride),
         .i_outer_stride(memory_endpoint.outer_stride),
         .i_element_size_log2({SZ{1'b0}}),
@@ -704,13 +838,13 @@ module mst_channel #(
         .i_emit_end_of_stream(1'(d.format.eos)),
         .o_valid(real_valid),
         .i_ready(engine_request_valid && engine_request_ready),
-        .o_address(real_address),
+        .o_address(affine_address),
         .o_inner_index(),
         .o_outer_index(),
         .o_first(),
         .o_last(),
         .o_row_first(),
-        .o_row_last(),
+        .o_row_last(real_row_last),
         .o_end_of_stream(),
         .o_element_size_log2(),
         .o_is_write(),
@@ -739,7 +873,7 @@ module mst_channel #(
             .SPACE_ID_WIDTH(SP),
             .CHANNEL_ID_WIDTH(CH),
             .CONTEXT_ID_WIDTH(CI),
-            .ASYNC_RESET(ASYNC_RESET)
+            .ASYNC_RESET(CLEAR_ASYNC_RESET)
         ) u_engine (
             .i_clk(i_clk),
             .i_rstb(local_reset),
@@ -813,7 +947,7 @@ module mst_channel #(
             .SPACE_ID_WIDTH(SP),
             .CHANNEL_ID_WIDTH(CH),
             .CONTEXT_ID_WIDTH(CI),
-            .ASYNC_RESET(ASYNC_RESET)
+            .ASYNC_RESET(CLEAR_ASYNC_RESET)
         ) u_engine (
             .i_clk(i_clk),
             .i_rstb(local_reset),
@@ -882,7 +1016,35 @@ module mst_channel #(
         assign engine_out_error = 1'b0;
     end
 
+    // Lane-wise atomic combine at the destination element width. The old
+    // position is the right-justified slice of the word read under the lock.
+    localparam int ATOMIC_LOG = $clog2(EY);
+    wire [ED-1:0] atomic_old = ED'({{ED{1'b0}}, q.atomic_word} >>
+        (8 * (real_address & A'(MY - 1))));
+    wire [ED-1:0] atomic_lanes [ATOMIC_LOG+1];
+    wire [ED-1:0] atomic_data = d.format.destination_log2 <= SZ'(ATOMIC_LOG) ?
+        atomic_lanes[d.format.destination_log2] : engine_request_data;
+
+    for (genvar size = 0; size <= ATOMIC_LOG; size++) begin : g_atomic
+        localparam int LW = 8 << size;
+        for (genvar lane = 0; lane < ED / LW; lane++) begin : g_lane
+            wire [LW-1:0] x = atomic_old[lane*LW+:LW];
+            wire [LW-1:0] y = engine_request_data[lane*LW+:LW];
+            wire [LW:0] sx = {d.format.signed_mode & x[LW-1], x};
+            wire [LW:0] sy = {d.format.signed_mode & y[LW-1], y};
+            wire less = $signed(sx) < $signed(sy);
+            assign atomic_lanes[size][lane*LW+:LW] =
+                d.format.atomic_op == ATOMIC_ADD ? x + y :
+                d.format.atomic_op == ATOMIC_MIN ? (less ? x : y) :
+                d.format.atomic_op == ATOMIC_MAX ? (less ? y : x) :
+                d.format.atomic_op == ATOMIC_AND ? x & y :
+                d.format.atomic_op == ATOMIC_OR ? x | y :
+                d.format.atomic_op == ATOMIC_XOR ? x ^ y : y;
+        end
+    end
+
     mst_fragment_adapter #(
+        .SUPPORT_UNALIGNED(SUPPORT_UNALIGNED),
         .ADDR_WIDTH(A),
         .ELEMENT_DATA_WIDTH(ED),
         .MEMORY_DATA_WIDTH(MD),
@@ -905,12 +1067,12 @@ module mst_channel #(
         .i_issue_enable(issue),
         .i_epoch(EP'(d.identity.epoch)),
         .i_identity(d.identity),
-        .i_logical_valid(engine_request_valid && real_valid && issue),
-        .o_logical_ready(engine_request_ready),
+        .i_logical_valid(engine_request_valid && real_valid && issue && index_ok && atomic_ok),
+        .o_logical_ready(adapter_logical_ready),
         .i_logical_address(real_address),
         .i_logical_size(engine_size),
         .i_logical_tag(engine_request_tag),
-        .i_logical_data(engine_request_data),
+        .i_logical_data(atomic ? atomic_data : engine_request_data),
         .o_logical_response_valid(engine_response_valid),
         .i_logical_response_ready(engine_response_ready),
             .o_logical_response_tag(engine_response_tag),
@@ -938,17 +1100,92 @@ module mst_channel #(
         .o_error_code(adapter_code)
     );
 
-    wire [D+M-1:0] input_packet;
+    // Per beat fields of a stream beat. The identity, version, element and lane
+    // sizes are the same for every beat of a command, so the input queue keeps only
+    // whether they matched the active descriptor when the beat was pushed. Beats are
+    // pushed only while the command issues and the queue is empty when it finishes.
+    typedef struct packed {
+        logic match;
+        logic [CI-1:0] context_id;
+        logic [ST-1:0] channel;
+        logic [DT-1:0] datatype;
+        logic [SY-1:0] lanes;
+        logic [SY-1:0] keep;
+        logic error;
+        logic eos;
+        logic row_last;
+        logic row_first;
+        logic last;
+        logic first;
+    } input_beat_t;
+
+    typedef struct packed {
+        logic [SY-1:0] lanes;
+        logic [SY-1:0] keep;
+        logic error;
+        logic eos;
+        logic row_last;
+        logic row_first;
+        logic last;
+        logic first;
+    } output_beat_t;
+
+    localparam int IB = $bits(input_beat_t);
+    localparam int OB = $bits(output_beat_t);
+    stream_t source_metadata;
+    input_beat_t source_beat;
+    input_beat_t input_beat;
+    assign source_metadata = i_source_metadata[0+:STREAM_BITS];
+
+    always @* begin
+        source_beat.match = source_metadata.identity === d.identity &&
+            source_metadata.version === d.identity.version &&
+            source_metadata.context_id === d.identity.context_id &&
+            source_metadata.element_log2 === d.format.source_log2 &&
+            source_metadata.lane_log2 === d.format.lane_log2;
+        source_beat.context_id = source_metadata.context_id;
+        source_beat.channel = source_metadata.channel;
+        source_beat.datatype = source_metadata.datatype;
+        source_beat.lanes = source_metadata.lanes;
+        source_beat.keep = source_metadata.keep;
+        source_beat.error = source_metadata.error;
+        source_beat.eos = source_metadata.eos;
+        source_beat.row_last = source_metadata.row_last;
+        source_beat.row_first = source_metadata.row_first;
+        source_beat.last = source_metadata.last;
+        source_beat.first = source_metadata.first;
+    end
+
+    wire [D+IB-1:0] input_packet;
     wire input_valid;
     wire input_ready;
     wire [31:0] input_count;
     wire input_bad;
     wire input_fifo_ready;
     stream_t input_metadata;
-    assign input_metadata = input_packet[D+:STREAM_BITS];
+    assign input_beat = input_packet[D+:IB];
+
+    always @* begin
+        input_metadata = '0;
+        input_metadata.identity = d.identity;
+        input_metadata.version = d.identity.version;
+        input_metadata.element_log2 = d.format.source_log2;
+        input_metadata.lane_log2 = d.format.lane_log2;
+        input_metadata.context_id = input_beat.context_id;
+        input_metadata.channel = input_beat.channel;
+        input_metadata.datatype = input_beat.datatype;
+        input_metadata.lanes = input_beat.lanes;
+        input_metadata.keep = input_beat.keep;
+        input_metadata.error = input_beat.error;
+        input_metadata.eos = input_beat.eos;
+        input_metadata.row_last = input_beat.row_last;
+        input_metadata.row_first = input_beat.row_first;
+        input_metadata.last = input_beat.last;
+        input_metadata.first = input_beat.first;
+    end
 
     tile_shell_queue #(
-        .WIDTH(D + M),
+        .WIDTH(D + IB),
         .DEPTH(WRITE_DATA_FIFO_DEPTH),
         .PROTECTION(FIFO_PROTECTION)
     ) u_input (
@@ -959,7 +1196,7 @@ module mst_channel #(
         .i_deliver(active && stream_source),
         .i_valid(i_source_valid),
         .o_ready(input_fifo_ready),
-        .i_data({i_source_metadata, i_source_data}),
+        .i_data({source_beat, i_source_data}),
         .o_valid(input_valid),
         .i_ready(input_ready),
         .o_data(input_packet),
@@ -984,11 +1221,7 @@ module mst_channel #(
     wire [2*C+LOG:0] input_beats;
     wire [2*C+LOG:0] input_emitted;
     logic [SY-1:0] expected_input_keep;
-    wire identity_matches = input_metadata.identity === d.identity &&
-        input_metadata.version === d.identity.version &&
-        input_metadata.context_id === d.identity.context_id &&
-        input_metadata.element_log2 === d.format.source_log2 &&
-        input_metadata.lane_log2 === d.format.lane_log2;
+    wire identity_matches = input_beat.match;
     wire input_header_error =!identity_matches || input_metadata.keep !== expected_input_keep ||
         input_metadata.lanes !== expected_input_keep;
 
@@ -1008,7 +1241,7 @@ module mst_channel #(
         .DATATYPE_WIDTH(DT),
         .CHANNEL_ID_WIDTH(ST),
         .CONTEXT_ID_WIDTH(CI),
-        .ASYNC_RESET(ASYNC_RESET)
+        .ASYNC_RESET(CLEAR_ASYNC_RESET)
     ) u_input_formatter (
         .i_clk(i_clk),
         .i_rstb(local_reset),
@@ -1081,7 +1314,7 @@ module mst_channel #(
         .IN_WIDTH(D),
         .OUT_WIDTH(ED),
         .USER_WIDTH(1),
-        .ASYNC_RESET(ASYNC_RESET)
+        .ASYNC_RESET(CLEAR_ASYNC_RESET)
     ) u_input_width (
         .i_clk(i_clk),
         .i_rstb(local_reset),
@@ -1106,6 +1339,7 @@ module mst_channel #(
     wire pack_ready;
     wire pack_input_ready;
     wire [ED-1:0] pack_data;
+    wire [ED-1:0] packed_data;
     wire pack_overflow;
     wire pack_saturated;
     wire pack_bad;
@@ -1129,9 +1363,26 @@ module mst_channel #(
         .i_lane_log2(SZ'(d.format.lane_log2)),
         .i_signed(1'(d.format.signed_mode)),
         .i_saturate(1'(d.format.saturate)), .i_reverse(1'(d.format.reverse)),
-        .o_valid(pack_valid), .i_ready(pack_ready), .o_data(pack_data),
+        .o_valid(pack_valid), .i_ready(pack_ready), .o_data(packed_data),
         .o_overflow(pack_overflow), .o_saturated(pack_saturated), .o_error(pack_bad)
     );
+
+    // Spec 7.6.3 endianness conversion: format.byte_swap reverses the bytes of
+    // every destination element after packing (a no-op for byte elements).
+    localparam int SWAP_LOG = $clog2(EY);
+    wire [ED-1:0] swapped_data [SWAP_LOG+1];
+
+    for (genvar size = 0; size <= SWAP_LOG; size++) begin : g_swap
+        for (genvar b = 0; b < EY; b++) begin : g_byte
+            localparam int ELEMENT_BYTES = 1 << size;
+            localparam int TARGET = (b / ELEMENT_BYTES) * ELEMENT_BYTES +
+                (ELEMENT_BYTES - 1 - b % ELEMENT_BYTES);
+            assign swapped_data[size][TARGET*8+:8] = packed_data[b*8+:8];
+        end
+    end
+
+    assign pack_data = d.format.byte_swap && d.format.destination_log2 <= SZ'(SWAP_LOG) ?
+        swapped_data[d.format.destination_log2] : packed_data;
 
     wire [EY-1:0] destination_keep = EY'(({{EY{1'b0}}, 1'b1} <<
         (64'd1 << destination_size)) - 1'b1);
@@ -1184,7 +1435,7 @@ module mst_channel #(
         .IN_WIDTH(ED),
         .OUT_WIDTH(D),
         .USER_WIDTH(1),
-        .ASYNC_RESET(ASYNC_RESET)
+        .ASYNC_RESET(CLEAR_ASYNC_RESET)
     ) u_output_width (
         .i_clk(i_clk),
         .i_rstb(local_reset),
@@ -1247,7 +1498,7 @@ module mst_channel #(
         .DATATYPE_WIDTH(DT),
         .CHANNEL_ID_WIDTH(ST),
         .CONTEXT_ID_WIDTH(CI),
-        .ASYNC_RESET(ASYNC_RESET)
+        .ASYNC_RESET(CLEAR_ASYNC_RESET)
     ) u_output_formatter (
         .i_clk(i_clk),
         .i_rstb(local_reset),
@@ -1308,12 +1559,29 @@ module mst_channel #(
         .o_config_error_code()
     );
 
-    wire [D+M-1:0] output_packet;
+    // The output queue keeps only the per beat fields. The rest comes from the
+    // descriptor, which holds until the queue is empty because a command does not
+    // finish while it has output beats.
+    output_beat_t sink_beat;
+    output_beat_t output_beat;
+    stream_t sink_metadata;
+    always @* begin
+        sink_beat.lanes = output_metadata.lanes;
+        sink_beat.keep = output_metadata.keep;
+        sink_beat.error = output_metadata.error;
+        sink_beat.eos = output_metadata.eos;
+        sink_beat.row_last = output_metadata.row_last;
+        sink_beat.row_first = output_metadata.row_first;
+        sink_beat.last = output_metadata.last;
+        sink_beat.first = output_metadata.first;
+    end
+
+    wire [D+OB-1:0] output_packet;
     wire [31:0] output_count;
     wire output_bad;
 
     tile_shell_queue #(
-        .WIDTH(D + M),
+        .WIDTH(D + OB),
         .DEPTH(READ_DATA_FIFO_DEPTH),
         .PROTECTION(FIFO_PROTECTION)
     ) u_output (
@@ -1324,7 +1592,7 @@ module mst_channel #(
         .i_deliver(q.phase != MST_CMD_FREE && i_clock_enable === 1'b1),
         .i_valid(output_format_valid),
         .o_ready(output_format_ready),
-        .i_data({M'(output_metadata), output_format_data}),
+        .i_data({sink_beat, output_format_data}),
         .o_valid(o_sink_valid),
         .i_ready(i_sink_ready),
         .o_data(output_packet),
@@ -1334,7 +1602,21 @@ module mst_channel #(
     );
 
     assign o_sink_data = output_packet[0+:D];
-    assign o_sink_metadata = output_packet[D+:M];
+    assign output_beat = output_packet[D+:OB];
+
+    always @* begin
+        sink_metadata = output_metadata;
+        sink_metadata.lanes = output_beat.lanes;
+        sink_metadata.keep = output_beat.keep;
+        sink_metadata.error = output_beat.error;
+        sink_metadata.eos = output_beat.eos;
+        sink_metadata.row_last = output_beat.row_last;
+        sink_metadata.row_first = output_beat.row_first;
+        sink_metadata.last = output_beat.last;
+        sink_metadata.first = output_beat.first;
+    end
+
+    assign o_sink_metadata = M'(sink_metadata);
     wire output_transfer = o_sink_valid && i_sink_ready === 1'b1;
     wire engine_input_transfer = engine_in_valid && engine_in_ready;
     wire copy_transfer = o_copy_valid && i_copy_ready === 1'b1;
@@ -1359,9 +1641,11 @@ module mst_channel #(
         adapter_idle && engine_outstanding == 0 && input_count == 0 &&
 !input_converter_busy &&!output_converter_busy && destination_empty;
     wire cancellation_finished = adapter_idle && engine_outstanding == 0 && destination_empty &&
+        q.index_state != INDEX_WAIT && q.atomic_state != INDEX_WAIT &&
         (!stream_source || i_source_valid !== 1'b1);
     assign o_done = q.phase == MST_CMD_COMPLETING;
     assign o_stopping = stopping;
+    assign o_stopping_held = q.stopping;
     assign o_fatal = q.fatal || fatal_now;
     assign o_code = fatal_now ? (adapter_error ? adapter_code : MST_ERR_INTEGRITY) : q.code;
     assign o_bytes_read = load_memory ? adapter_bytes : q.source_bytes;
@@ -1388,7 +1672,48 @@ module mst_channel #(
             n.copy_worker = i_copy_worker;
         end
 
-        if (reserving && configs_ready) n.phase = MST_CMD_ACTIVE;
+        if (reserving && configs_ready) begin
+            n.phase = MST_CMD_ACTIVE;
+            n.ring_offset = memory_endpoint.base & ring_mask;
+        end
+
+        if (ring_advance) n.ring_offset = (q.ring_offset + memory_endpoint.inner_stride) & ring_mask;
+
+        if (index_issue) n.index_state = INDEX_REQUEST;
+
+        if (o_index_valid && !atomic_read && i_index_ready === 1'b1) n.index_state = INDEX_WAIT;
+
+        if (index_accept) begin
+            n.index_state = INDEX_READY;
+            n.index_offset = A'(index_scaled);
+        end
+
+        if (indexed && q.index_state == INDEX_READY && engine_request_valid &&
+            engine_request_ready && real_valid) begin
+            n.index_state = INDEX_NEED;
+            n.index_count = q.index_count + 1'b1;
+        end
+
+        if (o_atomic_request && i_atomic_grant === 1'b1) n.atomic_state = INDEX_REQUEST;
+
+        if (atomic_read && i_index_ready === 1'b1) n.atomic_state = INDEX_WAIT;
+
+        if (atomic_accept) begin
+            n.atomic_state = INDEX_READY;
+            n.atomic_word = i_index_response_data;
+        end
+
+        if (atomic_fire) begin
+            n.atomic_state = INDEX_NEED;
+            n.atomic_commit = 1'b1;
+        end else if (q.atomic_commit && adapter_idle) n.atomic_commit = 1'b0;
+
+        if (plane_step) begin
+            if (q.plane_row == d.control.outer_count - 1'b1) begin
+                n.plane_row = '0;
+                n.plane_offset = q.plane_offset + plane_jump;
+            end else n.plane_row = q.plane_row + 1'b1;
+        end
 
         if (active || reserving) begin
             if (engine_completed) n.engine_done = 1'b1;
@@ -1451,6 +1776,19 @@ module mst_channel #(
 
                 if (n.code == 0) n.code = source_error || engine_memory_error ?
                     MST_ERR_MEMORY : MST_ERR_FORMAT;
+            end
+
+            if (atomic_fault) begin
+                n.stopping = 1'b1;
+
+                if (n.code == 0) n.code = MST_ERR_MEMORY;
+            end
+
+            if (index_fault) begin
+                n.stopping = 1'b1;
+
+                if (n.code == 0) n.code = i_index_response_error !== 1'b0 ? MST_ERR_MEMORY :
+                    MST_ERR_BOUNDS;
             end
 
             if (fatal_now) begin

@@ -4,6 +4,15 @@ from vct.transaction import VctItem
 from vct.model import pack, sources, unpack, payload
 from bct.scoreboard import number
 
+
+def rdu_capacity(c, port):
+    """RDU entries of one operand: explicit RDU_ALLOCATION byte or equal split."""
+    allocation = c.parameters.get('RDU_ALLOCATION', 0)
+    if allocation:
+        return allocation >> (8 * port) & 255 if port < 8 else 0
+    return (c.RDU_TOTAL_DELAY_ENTRIES // c.DATA_INPUT_PORTS +
+            int(port < c.RDU_TOTAL_DELAY_ENTRIES % c.DATA_INPUT_PORTS))
+
 class VctSequence(BctSequence):
     async def cycle(self, label='idle', *, core_edge=True, cfg_edge=None, fault=None, **ports):
         self.index += 1
@@ -160,6 +169,151 @@ class VctSequence(BctSequence):
                    for _ in range(self.c.DATA_INPUT_PORTS)] for _ in range(count)]
         await self.traffic(context, values, **kwargs)
 
+    async def requantization(self):
+        """Spec 12.14: accumulator lanes from input 0, per-channel scales from input 1
+        and per-lane or per-tensor zero points in the immediate, over shifts and modes."""
+        c = self.c
+        s = sources(c.parameters)
+        e, aw, ln = c.ELEMENT_WIDTH, c.ACC_WIDTH, c.NUM_LANES
+        full = (1 << ln) - 1
+        scale_source = 1 if c.DATA_INPUT_PORTS >= 2 else s['immediate']
+        shifts = sorted({0, 1, min(7, aw + e - 1), min(31, aw + e - 1)})
+        for shift in shifts:
+            for sign in (0, 1):
+                for sat in (0, 1) if c.SUPPORT_SATURATION else (0,):
+                    zeros = [self.rng.getrandbits(e) for _ in range(ln)]
+                    if shift % 2:
+                        zeros = [zeros[0]] * ln  # per-tensor zero point
+                    ctx = self.context(fu=7, opcode=shift, format_a=2, format_b=0,
+                        result_format=0, source_a=0, source_b=scale_source,
+                        signed_mode=sign, saturate=sat, immediate=payload(zeros, e))
+                    await self.setup_case(ctx)
+                    values = []
+                    for k in range(4):
+                        accs = [self.rng.getrandbits(aw) if k % 2 else
+                                self.rng.getrandbits(min(aw, e + shift + 1)) for _ in range(ln)]
+                        port = [payload(accs, aw)]
+                        if scale_source == 1:
+                            port.append(payload([self.rng.getrandbits(e) for _ in range(ln)], e))
+                        port += [0] * (c.DATA_INPUT_PORTS - len(port))
+                        values.append(port)
+                    await self.traffic(ctx, values, masks=[full, full // 3 or 1, full, 1])
+        for change in (dict(format_a=0), *([dict(opcode=aw + e)] if aw + e < 32 else [])):
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(**(dict(fu=7, format_a=2, result_format=0)
+                | change)), activate=False, error=True)
+        self.coverage.hit('requant')
+
+    async def fp32_operations(self):
+        """binary32 operations: element vectors on ports 0 to 2 (operands A, B and the
+        FMAC addend), element or scalar-element results, over all signednesses."""
+        c = self.c
+        ln = c.NUM_LANES
+        full = (1 << ln) - 1
+        specials = (0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000,
+                    0x7fc00000, 0x7f800001, 0x7f7fffff, 0x00000001, 0x4f000000, 0xcf000000,
+                    0x3fc00000, 0x40490fdb)
+
+        def word():
+            r = self.rng.random()
+            if r < 0.3: return self.rng.choice(specials)
+            if r < 0.6:
+                return self.rng.getrandbits(1) << 31 | (118 + self.rng.randrange(20)) << 23 \
+                    | self.rng.getrandbits(23)
+            return self.rng.getrandbits(32)
+
+        for op in range(16, 28):
+            for sign in (0, 1) if op in (24, 25) else (0,):
+                ctx = self.context(fu=6, opcode=op, result_format=3 if op >= 26 else 0,
+                    source_a=0, source_b=1, source_c=2 if op == 19 else
+                    sources(c.parameters)['zero'], format_c=0 if op == 19 else 2,
+                    signed_mode=sign)
+                await self.setup_case(ctx)
+                values = []
+                for k in range(4):
+                    port = [payload([word() for _ in range(ln)], 32) for _ in range(3)]
+                    port += [0] * (c.DATA_INPUT_PORTS - len(port))
+                    values.append(port)
+                await self.traffic(ctx, values, masks=[full, full // 3 or 1, full, 1])
+        for change in (dict(saturate=1), dict(opcode=28), dict(format_b=2), dict(format_a=2),
+                       dict(accumulate=1, result_format=4, format_c=4),
+                       dict(opcode=19, format_c=2)):
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(**(dict(fu=6, opcode=16, result_format=0) |
+                change)), activate=False, error=True)
+        self.coverage.hit('fp32')
+
+    async def mx_operations(self):
+        """Microscaling dot products (DOT opcodes 3 to 8): 8-bit elements in the low bits of
+        every lane, shared E8M0 scales in immediate[15:0], binary32 result and accumulation."""
+        c = self.c
+        s = sources(c.parameters)
+        ln, e = c.NUM_LANES, c.ELEMENT_WIDTH
+        full = (1 << ln) - 1
+        for op in range(3, 9):
+            for sa, sb in ((127, 127), (120, 135), (0, 254), (254, 254), (255, 127), (1, 1)):
+                ctx = self.context(fu=2, opcode=op, result_format=4, immediate=sa | sb << 8,
+                    metadata_mask=1)
+                await self.setup_case(ctx)
+                values = []
+                for k in range(4):
+                    port = [payload([self.rng.getrandbits(8) for _ in range(ln)], e)
+                            for _ in range(2)]
+                    port += [0] * (c.DATA_INPUT_PORTS - len(port))
+                    values.append(port)
+                await self.traffic(ctx, values, masks=[full, 0, 1, full // 3 or 1])
+            ctx = self.context(fu=2, opcode=op, result_format=4, accumulate=1,
+                source_c=s['sacc'], format_c=4, clear_sacc=1, write_sacc=1,
+                immediate=125 | 129 << 8)
+            await self.run_mapping(ctx)
+            self.coverage.hit(f'mx_{op - 3}')
+        for change in (dict(opcode=9), dict(precision=1), dict(format_b=2), dict(result_format=0)):
+            if 'precision' in change and c.SUPPORTED_PRECISIONS == 1: continue
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(**(dict(fu=2, opcode=3, result_format=4) | change)),
+                                 activate=False, error=True)
+        self.coverage.hit('mx')
+
+    async def complex_operations(self):
+        """Complex elements on extension opcodes 9 to 15: operands A and B on ports 0 and 1,
+        the CMAC addend on port 2, product shift in immediate[4:0], saturating or wrapping."""
+        c = self.c
+        ln, e = c.NUM_LANES, c.ELEMENT_WIDTH
+        half = e // 2
+        full = (1 << ln) - 1
+        edge = (1 << (half - 1), (1 << (half - 1)) - 1, 0, (1 << half) - 1, 1, 2)
+
+        def word():
+            if self.rng.random() < 0.4:
+                return self.rng.choice(edge) << half | self.rng.choice(edge)
+            return self.rng.getrandbits(e)
+
+        for op in range(9, 16):
+            for shift, sat in ((0, 0), (half // 2, 1), (min(e, 2 * half - 1), 0), (1, 1)):
+                ctx = self.context(fu=6, opcode=op, result_format=0, source_a=0, source_b=1,
+                    source_c=2 if op == 13 else sources(c.parameters)['zero'],
+                    format_c=0 if op == 13 else 2, signed_mode=1, saturate=sat,
+                    immediate=shift)
+                await self.setup_case(ctx)
+                values = []
+                for k in range(4):
+                    port = [payload([word() for _ in range(ln)], e) for _ in range(3)]
+                    port += [0] * (c.DATA_INPUT_PORTS - len(port))
+                    values.append(port)
+                await self.traffic(ctx, values, masks=[full, full // 3 or 1, full, 1])
+        for change in (dict(accumulate=1, result_format=4, format_c=4), dict(opcode=16),
+                       dict(opcode=11, format_b=2), dict(opcode=13, format_c=2),
+                       dict(format_a=2), dict(immediate=e + 1)):
+            if change.get('opcode') == 16 and c.SUPPORT_FP32: continue
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(**(dict(fu=6, opcode=11, result_format=0) |
+                change)), activate=False, error=True)
+        self.coverage.hit('complex')
+
     async def body(self):
         c = self.c
         s = sources(c.parameters)
@@ -183,6 +337,10 @@ class VctSequence(BctSequence):
         # Every lane mask, with explicit metadata and runtime tail intersection.
         ctx = self.context(metadata_mask=1, iterations=1 << c.NUM_LANES)
         await self.run_mapping(ctx, 1 << c.NUM_LANES, masks=list(range(1 << c.NUM_LANES)))
+        if c.parameters.get('METADATA_PASSTHROUGH', 0):
+            # Passthrough metadata carries no lane mask: context lane masks cover them.
+            for mask in range(1, 1 << c.NUM_LANES):
+                await self.run_mapping(self.context(lane_mask=mask, iterations=1), 1)
         for mode in (1, 3):
             ctx = self.context(predicate_mode=mode)
             await self.run_mapping(ctx, predicates=[full, full // 3, 0, full])
@@ -217,6 +375,36 @@ class VctSequence(BctSequence):
             ctx = self.context(fu=2, result_format=4, signed_mode=1, accumulate=1,
                 source_c=s['sacc'], format_c=4, clear_sacc=1, write_sacc=1)
             await self.run_mapping(ctx)
+            # FP16 (opcode 1) / BF16 (opcode 2) dot products with a binary32 result;
+            # an unsupported FP opcode is rejected at provisioning.
+            for op, name in ((1, 'fp16'), (2, 'bf16')):
+                if c.SUPPORT_FP_DOT >> (op - 1) & 1:
+                    ctx = self.context(fu=2, opcode=op, result_format=4, metadata_mask=1)
+                    await self.run_mapping(ctx, masks=[full, 0, 1, full // 3])
+                    ctx = self.context(fu=2, opcode=op, result_format=4, accumulate=1,
+                        source_c=s['sacc'], format_c=4, clear_sacc=1, write_sacc=1)
+                    await self.run_mapping(ctx)
+                    self.coverage.hit(f'fp_dot_{name}')
+            for op in (1, 2, 9 if c.SUPPORT_MX else 3):
+                if op >= 3 or not c.SUPPORT_FP_DOT >> (op - 1) & 1:
+                    await self.reset()
+                    await self.runtime(0)
+                    await self.provision(self.context(fu=2, opcode=op, result_format=4),
+                                         activate=False, error=True)
+            if c.SUPPORT_FP_DOT and c.SUPPORTED_PRECISIONS >> 1 & 1:
+                await self.reset()
+                await self.runtime(0)
+                await self.provision(self.context(fu=2, opcode=1 if c.SUPPORT_FP_DOT & 1 else 2,
+                    result_format=4, precision=1), activate=False, error=True)
+            self.coverage.hit('fp_dot_rejection')
+        if c.SUPPORT_MX:
+            await self.mx_operations()
+        if c.SUPPORT_REQUANT:
+            await self.requantization()
+        if c.SUPPORT_FP32:
+            await self.fp32_operations()
+        if c.SUPPORT_COMPLEX:
+            await self.complex_operations()
         if c.SUPPORT_BROADCAST:
             for fmt in (3,4):
                 ctx = self.context(fu=3, source_b=s['zero'], format_a=fmt,
@@ -290,7 +478,9 @@ class VctSequence(BctSequence):
             await self.runtime(1)
             await self.traffic(pair, [[0] * c.DATA_INPUT_PORTS] * 2)
             after = await self.read_body_counter(9)
-            assert after - before == 4 * c.NUM_LANES * c.ELEMENT_WIDTH // c.WRITE_SLICE_WIDTH
+            # Measurement edit: with SUPPORT_PERFORMANCE_COUNTERS=0 the counters read 0.
+            if c.parameters.get('SUPPORT_PERFORMANCE_COUNTERS', 1):
+                assert after - before == 4 * c.NUM_LANES * c.ELEMENT_WIDTH // c.WRITE_SLICE_WIDTH
             self.coverage.hit('counter_slice_count')
         self.coverage.hit('partial_slices')
         ctx = self.context(fu=5, source_b=s['zero'], write_bypass=1)
@@ -305,6 +495,14 @@ class VctSequence(BctSequence):
         await self.provision(ctx)
         await self.runtime(1)
         await self.traffic(ctx, [[0] * c.DATA_INPUT_PORTS] * 2)
+        # Spec 8.9.3: each context selects combinational or registered bypass.
+        if c.REGISTER_BYPASS == 2:
+            for registered in (1, 0):
+                ctx = self.context(fu=5, source_a=s['bypass'], source_b=s['zero'],
+                                   iterations=2, bypass_registered=registered)
+                await self.provision(ctx)
+                await self.runtime(1)
+                await self.traffic(ctx, [[0] * c.DATA_INPUT_PORTS] * 2)
         ctx = self.context(fu=5, source_a=s['previous'], source_b=s['zero'], iterations=2)
         await self.provision(ctx)
         await self.runtime(1)
@@ -320,14 +518,174 @@ class VctSequence(BctSequence):
         self.coverage.random_cycles = c.random_cycles
         await self.runtime(5)
         self.coverage.hit('terminate')
+        if c.SUPPORTED_PRECISIONS != 1:
+            await self.precision_cases()
+        if c.VECTOR_EXTENSION_PROFILE:
+            await self.extension_cases()
         # More negative/lifecycle cases follow; each begins a fresh ownership epoch.
         await self.negative_and_lifecycle()
         await self.reset()
+
+    async def precision_cases(self):
+        """Spec 6.5/6.10.3 reduced-precision contexts against the k-bit oracle."""
+        from vct.model import precision_bits
+        c = self.c
+        s = sources(c.parameters)
+        full = (1 << c.NUM_LANES) - 1
+        e = c.ELEMENT_WIDTH
+        for mode in (1, 2):
+            if not c.SUPPORTED_PRECISIONS >> mode & 1:
+                continue
+            k = precision_bits(c.parameters, mode)
+            # Random full-width operands: garbage in the gated upper slices must
+            # not reach any result.
+            for op in [n for n in range(22) if n not in (6, 7, 8)]:
+                if op in (18, 19) and not c.SUPPORT_MINMAX or op == 20 and not c.SUPPORT_MUL or op == 21 and not c.SUPPORT_MAC:
+                    continue
+                for sign in (0, 1):
+                    ctx = self.context(opcode=op, precision=mode, signed_mode=sign,
+                        result_format=1 if op == 20 else 2 if op == 21 else 0,
+                        select_mask=full // 3, source_c=s['vacc'] if op == 21 else s['zero'],
+                        clear_vacc=full if op == 21 else 0, write_vacc=int(op == 21),
+                        write_predicate=int(9 <= op <= 14), predicate_output=int(9 <= op <= 14))
+                    await self.run_mapping(ctx)
+            # Wrap and saturation exactly at the k-bit boundaries.
+            high = (1 << (k - 1)) - 1
+            boundary = [[payload([v] * c.NUM_LANES, e) for v in pair] + [0] * (c.DATA_INPUT_PORTS - 2)
+                        for pair in ((high, 1), ((1 << k) - 1, 1), (0, 1), ((1 << (k - 1)), 1))]
+            for saturate in (0, 1) if c.SUPPORT_SATURATION else (0,):
+                for sign in (0, 1):
+                    for op in (0, 1):
+                        ctx = self.context(opcode=op, precision=mode, signed_mode=sign,
+                                           saturate=saturate)
+                        await self.setup_case(ctx)
+                        await self.traffic(ctx, boundary)
+            self.coverage.hit(f'precision_{mode}_boundaries')
+            if c.FU_PROFILE:
+                for op in range(5):
+                    if op in (1, 2) and not c.SUPPORT_MINMAX: continue
+                    ctx = self.context(fu=1, opcode=op, precision=mode,
+                        result_format=4 if op == 0 else 3, source_b=s['zero'],
+                        signed_mode=op % 2, metadata_mask=1)
+                    await self.run_mapping(ctx, masks=[full, 1, full // 3 or 1, full])
+            if c.FU_PROFILE == 2:
+                ctx = self.context(fu=2, result_format=4, signed_mode=1, precision=mode)
+                await self.run_mapping(ctx)
+            # Configuration integrity: shifts and data-movement FUs have no
+            # reduced-precision definition (spec 6.5.2 unsupported datatype).
+            rejected = [dict(opcode=6), dict(opcode=8, signed_mode=1),
+                        dict(fu=5, source_b=s['zero'])]
+            for change in rejected:
+                await self.reset()
+                await self.runtime(0)
+                await self.provision(self.context(precision=mode, **change),
+                                     activate=False, error=True)
+        for mode in (1, 2, 3):
+            if mode == 3 or not c.SUPPORTED_PRECISIONS >> mode & 1:
+                await self.reset()
+                await self.runtime(0)
+                await self.provision(self.context(precision=mode), activate=False, error=True)
+        self.coverage.hit('precision_rejection')
+    async def extension_cases(self):
+        """Spec 7.4.2/7.4.4 optional operations against the integer oracle."""
+        c = self.c
+        s = sources(c.parameters)
+        ln, e = c.NUM_LANES, c.ELEMENT_WIDTH
+        full = (1 << ln) - 1
+        profile = c.VECTOR_EXTENSION_PROFILE
+        ops = [op for op in range(9) if profile >> (0 if op <= 3 else 1) & 1]
+        top, low = (1 << (e - 1)) - 1, 1 << (e - 1)
+        def operands(op):
+            rows = [[self.rng.getrandbits(e) for _ in range(ln)] for _ in range(3)]
+            # Extremes and ties: largest/smallest signed and unsigned elements.
+            rows += [[top] * ln, [low] * ln, [(1 << e) - 1] * ln,
+                     [top, low] * (ln // 2) + [top] * (ln % 2), [0] * ln]
+            index = [[self.rng.randrange(ln) for _ in range(ln)] for _ in rows]
+            index[-1] = list(reversed(range(ln)))
+            return [[payload(a, e), payload(b if op == 5 else [0] * ln, e)] +
+                    [0] * (c.DATA_INPUT_PORTS - 2) for a, b in zip(rows, index)]
+        for op in ops:
+            fmt = 4 if op in (0, 3) else 3 if op in (1, 2) else 0
+            for sign in (0, 1):
+                for sat in (0, 1) if c.SUPPORT_SATURATION and op in (4, 8) else (0,):
+                    ctx = self.context(fu=6, opcode=op, signed_mode=sign, saturate=sat,
+                        result_format=fmt, source_b=1 if op == 5 else s['zero'],
+                        metadata_mask=1, iterations=8)
+                    await self.setup_case(ctx)
+                    masks = [full, 1, full // 3 or 1, 1 << (ln - 1), full, full,
+                             full ^ 1 or 1, 0 if op not in (1, 2) else full]
+                    await self.traffic(ctx, operands(op), masks=masks)
+            if op in (0, 3):
+                # SUMSQ and POPCOUNT accumulate into a scalar accumulator.
+                for sign in (0, 1):
+                    ctx = self.context(fu=6, opcode=op, signed_mode=sign, result_format=4,
+                        source_b=s['zero'], source_c=s['sacc'], format_c=4, accumulate=1,
+                        saturate=c.SUPPORT_SATURATION, clear_sacc=1, write_sacc=1)
+                    await self.run_mapping(ctx)
+        self.coverage.hit('extension_operations')
+        # Data-dependent illegal operations stop with the numerical error code.
+        if profile & 1:
+            ctx = self.context(fu=6, opcode=1, result_format=3, source_b=s['zero'],
+                               metadata_mask=1, iterations=1)
+            await self.setup_case(ctx)
+            await self.traffic(ctx, [[1] * c.DATA_INPUT_PORTS], masks=[0], expected_error=0x83)
+            assert number(self.last['o_status_error_code']) == 0x83
+        if profile & 2 and (1 << e) > ln:
+            ctx = self.context(fu=6, opcode=5, result_format=0, iterations=1)
+            await self.setup_case(ctx)
+            bad = payload([(1 << e) - 1] * ln, e)
+            await self.traffic(ctx, [[1, bad] + [0] * (c.DATA_INPUT_PORTS - 2)], expected_error=0x83)
+            assert number(self.last['o_status_error_code']) == 0x83
+        self.coverage.hit('extension_illegal')
+        # Configuration integrity: missing profile bits, formats, empty static
+        # masks, saturation on rearrangement and reduced precision.
+        unreleased = 28 if c.SUPPORT_COMPLEX and c.SUPPORT_FP32 else 16 if c.SUPPORT_COMPLEX else 9
+        rejected = [dict(opcode=unreleased),
+                    dict(opcode=0 if not profile & 1 else 4 if not profile & 2 else unreleased),
+                    dict(opcode=ops[0], format_a=1)]
+        if profile & 1: rejected += [dict(opcode=1, lane_mask=0), dict(opcode=0, result_format=0)]
+        if profile & 2 and c.SUPPORT_SATURATION: rejected.append(dict(opcode=5, saturate=1))
+        if c.SUPPORTED_PRECISIONS != 1:
+            rejected.append(dict(opcode=ops[0], precision=next(
+                m for m in (1, 2) if c.SUPPORTED_PRECISIONS >> m & 1)))
+        for change in rejected:
+            op = change.get('opcode', 0)
+            base = dict(fu=6, source_b=s['zero'],
+                        result_format=4 if op in (0, 3) else 3 if op in (1, 2) else 0)
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(**(base | change)), activate=False, error=True)
+        self.coverage.hit('extension_rejection')
+
     async def negative_and_lifecycle(self):
         c = self.c
         s = sources(c.parameters)
         full = (1 << c.NUM_LANES) - 1
-        for change in (dict(schema=0), dict(fu=7), dict(result_format=4),
+        if not c.SUPPORT_REQUANT:
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(fu=7, format_a=2, result_format=0),
+                                 activate=False, error=True)
+        self.coverage.hit('requant_rejection')
+        if not c.SUPPORT_FP32 and not c.VECTOR_EXTENSION_PROFILE:
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(fu=6, opcode=16, result_format=0),
+                                 activate=False, error=True)
+        if not c.SUPPORT_COMPLEX and not c.VECTOR_EXTENSION_PROFILE:
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(fu=6, opcode=11, result_format=0),
+                                 activate=False, error=True)
+        self.coverage.hit('fp32_rejection')
+        self.coverage.hit('complex_rejection')
+        if not c.SUPPORT_MX and c.FU_PROFILE == 2 and not c.SUPPORT_FP_DOT:
+            await self.reset()
+            await self.runtime(0)
+            await self.provision(self.context(fu=2, opcode=3, result_format=4),
+                                 activate=False, error=True)
+        self.coverage.hit('mx_rejection')
+        for change in (dict(schema=0), *([] if c.VECTOR_EXTENSION_PROFILE else [dict(fu=6)]), dict(result_format=4),
                        dict(required_rf=1, invalidate_rf=1), dict(format_a=7)):
             await self.reset()
             await self.runtime(0)
@@ -338,7 +696,7 @@ class VctSequence(BctSequence):
         assert number(response['o_cfg_response_error'])
         self.coverage.hit('ownership_rejection')
         if c.SYNC_PROFILE == 1:
-            delay = c.RDU_TOTAL_DELAY_ENTRIES // c.DATA_INPUT_PORTS
+            delay = rdu_capacity(c, 0)
             ctx = self.context(fu=5, source_b=s['zero'], delays=delay)
             await self.run_mapping(ctx)
             # Different per-channel delays and staggered producers preserve order.
@@ -346,6 +704,19 @@ class VctSequence(BctSequence):
             ctx = self.context(delays=(1 << dw), iterations=4)
             await self.run_mapping(ctx, skew=True)
             self.coverage.hit('rdu_delay')
+        # Spec 8.10.1: a delay above its operand's allocation is rejected, and
+        # every operand can use its whole allocation at the same time.
+        if c.SYNC_PROFILE == 1 and c.parameters.get('RDU_ALLOCATION', 0):
+            dw = max(1, c.RDU_TOTAL_DELAY_ENTRIES.bit_length())
+            for p in range(c.DATA_INPUT_PORTS):
+                if rdu_capacity(c, p) + 1 < 1 << dw:
+                    await self.reset()
+                    await self.runtime(0)
+                    await self.provision(self.context(
+                        delays=(rdu_capacity(c, p) + 1) << (p * dw)), activate=False, error=True)
+            full = sum(rdu_capacity(c, p) << (p * dw) for p in range(c.DATA_INPUT_PORTS))
+            await self.run_mapping(self.context(delays=full, iterations=4), skew=True)
+            self.coverage.hit('rdu_allocation')
         if c.BYPASS_PROFILE:
             ctx = self.context(fu=5, source_a=s['rf'], source_b=s['zero'], iterations=1)
             await self.reset()

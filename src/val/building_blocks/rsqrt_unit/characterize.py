@@ -135,7 +135,8 @@ def main():
     args = parser.parse_args()
     result = json.dumps(characterize(DEFAULTS, exhaustive=True), indent=2) + '\n'
     if args.check:
-        assert args.output.read_text() == result, 'Characterization artifact differs'
+        strip = lambda text: {k: v for k, v in json.loads(text).items() if k != 'python'}
+        assert strip(args.output.read_text()) == strip(result), 'Characterization artifact differs'
     else:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(result)

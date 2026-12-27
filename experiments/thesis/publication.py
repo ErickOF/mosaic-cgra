@@ -386,7 +386,7 @@ def export(root, destination=None, model_path=None):
         for name, columns in TABLES.items():
             selected = rows
             if name == "domains":
-                selected = [r for r in rows if r["experiment"] == "D0"]
+                selected = [r for r in rows if r["experiment"] in ("D0", "Y1")]
             elif name == "activity-controls":
                 selected = [r for r in rows if r.get("clock_pulses") is not None]
             elif name == "groupings":

@@ -20,9 +20,10 @@ TEST_DIR = Path(__file__).resolve().parent
 DEPENDENCIES = (ROOT/'src/rtl/common/decoder.sv',)
 
 
-def geometry(width, depth, reads, writes):
-    return f'w{width}_d{depth}_r{reads}_w{writes}', dict(DATA_WIDTH=width, DEPTH=depth,
-        NUM_READ_PORTS=reads, NUM_WRITE_PORTS=writes)
+def geometry(width, depth, reads, writes, organization=0, banks=2):
+    suffix = ('', f'_bank{banks}', '_replicated', '_syncread')[organization]
+    return f'w{width}_d{depth}_r{reads}_w{writes}{suffix}', dict(DATA_WIDTH=width, DEPTH=depth,
+        NUM_READ_PORTS=reads, NUM_WRITE_PORTS=writes, ORGANIZATION=organization, NUM_BANKS=banks)
 
 
 WIDTHS = (1, 8, 16, 32, 64)
@@ -31,10 +32,19 @@ PROFILES = tuple(dict(
     [geometry(WIDTHS[(d+r+w) % len(WIDTHS)], depth, reads, writes)
      for d, depth in enumerate(DEPTHS) for r, reads in enumerate((1, 2, 4)) for w, writes in enumerate((1, 2))]
     + [geometry(width, 32, 2, 1) for width in WIDTHS]
-    + [geometry(65, 5, 4, 2), geometry(129, 3, 2, 2), geometry(7, 5, 3, 3)]).items())
+    + [geometry(65, 5, 4, 2), geometry(129, 3, 2, 2), geometry(7, 5, 3, 3)]
+    # Spec 8.4.2 banked and replicated organizations.
+    + [geometry(32, 32, 2, 1, 1, 2), geometry(32, 32, 2, 1, 1, 4), geometry(16, 5, 3, 2, 1, 2),
+       geometry(8, 16, 4, 1, 1, 3), geometry(8, 4, 2, 1, 1, 4), geometry(1, 1, 2, 1, 1, 2),
+       geometry(32, 32, 2, 1, 2), geometry(16, 5, 3, 2, 2), geometry(8, 1, 4, 1, 2),
+       # Synchronous-read (SRAM-like) organization.
+       geometry(32, 32, 2, 1, 3), geometry(16, 5, 3, 2, 3), geometry(8, 1, 4, 1, 3),
+       geometry(1, 3, 1, 2, 3)]).items())
 INVALID = tuple((f'{name.lower()}_{label}', {name: value})
-    for name in ('DATA_WIDTH', 'DEPTH', 'NUM_READ_PORTS', 'NUM_WRITE_PORTS')
-    for label, value in (('zero', 0), ('negative', -1), ('x', "32'bx"), ('z', "32'bz")))
+    for name in ('DATA_WIDTH', 'DEPTH', 'NUM_READ_PORTS', 'NUM_WRITE_PORTS', 'NUM_BANKS')
+    for label, value in (('zero', 0), ('negative', -1), ('x', "32'bx"), ('z', "32'bz"))) + tuple(
+    (f'organization_{label}', {'ORGANIZATION': value})
+    for label, value in (('four', 4), ('negative', -1), ('x', "32'bx"), ('z', "32'bz")))
 PROBE_PARAMETERS = geometry(3, 3, 4, 2)[1]
 PROBES = (
     *((f'{name}:{state}:{bit}', expected if divisor is None else f'{expected}:{bit//divisor}', {})

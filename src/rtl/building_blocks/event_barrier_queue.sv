@@ -9,6 +9,8 @@ module event_barrier_queue #(
     parameter int DEPTH = 4,
     parameter bit PROTECTED = 0,
     parameter bit ASYNC_RESET = 0,
+    // 1 drives o_ready from the registered occupancy only (no i_ready -> o_ready path).
+    parameter bit REGISTERED_READY = 0,
     localparam int PTR = DEPTH > 1 ? $clog2(DEPTH) : 1,
     localparam int OCC = $clog2(DEPTH + 1),
     localparam int STORED = WIDTH + int'(PROTECTED)
@@ -39,7 +41,8 @@ module event_barrier_queue #(
     wire [STORED-1:0] stored_input;
     wire [STORED-1:0] stored_output[DEPTH];
     assign o_valid = o_occupancy != '0;
-    assign o_ready = o_occupancy < OCC'(DEPTH) || pop;
+    assign o_ready = REGISTERED_READY ? o_occupancy < OCC'(DEPTH) :
+        o_occupancy < OCC'(DEPTH) || pop;
     assign o_data = o_valid ? stored_output[read_pointer][WIDTH-1:0] : '0;
     assign o_corrupt = metadata_corrupt || (|payload_corrupt);
 
@@ -71,6 +74,7 @@ module event_barrier_queue #(
         fifo #(.DATA_WIDTH(STORED), .DEPTH(1), .ASYNC_RESET(ASYNC_RESET)) u_fifo (
             .i_clk(i_clk),
             .i_rstb(i_rstb),
+            .i_flush(1'b0),
             .i_valid(push && write_pointer == PTR'(lane) &&!i_flush),
             .o_ready(unused_ready),
             .i_data(stored_input),
@@ -81,7 +85,8 @@ module event_barrier_queue #(
             .o_empty(unused_empty),
             .o_almost_full(unused_almost_full),
             .o_almost_empty(unused_almost_empty),
-            .o_occupancy(unused_occupancy)
+            .o_occupancy(unused_occupancy),
+            .o_error()
         );
 
         assign o_contents[lane*WIDTH+:WIDTH] = stored_output[lane][WIDTH-1:0];

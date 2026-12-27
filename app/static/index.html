@@ -52,6 +52,26 @@
       <p class="palette-help">Click a class, then a tile to replace it. Press <kbd>Esc</kbd> to return to selection.</p>
 
       <details class="advanced-settings">
+        <summary>Interconnect</summary>
+        <label class="field-label" for="switch-connectivity">Local-switch connectivity</label>
+        <select id="switch-connectivity">
+          <option value="minimal">Minimal</option>
+          <option value="balanced">Balanced (default)</option>
+          <option value="flexible">Flexible (full crossbar)</option>
+        </select>
+        <label class="field-label" for="link-width-policy">Link width policy</label>
+        <select id="link-width-policy">
+          <option value="uniform">Uniform (widest tile)</option>
+          <option value="serialized">Serialized narrow links</option>
+        </select>
+        <div id="link-width-field" hidden>
+          <label class="field-label" for="link-width">Physical link width (bits)</label>
+          <input id="link-width" type="number" min="1" placeholder="narrowest tile">
+        </div>
+        <div id="interconnect-guidance"></div>
+      </details>
+
+      <details class="advanced-settings">
         <summary>Cluster settings</summary>
         <label class="field-label" for="cluster-id">Logical cluster ID</label>
         <input id="cluster-id" type="number" min="0" max="65535" value="0">

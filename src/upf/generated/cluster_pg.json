@@ -1,0 +1,3053 @@
+{
+ "checks": [
+  {
+   "check": "wrapper has u_cpm, u_cluster and u_cluster/u_sp",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "wrapper enables SUPPORT_RETENTION",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "wrapper enables SUPPORT_POWER_GATING",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "wrapper enables SUPPORT_DVFS",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "wrapper enables SUPPORT_SRAM_LOW_POWER",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "three power domains",
+   "detail": [
+    "PD_AON",
+    "PD_CLUSTER",
+    "PD_SRAM"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "PD_AON includes the wrapper scope",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "PD_CLUSTER element is u_cluster",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "PD_SRAM element is u_cluster/u_sp",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_pm_power_switch_enable is driven by u_cpm (o_power_switch_enable)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_pm_isolation_enable is driven by u_cpm (o_isolation_enable)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_pm_retention_save is driven by u_cpm (o_retention_save)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_pm_retention_restore is driven by u_cpm (o_retention_restore)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_pm_sram_array_enable is a wrapper output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "o_pm_sram_periph_enable is a wrapper output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_power_good is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_power_switch_ack is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_isolation_ack is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_retention_save_ack is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_retention_restore_ack is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_sram_power_ack is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_voltage_ready is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_reset_ack is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "i_pm_clock_stopped is a wrapper input for the platform acknowledgement",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "switch controls",
+   "detail": {
+    "SW_CLUSTER": "o_pm_power_switch_enable[0]",
+    "SW_SRAM_ARRAY": "o_pm_sram_array_enable[0]",
+    "SW_SRAM_PERIPH": "o_pm_sram_periph_enable[0]"
+   },
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW enable is o_pm_isolation_enable[g] with g < 4",
+   "detail": "o_pm_isolation_enable[0]",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW is active high at the parent",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW element o_boundary_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW element o_boundary_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW element o_boundary_data is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW element o_boundary_metadata is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_LOW element o_boundary_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_HIGH clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_HIGH enable is o_pm_isolation_enable[g] with g < 4",
+   "detail": "o_pm_isolation_enable[0]",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_HIGH is active high at the parent",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL0_HIGH element o_boundary_isolation_enable is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW enable is o_pm_isolation_enable[g] with g < 4",
+   "detail": "o_pm_isolation_enable[1]",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW is active high at the parent",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_mst_dma_in_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_mst_dma_out_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_mst_dma_out_data is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_mst_dma_out_metadata is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_req_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_corrected is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_uncorrectable is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_opcode is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_rdata is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_region_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_generation is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_tag is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL1_LOW element o_memory_rsp_error_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW enable is o_pm_isolation_enable[g] with g < 4",
+   "detail": "o_pm_isolation_enable[2]",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW is active high at the parent",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_request_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_commit_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_command is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_transaction_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_endpoint_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_endpoint_type is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_status is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_error_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_read_data is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_context_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_context_version is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_crc is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_tag is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_epoch is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_first is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_last is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_prepared is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_committed is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_failure_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_success_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_timeout_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_not_present_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_sequence_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_protocol is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_packet_crc is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_response_transaction_success is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_commit_complete is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_commit_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_commit_ack_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_commit_failure_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_cfg_configuration_epoch is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_power_request_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_power_response_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_power_response_state is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_power_response_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_power_state is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_body_power_enable is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_body_save is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_body_restore is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_tile_body_isolate is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_package_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_package_response_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_package_response_error_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_package_response_tag is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_runtime_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_runtime_response_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_runtime_response_command is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_runtime_response_status is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_runtime_response_error_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_runtime_response_tag is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_runtime_response_state is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_type is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_source_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_owner_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_kernel_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_context_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_package_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_epoch is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_payload is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_severity is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_event_sequence is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_topology_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_package_manifest_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_cluster_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_arch_version is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_cluster_state is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_owner_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_kernel_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_package_id is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_execution_epoch is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_allocation_generation is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_tile_active_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_tile_error_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_scratchpad_busy is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_network_busy is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_dma_busy is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_configuration_busy is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_fatal_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_first_error_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_first_error_source is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_completion_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_tile_versions is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_scratchpad_generation is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_stall_reasons is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_status_manifest_hash is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_counter_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_counter_value is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_LOW element o_counter_snapshot_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_HIGH clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_HIGH enable is o_pm_isolation_enable[g] with g < 4",
+   "detail": "o_pm_isolation_enable[2]",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_HIGH is active high at the parent",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL2_HIGH element o_cfg_execution_hold is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW enable is o_pm_isolation_enable[g] with g < 4",
+   "detail": "o_pm_isolation_enable[3]",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW is active high at the parent",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_descriptor_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_descriptor_accepted is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_descriptor_rejected is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_overflow is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_saturated is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_rejection_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_region_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_region_response_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_region_response_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_buffer_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_buffer_response_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_buffer_response_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_cancel_ready is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_cancel_accepted is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_cancel_not_found is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_valid is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_flush_completed is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_fatal_error is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_event_rejected is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_rejection_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_region_response_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_buffer_response_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_error_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_rejection_identity is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_identity is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_execution_epoch is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_channel is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_status is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_error_code is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_bytes_read is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_bytes_written is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_elements is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_partial is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_completion_effects_unknown is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_mst_command_occupancy is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_cluster_clock_enable is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_LOW element o_interrupt is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH enable is o_pm_isolation_enable[g] with g < 4",
+   "detail": "o_pm_isolation_enable[3]",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH is active high at the parent",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH element o_mst_idle is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH element o_mst_quiescent is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH element o_mst_drain_done is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH element o_status_tile_idle_mask is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_CL3_HIGH element o_status_quiescent is a cluster output",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_SRAM_IN clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_SRAM_NONE exempts only the scratchpad clock and reset",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_SRAM_OUT clamps with SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "every cluster output has a clamp",
+   "detail": [],
+   "status": "PASS"
+  },
+  {
+   "check": "every cluster output drives a wrapper net",
+   "detail": [],
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_SRAM_IN follows the memory isolation group",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_SRAM_OUT follows the periphery switch (active low)",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_SRAM_IN is a PD_SRAM strategy on SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "ISO_SRAM_OUT is a PD_SRAM strategy on SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "the scratchpad has inputs and outputs to isolate",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "level shifters in both directions",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "output shifter follows the isolation cell in PD_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "one voltage per operating point (3)",
+   "detail": [
+    [
+     "OP0",
+     0.6
+    ],
+    [
+     "OP1",
+     0.7
+    ],
+    [
+     "OP2",
+     0.8
+    ]
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "operating-point voltages are positive and increasing",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "cluster rail and SRAM periphery share the point voltages",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "operating points are named OP0..OPn in id order",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL0 save/restore are group 0 controls and g < 4",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL0 retains on SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL0 element u_cluster/u_infra0 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL1 save/restore are group 1 controls and g < 4",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL1 retains on SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL1 element u_cluster/u_infra1 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 save/restore are group 2 controls and g < 4",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 retains on SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_mesh exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_cfg exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_adapter0 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_adapter1 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_adapter2 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_adapter3 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_adapter4 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_adapter5 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream0 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream1 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream2 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream3 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream4 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream5 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream6 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL2 element u_cluster/u_stream7 exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL3 save/restore are group 3 controls and g < 4",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_CL3 retains on SS_AON",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "mosaic_tile_pg.upf is loaded once per gateable tile (CPT never)",
+   "detail": [
+    "u_cluster/u_tile0",
+    "u_cluster/u_tile1",
+    "u_cluster/u_tile2",
+    "u_cluster/u_tile3"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "every tile load uses mosaic_tile_pg.upf",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "tile classes of the UPF default match the generated cluster",
+   "detail": [
+    [
+     "bct",
+     "bct",
+     "bct",
+     "mst"
+    ],
+    [
+     0,
+     0,
+     0,
+     3
+    ]
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "nested bct tile UPF leaves retention and the state table to the cluster",
+   "detail": [
+    "connect_supply_net",
+    "create_power_domain",
+    "create_power_switch",
+    "create_supply_net",
+    "create_supply_port",
+    "create_supply_set",
+    "set_isolation",
+    "upf_version"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "nested mst tile UPF leaves retention and the state table to the cluster",
+   "detail": [
+    "connect_supply_net",
+    "create_power_domain",
+    "create_power_switch",
+    "create_supply_net",
+    "create_supply_port",
+    "create_supply_set",
+    "set_isolation",
+    "upf_version"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "tile 0 instance exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "tile 1 instance exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "tile 2 instance exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "tile 3 instance exists",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "every gateable tile has RET_TILE and RET_BODY",
+   "detail": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "RET_TILE0 is in group 0 of its tile",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_BODY0 saves with group 0 or the tile hook (tile_ret_*[0])",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_TILE1 is in group 0 of its tile",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_BODY1 saves with group 0 or the tile hook (tile_ret_*[1])",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_TILE2 is in group 1 of its tile",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_BODY2 saves with group 1 or the tile hook (tile_ret_*[2])",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_TILE3 is in group 1 of its tile",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_BODY3 saves with group 1 or the tile hook (tile_ret_*[3])",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "four retention groups, the last one domain-wide",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "RET_SRAM_ARRAY exempts the array and RET_SRAM retains the periphery in group 3",
+   "detail": "",
+   "status": "PASS"
+  },
+  {
+   "check": "every sequential element of the cluster is modelled",
+   "detail": [],
+   "status": "PASS"
+  },
+  {
+   "check": "retention groups hold state",
+   "detail": {
+    "0": 22842,
+    "1": 60019,
+    "2": 84300,
+    "3": 46500
+   },
+   "status": "PASS"
+  },
+  {
+   "check": "RET_SRAM_ARRAY lists every scratchpad array of the RTL",
+   "detail": [
+    [
+     "g_scratchpad/g_bank[0]/u_bank/g_bank/u_storage/g_shell/u_backend/g_inferred/memory",
+     "g_scratchpad/g_bank[1]/u_bank/g_bank/u_storage/g_shell/u_backend/g_inferred/memory"
+    ],
+    [
+     "g_scratchpad/g_bank[0]/u_bank/g_bank/u_storage/g_shell/u_backend/g_inferred/memory",
+     "g_scratchpad/g_bank[1]/u_bank/g_bank/u_storage/g_shell/u_backend/g_inferred/memory"
+    ]
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "power state table",
+   "detail": [
+    "RUN_OP0",
+    "RUN_OP1",
+    "RUN_OP2",
+    "RETENTION",
+    "OFF",
+    "TILE0_ON_OP0",
+    "TILE0_BODY_OFF_OP0",
+    "TILE0_ON_OP1",
+    "TILE0_BODY_OFF_OP1",
+    "TILE0_ON_OP2",
+    "TILE0_BODY_OFF_OP2",
+    "TILE0_CLUSTER_OFF",
+    "TILE1_ON_OP0",
+    "TILE1_BODY_OFF_OP0",
+    "TILE1_ON_OP1",
+    "TILE1_BODY_OFF_OP1",
+    "TILE1_ON_OP2",
+    "TILE1_BODY_OFF_OP2",
+    "TILE1_CLUSTER_OFF",
+    "TILE2_ON_OP0",
+    "TILE2_BODY_OFF_OP0",
+    "TILE2_ON_OP1",
+    "TILE2_BODY_OFF_OP1",
+    "TILE2_ON_OP2",
+    "TILE2_BODY_OFF_OP2",
+    "TILE2_CLUSTER_OFF",
+    "TILE3_ON_OP0",
+    "TILE3_BODY_OFF_OP0",
+    "TILE3_ON_OP1",
+    "TILE3_BODY_OFF_OP1",
+    "TILE3_ON_OP2",
+    "TILE3_BODY_OFF_OP2",
+    "TILE3_CLUSTER_OFF"
+   ],
+   "status": "PASS"
+  },
+  {
+   "check": "one tile power state table per gateable tile",
+   "detail": [
+    "RUN_OP0",
+    "RUN_OP1",
+    "RUN_OP2",
+    "RETENTION",
+    "OFF",
+    "TILE0_ON_OP0",
+    "TILE0_BODY_OFF_OP0",
+    "TILE0_ON_OP1",
+    "TILE0_BODY_OFF_OP1",
+    "TILE0_ON_OP2",
+    "TILE0_BODY_OFF_OP2",
+    "TILE0_CLUSTER_OFF",
+    "TILE1_ON_OP0",
+    "TILE1_BODY_OFF_OP0",
+    "TILE1_ON_OP1",
+    "TILE1_BODY_OFF_OP1",
+    "TILE1_ON_OP2",
+    "TILE1_BODY_OFF_OP2",
+    "TILE1_CLUSTER_OFF",
+    "TILE2_ON_OP0",
+    "TILE2_BODY_OFF_OP0",
+    "TILE2_ON_OP1",
+    "TILE2_BODY_OFF_OP1",
+    "TILE2_ON_OP2",
+    "TILE2_BODY_OFF_OP2",
+    "TILE2_CLUSTER_OFF",
+    "TILE3_ON_OP0",
+    "TILE3_BODY_OFF_OP0",
+    "TILE3_ON_OP1",
+    "TILE3_BODY_OFF_OP1",
+    "TILE3_ON_OP2",
+    "TILE3_BODY_OFF_OP2",
+    "TILE3_CLUSTER_OFF"
+   ],
+   "status": "PASS"
+  }
+ ],
+ "domains": {
+  "PD_AON": {
+   "elements": [
+    ".",
+    "u_cpm"
+   ],
+   "state": "always_on",
+   "supply": "SS_AON",
+   "voltage": 0.7
+  },
+  "PD_CLUSTER": {
+   "elements": [
+    "u_cluster"
+   ],
+   "state": "switchable",
+   "supply": "SS_CLUSTER",
+   "voltages": {
+    "OP0": 0.6,
+    "OP1": 0.7,
+    "OP2": 0.8
+   }
+  },
+  "PD_SRAM": {
+   "elements": [
+    "u_cluster/u_sp"
+   ],
+   "state": "switchable, array retains in RETENTION",
+   "supplies": [
+    "SS_SRAM_PERIPH",
+    "SS_SRAM_ARRAY"
+   ]
+  }
+ },
+ "dvfs_rail_select": "o_pm_rail_point (registered in the wrapper, takes the requested point only in DVFS_TRANSITION)",
+ "dvfs_sequence": [
+  "DRAINING",
+  "DVFS_TRANSITION (rail moves, clock stopped)",
+  "CLOCK_STARTING",
+  "WAKEUP"
+ ],
+ "isolation": {
+  "acknowledgement": "i_pm_isolation_ack",
+  "clamp_high": [
+   "o_boundary_isolation_enable",
+   "o_cfg_execution_hold",
+   "o_mst_drain_done",
+   "o_mst_idle",
+   "o_mst_quiescent",
+   "o_status_quiescent",
+   "o_status_tile_idle_mask"
+  ],
+  "crossings": [
+   {
+    "clamp": 0,
+    "group": 0,
+    "net": "o_boundary_data",
+    "port": "o_boundary_data",
+    "strategy": "ISO_CL0_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "group": 0,
+    "net": "o_boundary_error",
+    "port": "o_boundary_error",
+    "strategy": "ISO_CL0_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 1,
+    "group": 0,
+    "net": "o_boundary_isolation_enable",
+    "port": "o_boundary_isolation_enable",
+    "strategy": "ISO_CL0_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 0,
+    "net": "o_boundary_metadata",
+    "port": "o_boundary_metadata",
+    "strategy": "ISO_CL0_LOW",
+    "width": 4096
+   },
+   {
+    "clamp": 0,
+    "group": 0,
+    "net": "o_boundary_ready",
+    "port": "o_boundary_ready",
+    "strategy": "ISO_CL0_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 0,
+    "net": "o_boundary_valid",
+    "port": "o_boundary_valid",
+    "strategy": "ISO_CL0_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_commit_ack_mask",
+    "port": "o_cfg_commit_ack_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_commit_complete",
+    "port": "o_cfg_commit_complete",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_commit_error",
+    "port": "o_cfg_commit_error",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_commit_failure_mask",
+    "port": "o_cfg_commit_failure_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_commit_ready",
+    "port": "o_cfg_commit_ready",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_configuration_epoch",
+    "port": "o_cfg_configuration_epoch",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 1,
+    "group": 2,
+    "net": "o_cfg_execution_hold",
+    "port": "o_cfg_execution_hold",
+    "strategy": "ISO_CL2_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_request_ready",
+    "port": "o_cfg_request_ready",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_command",
+    "port": "o_cfg_response_command",
+    "strategy": "ISO_CL2_LOW",
+    "width": 5
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_committed",
+    "port": "o_cfg_response_committed",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_context_id",
+    "port": "o_cfg_response_context_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_context_version",
+    "port": "o_cfg_response_context_version",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_crc",
+    "port": "o_cfg_response_crc",
+    "strategy": "ISO_CL2_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_endpoint_id",
+    "port": "o_cfg_response_endpoint_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_endpoint_type",
+    "port": "o_cfg_response_endpoint_type",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_epoch",
+    "port": "o_cfg_response_epoch",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_error_code",
+    "port": "o_cfg_response_error_code",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_failure_mask",
+    "port": "o_cfg_response_failure_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_first",
+    "port": "o_cfg_response_first",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_last",
+    "port": "o_cfg_response_last",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_not_present_mask",
+    "port": "o_cfg_response_not_present_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_packet_crc",
+    "port": "o_cfg_response_packet_crc",
+    "strategy": "ISO_CL2_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_prepared",
+    "port": "o_cfg_response_prepared",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_protocol",
+    "port": "o_cfg_response_protocol",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_read_data",
+    "port": "o_cfg_response_read_data",
+    "strategy": "ISO_CL2_LOW",
+    "width": 64
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_sequence_id",
+    "port": "o_cfg_response_sequence_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_status",
+    "port": "o_cfg_response_status",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_success_mask",
+    "port": "o_cfg_response_success_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_tag",
+    "port": "o_cfg_response_tag",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_timeout_mask",
+    "port": "o_cfg_response_timeout_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_transaction_id",
+    "port": "o_cfg_response_transaction_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_transaction_success",
+    "port": "o_cfg_response_transaction_success",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_cfg_response_valid",
+    "port": "o_cfg_response_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_cluster_clock_enable",
+    "port": "o_cluster_clock_enable",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_counter_snapshot_valid",
+    "port": "o_counter_snapshot_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_counter_valid",
+    "port": "o_counter_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_counter_value",
+    "port": "o_counter_value",
+    "strategy": "ISO_CL2_LOW",
+    "width": 48
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_context_id",
+    "port": "o_event_context_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_epoch",
+    "port": "o_event_epoch",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_kernel_id",
+    "port": "o_event_kernel_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_owner_id",
+    "port": "o_event_owner_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_package_id",
+    "port": "o_event_package_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_payload",
+    "port": "o_event_payload",
+    "strategy": "ISO_CL2_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_sequence",
+    "port": "o_event_sequence",
+    "strategy": "ISO_CL2_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_severity",
+    "port": "o_event_severity",
+    "strategy": "ISO_CL2_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_source_id",
+    "port": "o_event_source_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_type",
+    "port": "o_event_type",
+    "strategy": "ISO_CL2_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_event_valid",
+    "port": "o_event_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_interrupt",
+    "port": "o_interrupt",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_req_ready",
+    "port": "o_memory_req_ready",
+    "strategy": "ISO_CL1_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_corrected",
+    "port": "o_memory_rsp_corrected",
+    "strategy": "ISO_CL1_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_error",
+    "port": "o_memory_rsp_error",
+    "strategy": "ISO_CL1_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_error_code",
+    "port": "o_memory_rsp_error_code",
+    "strategy": "ISO_CL1_LOW",
+    "width": 24
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_generation",
+    "port": "o_memory_rsp_generation",
+    "strategy": "ISO_CL1_LOW",
+    "width": 48
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_opcode",
+    "port": "o_memory_rsp_opcode",
+    "strategy": "ISO_CL1_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_rdata",
+    "port": "o_memory_rsp_rdata",
+    "strategy": "ISO_CL1_LOW",
+    "width": 192
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_region_id",
+    "port": "o_memory_rsp_region_id",
+    "strategy": "ISO_CL1_LOW",
+    "width": 9
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_tag",
+    "port": "o_memory_rsp_tag",
+    "strategy": "ISO_CL1_LOW",
+    "width": 228
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_uncorrectable",
+    "port": "o_memory_rsp_uncorrectable",
+    "strategy": "ISO_CL1_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_memory_rsp_valid",
+    "port": "o_memory_rsp_valid",
+    "strategy": "ISO_CL1_LOW",
+    "width": 3
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_buffer_ready",
+    "port": "o_mst_buffer_ready",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_buffer_response_code",
+    "port": "o_mst_buffer_response_code",
+    "strategy": "ISO_CL3_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_buffer_response_error",
+    "port": "o_mst_buffer_response_error",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_buffer_response_valid",
+    "port": "o_mst_buffer_response_valid",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_cancel_accepted",
+    "port": "o_mst_cancel_accepted",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_cancel_not_found",
+    "port": "o_mst_cancel_not_found",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_cancel_ready",
+    "port": "o_mst_cancel_ready",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_command_occupancy",
+    "port": "o_mst_command_occupancy",
+    "strategy": "ISO_CL3_LOW",
+    "width": 6
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_bytes_read",
+    "port": "o_mst_completion_bytes_read",
+    "strategy": "ISO_CL3_LOW",
+    "width": 37
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_bytes_written",
+    "port": "o_mst_completion_bytes_written",
+    "strategy": "ISO_CL3_LOW",
+    "width": 37
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_channel",
+    "port": "o_mst_completion_channel",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_effects_unknown",
+    "port": "o_mst_completion_effects_unknown",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_elements",
+    "port": "o_mst_completion_elements",
+    "strategy": "ISO_CL3_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_error_code",
+    "port": "o_mst_completion_error_code",
+    "strategy": "ISO_CL3_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_identity",
+    "port": "o_mst_completion_identity",
+    "strategy": "ISO_CL3_LOW",
+    "width": 134
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_overflow",
+    "port": "o_mst_completion_overflow",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_partial",
+    "port": "o_mst_completion_partial",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_saturated",
+    "port": "o_mst_completion_saturated",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_status",
+    "port": "o_mst_completion_status",
+    "strategy": "ISO_CL3_LOW",
+    "width": 2
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_completion_valid",
+    "port": "o_mst_completion_valid",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_descriptor_accepted",
+    "port": "o_mst_descriptor_accepted",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_descriptor_ready",
+    "port": "o_mst_descriptor_ready",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_descriptor_rejected",
+    "port": "o_mst_descriptor_rejected",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_mst_dma_in_ready",
+    "port": "o_mst_dma_in_ready",
+    "strategy": "ISO_CL1_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_mst_dma_out_data",
+    "port": "o_mst_dma_out_data",
+    "strategy": "ISO_CL1_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_mst_dma_out_metadata",
+    "port": "o_mst_dma_out_metadata",
+    "strategy": "ISO_CL1_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "group": 1,
+    "net": "o_mst_dma_out_valid",
+    "port": "o_mst_dma_out_valid",
+    "strategy": "ISO_CL1_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "group": 3,
+    "net": "o_mst_drain_done",
+    "port": "o_mst_drain_done",
+    "strategy": "ISO_CL3_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_error",
+    "port": "o_mst_error",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_error_code",
+    "port": "o_mst_error_code",
+    "strategy": "ISO_CL3_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_event_rejected",
+    "port": "o_mst_event_rejected",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_execution_epoch",
+    "port": "o_mst_execution_epoch",
+    "strategy": "ISO_CL3_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_fatal_error",
+    "port": "o_mst_fatal_error",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_flush_completed",
+    "port": "o_mst_flush_completed",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "group": 3,
+    "net": "o_mst_idle",
+    "port": "o_mst_idle",
+    "strategy": "ISO_CL3_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "group": 3,
+    "net": "o_mst_quiescent",
+    "port": "o_mst_quiescent",
+    "strategy": "ISO_CL3_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_region_ready",
+    "port": "o_mst_region_ready",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_region_response_code",
+    "port": "o_mst_region_response_code",
+    "strategy": "ISO_CL3_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_region_response_error",
+    "port": "o_mst_region_response_error",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_region_response_valid",
+    "port": "o_mst_region_response_valid",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_rejection_code",
+    "port": "o_mst_rejection_code",
+    "strategy": "ISO_CL3_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_rejection_identity",
+    "port": "o_mst_rejection_identity",
+    "strategy": "ISO_CL3_LOW",
+    "width": 134
+   },
+   {
+    "clamp": 0,
+    "group": 3,
+    "net": "o_mst_rejection_valid",
+    "port": "o_mst_rejection_valid",
+    "strategy": "ISO_CL3_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_package_ready",
+    "port": "o_package_ready",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_package_response_error_code",
+    "port": "o_package_response_error_code",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_package_response_tag",
+    "port": "o_package_response_tag",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_package_response_valid",
+    "port": "o_package_response_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_runtime_ready",
+    "port": "o_runtime_ready",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_runtime_response_command",
+    "port": "o_runtime_response_command",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_runtime_response_error_code",
+    "port": "o_runtime_response_error_code",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_runtime_response_state",
+    "port": "o_runtime_response_state",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_runtime_response_status",
+    "port": "o_runtime_response_status",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_runtime_response_tag",
+    "port": "o_runtime_response_tag",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_runtime_response_valid",
+    "port": "o_runtime_response_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_allocation_generation",
+    "port": "o_status_allocation_generation",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_arch_version",
+    "port": "o_status_arch_version",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_cluster_id",
+    "port": "o_status_cluster_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_cluster_state",
+    "port": "o_status_cluster_state",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_completion_mask",
+    "port": "o_status_completion_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_configuration_busy",
+    "port": "o_status_configuration_busy",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_dma_busy",
+    "port": "o_status_dma_busy",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_error",
+    "port": "o_status_error",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_execution_epoch",
+    "port": "o_status_execution_epoch",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_fatal_error",
+    "port": "o_status_fatal_error",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_first_error_code",
+    "port": "o_status_first_error_code",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_first_error_source",
+    "port": "o_status_first_error_source",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_kernel_id",
+    "port": "o_status_kernel_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_manifest_hash",
+    "port": "o_status_manifest_hash",
+    "strategy": "ISO_CL2_LOW",
+    "width": 256
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_network_busy",
+    "port": "o_status_network_busy",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_owner_id",
+    "port": "o_status_owner_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_package_id",
+    "port": "o_status_package_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_package_manifest_valid",
+    "port": "o_status_package_manifest_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 1,
+    "group": 3,
+    "net": "o_status_quiescent",
+    "port": "o_status_quiescent",
+    "strategy": "ISO_CL3_HIGH",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_scratchpad_busy",
+    "port": "o_status_scratchpad_busy",
+    "strategy": "ISO_CL2_LOW",
+    "width": 1
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_scratchpad_generation",
+    "port": "o_status_scratchpad_generation",
+    "strategy": "ISO_CL2_LOW",
+    "width": 16
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_stall_reasons",
+    "port": "o_status_stall_reasons",
+    "strategy": "ISO_CL2_LOW",
+    "width": 8
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_tile_active_mask",
+    "port": "o_status_tile_active_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_tile_error_mask",
+    "port": "o_status_tile_error_mask",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 1,
+    "group": 3,
+    "net": "o_status_tile_idle_mask",
+    "port": "o_status_tile_idle_mask",
+    "strategy": "ISO_CL3_HIGH",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_tile_versions",
+    "port": "o_status_tile_versions",
+    "strategy": "ISO_CL2_LOW",
+    "width": 64
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_status_topology_id",
+    "port": "o_status_topology_id",
+    "strategy": "ISO_CL2_LOW",
+    "width": 32
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_body_isolate",
+    "port": "o_tile_body_isolate",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_body_power_enable",
+    "port": "o_tile_body_power_enable",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_body_restore",
+    "port": "o_tile_body_restore",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_body_save",
+    "port": "o_tile_body_save",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_power_request_ready",
+    "port": "o_tile_power_request_ready",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_power_response_error",
+    "port": "o_tile_power_response_error",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_power_response_state",
+    "port": "o_tile_power_response_state",
+    "strategy": "ISO_CL2_LOW",
+    "width": 12
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_power_response_valid",
+    "port": "o_tile_power_response_valid",
+    "strategy": "ISO_CL2_LOW",
+    "width": 4
+   },
+   {
+    "clamp": 0,
+    "group": 2,
+    "net": "o_tile_power_state",
+    "port": "o_tile_power_state",
+    "strategy": "ISO_CL2_LOW",
+    "width": 12
+   }
+  ],
+  "groups": 4,
+  "location": "parent",
+  "outputs": 156,
+  "supply": "SS_AON"
+ },
+ "level_shifters": {
+  "inputs": "destination side, source rail SS_AON",
+  "outputs": "after the isolation cell, location parent",
+  "points_needing_shifters": [
+   "OP0",
+   "OP2"
+  ],
+  "rule": "both",
+  "threshold": 0.05
+ },
+ "parameters": {
+  "NUM_ISOLATION_GROUPS": 4,
+  "NUM_OPERATING_POINTS": 3,
+  "NUM_RETENTION_GROUPS": 4
+ },
+ "power_states": {
+  "OFF": [
+   "ON",
+   "GND",
+   "OP0",
+   "OFF",
+   "OFF",
+   "OFF"
+  ],
+  "RETENTION": [
+   "ON",
+   "GND",
+   "OP0",
+   "OFF",
+   "OFF",
+   "ON"
+  ],
+  "RUN_OP0": [
+   "ON",
+   "GND",
+   "OP0",
+   "OP0",
+   "OP0",
+   "ON"
+  ],
+  "RUN_OP1": [
+   "ON",
+   "GND",
+   "OP1",
+   "OP1",
+   "OP1",
+   "ON"
+  ],
+  "RUN_OP2": [
+   "ON",
+   "GND",
+   "OP2",
+   "OP2",
+   "OP2",
+   "ON"
+  ],
+  "TILE0_BODY_OFF_OP0": [
+   "OP0",
+   "OFF"
+  ],
+  "TILE0_BODY_OFF_OP1": [
+   "OP1",
+   "OFF"
+  ],
+  "TILE0_BODY_OFF_OP2": [
+   "OP2",
+   "OFF"
+  ],
+  "TILE0_CLUSTER_OFF": [
+   "OFF",
+   "OFF"
+  ],
+  "TILE0_ON_OP0": [
+   "OP0",
+   "OP0"
+  ],
+  "TILE0_ON_OP1": [
+   "OP1",
+   "OP1"
+  ],
+  "TILE0_ON_OP2": [
+   "OP2",
+   "OP2"
+  ],
+  "TILE1_BODY_OFF_OP0": [
+   "OP0",
+   "OFF"
+  ],
+  "TILE1_BODY_OFF_OP1": [
+   "OP1",
+   "OFF"
+  ],
+  "TILE1_BODY_OFF_OP2": [
+   "OP2",
+   "OFF"
+  ],
+  "TILE1_CLUSTER_OFF": [
+   "OFF",
+   "OFF"
+  ],
+  "TILE1_ON_OP0": [
+   "OP0",
+   "OP0"
+  ],
+  "TILE1_ON_OP1": [
+   "OP1",
+   "OP1"
+  ],
+  "TILE1_ON_OP2": [
+   "OP2",
+   "OP2"
+  ],
+  "TILE2_BODY_OFF_OP0": [
+   "OP0",
+   "OFF"
+  ],
+  "TILE2_BODY_OFF_OP1": [
+   "OP1",
+   "OFF"
+  ],
+  "TILE2_BODY_OFF_OP2": [
+   "OP2",
+   "OFF"
+  ],
+  "TILE2_CLUSTER_OFF": [
+   "OFF",
+   "OFF"
+  ],
+  "TILE2_ON_OP0": [
+   "OP0",
+   "OP0"
+  ],
+  "TILE2_ON_OP1": [
+   "OP1",
+   "OP1"
+  ],
+  "TILE2_ON_OP2": [
+   "OP2",
+   "OP2"
+  ],
+  "TILE3_BODY_OFF_OP0": [
+   "OP0",
+   "OFF"
+  ],
+  "TILE3_BODY_OFF_OP1": [
+   "OP1",
+   "OFF"
+  ],
+  "TILE3_BODY_OFF_OP2": [
+   "OP2",
+   "OFF"
+  ],
+  "TILE3_CLUSTER_OFF": [
+   "OFF",
+   "OFF"
+  ],
+  "TILE3_ON_OP0": [
+   "OP0",
+   "OP0"
+  ],
+  "TILE3_ON_OP1": [
+   "OP1",
+   "OP1"
+  ],
+  "TILE3_ON_OP2": [
+   "OP2",
+   "OP2"
+  ]
+ },
+ "profile": "cluster_pg",
+ "retention": {
+  "groups": {
+   "0": {
+    "bits": 22842,
+    "elements": [
+     "u_cluster/u_infra0",
+     "u_cluster/u_tile0",
+     "u_cluster/u_tile1"
+    ],
+    "restore": "o_pm_retention_restore[0]",
+    "save": "o_pm_retention_save[0]"
+   },
+   "1": {
+    "bits": 60019,
+    "elements": [
+     "u_cluster/u_infra1",
+     "u_cluster/u_tile2",
+     "u_cluster/u_tile3"
+    ],
+    "restore": "o_pm_retention_restore[1]",
+    "save": "o_pm_retention_save[1]"
+   },
+   "2": {
+    "bits": 84300,
+    "elements": [
+     "u_cluster/u_mesh",
+     "u_cluster/u_cfg",
+     "u_cluster/u_adapter0",
+     "u_cluster/u_adapter1",
+     "u_cluster/u_adapter2",
+     "u_cluster/u_adapter3",
+     "u_cluster/u_adapter4",
+     "u_cluster/u_adapter5",
+     "u_cluster/u_stream0",
+     "u_cluster/u_stream1",
+     "u_cluster/u_stream2",
+     "u_cluster/u_stream3",
+     "u_cluster/u_stream4",
+     "u_cluster/u_stream5",
+     "u_cluster/u_stream6",
+     "u_cluster/u_stream7"
+    ],
+    "restore": "o_pm_retention_restore[2]",
+    "save": "o_pm_retention_save[2]"
+   },
+   "3": {
+    "bits": 46500,
+    "elements": "rest of u_cluster",
+    "restore": "o_pm_retention_restore[3]",
+    "save": "o_pm_retention_save[3]"
+   }
+  },
+  "total_bits": 213661
+ },
+ "schema": 1,
+ "sequence": [
+  "DRAINING",
+  "SAVING",
+  "ISOLATING",
+  "POWERING_DOWN",
+  "RETENTION|OFF",
+  "POWERING_UP",
+  "CLOCK_STARTING",
+  "RESTORING|REINITIALIZING",
+  "WAKEUP",
+  "ACTIVE"
+ ],
+ "sequential_elements": 5257,
+ "sram": {
+  "array_bits": 524288,
+  "modes": {
+   "0": "active",
+   "1": "retain",
+   "2": "off"
+  },
+  "periphery_retained_bits": 39479
+ },
+ "switches": {
+  "SW_CLUSTER": "o_pm_power_switch_enable[0]",
+  "SW_SRAM_ARRAY": "o_pm_sram_array_enable[0]",
+  "SW_SRAM_PERIPH": "o_pm_sram_periph_enable[0]"
+ },
+ "top": "cluster_power_domain",
+ "upf": "src/upf/mosaic_cluster_pg.upf"
+}

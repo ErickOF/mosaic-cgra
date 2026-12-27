@@ -27,6 +27,7 @@ module vct_body #(
     parameter REGISTER_BYPASS = 0,
     parameter SYNC_PROFILE = 1,
     parameter RDU_TOTAL_DELAY_ENTRIES = 8,
+    parameter logic [63:0] RDU_ALLOCATION = 64'd0,
     parameter INPUT_FIFO_DEPTH = 2,
     parameter RESULT_QUEUE_DEPTH = 2,
     parameter SUPPORT_SPATIAL_TEMPORAL = 1,
@@ -38,7 +39,30 @@ module vct_body #(
     parameter SUPPORT_LANE_SELECT = 1,
     parameter SUPPORT_PREDICATED_TOKEN = 1,
     parameter REQUIRE_CANONICAL_FORMAT = 1,
+    // 1: input metadata above the context prefix is not VCT lane metadata; it
+    // passes through to the result (cluster common stream metadata).
+    parameter METADATA_PASSTHROUGH = 0,
+    // Issue overlap (prototype): 1 lets an operation issue while earlier results of the
+    // same context are still in flight, when the context writes no local state (register
+    // file, bypass, accumulators, mask, predicates) and does not read the previous result.
+    // 0 keeps the conservative one-operation-in-flight serialization.
+    parameter OVERLAPPED_ISSUE = 1,
+    // Context width cut (prototype): the shell's stored width, 0 when it keeps every bit.
+    parameter CONTEXT_STORE_WIDTH = 0,
+    // Register file mask cut (prototype, changes the context format): 1 makes the
+    // context's required_rf and invalidate_rf one bit per register instead of one bit
+    // per register slice. A required register then needs all of its slices valid, and
+    // an invalidated register loses all of them. 0 keeps the slice masks.
+    parameter RF_MASK_PER_REGISTER = 0,
+    parameter SUPPORT_PERFORMANCE_COUNTERS = 1,
     parameter VRF_PROTECTION = 0,
+    parameter SUPPORTED_PRECISIONS = 1,
+    parameter VECTOR_EXTENSION_PROFILE = 0,
+    parameter SUPPORT_FP_DOT = 0,
+    parameter SUPPORT_REQUANT = 0,
+    parameter SUPPORT_FP32 = 0,
+    parameter SUPPORT_COMPLEX = 0,
+    parameter SUPPORT_MX = 0,
     parameter CONTROL_PROTECTION = 0,
     parameter ASYNC_RESET = 0,
     parameter DATA_METADATA_WIDTH = 64,
@@ -83,7 +107,8 @@ module vct_body #(
     localparam int LI = $clog2(LN),
     localparam int DW = RDU_TOTAL_DELAY_ENTRIES > 0 ? $clog2(RDU_TOTAL_DELAY_ENTRIES + 1) : 1,
     localparam int NS = NI + 8,
-    localparam int SW = $clog2(NS)
+    localparam int SW = $clog2(NS),
+    localparam int RFM = RF_MASK_PER_REGISTER != 0 ? VRF_DEPTH : VRF_DEPTH * SM
 ) (
     input logic i_clk,
     input logic i_rstb,
@@ -175,8 +200,8 @@ module vct_body #(
         logic [VECTOR_ACC_DEPTH*LN-1:0] invalidate_vacc;
         logic [VECTOR_ACC_DEPTH*LN-1:0] clear_vacc;
         logic [PREDICATE_DEPTH*LN-1:0] invalidate_predicate;
-        logic [VRF_DEPTH*SM-1:0] invalidate_rf;
-        logic [VRF_DEPTH*SM-1:0] required_rf;
+        logic [RFM-1:0] invalidate_rf;
+        logic [RFM-1:0] required_rf;
         logic terminal;
         logic [CI-1:0] next_context;
         logic [1:0] advance_mode;
@@ -225,6 +250,26 @@ module vct_body #(
         logic [7:0] schema;
     } context_t;
 
+    // Result cut (prototype): a result carries only the context fields that commit reads.
+    typedef struct packed {
+        logic write_mask;
+        logic predicate_output;
+        logic [NO-1:0] output_mask;
+        logic false_token;
+        logic write_bypass;
+        logic [PA-1:0] predicate_write;
+        logic write_predicate;
+        logic [CA-1:0] sacc_write;
+        logic write_sacc;
+        logic [VA-1:0] vacc_write;
+        logic write_vacc;
+        logic [SM-1:0] slice_mask;
+        logic [SA-1:0] write_slice;
+        logic [RA-1:0] rf_write;
+        logic write_rf;
+        logic [2:0] result_format;
+    } destination_t;
+
     localparam int RF0 = NI;
     localparam int RF1 = NI + 1;
     localparam int IMM = NI + 2;
@@ -235,10 +280,36 @@ module vct_body #(
     localparam int PREVIOUS = NI + 7;
     localparam int MB = CI + V;
     localparam int CW = $bits(context_t);
+    // Spec 6.5 datatype/precision mode. A two-bit field follows the v1 context
+    // only when a reduced precision is supported, so the default ABI is unchanged.
+    localparam bit PRECISIONS = SUPPORTED_PRECISIONS != 1;
+    // Spec 7.4.2/7.4.4 optional operations (FU 6). Extended reductions share the
+    // scalar accumulator storage with the reduction and dot-product FUs.
+    localparam bit EXT_REDUCTIONS = VECTOR_EXTENSION_PROFILE % 2 == 1;
+    localparam bit EXT_REARRANGE = VECTOR_EXTENSION_PROFILE / 2 == 1;
+    localparam bit HAS_SACC = ENABLE_REDUCTION || ENABLE_DOT_PRODUCT || EXT_REDUCTIONS;
+    localparam int CWP0 = CW + (PRECISIONS ? 2 : 0);
+    // Spec 8.9.3: REGISTER_BYPASS 2 adds one context bit above the precision
+    // field that selects the registered (1) or combinational (0) bypass path.
+    localparam bit BYPASS_SELECT = REGISTER_BYPASS == 2;
+    localparam int CWP = CWP0 + (BYPASS_SELECT ? 1 : 0);
+    if (CONTEXT_STORE_WIDTH != 0 && CONTEXT_STORE_WIDTH != CWP) begin : g_store_width_mismatch
+        initial $fatal(1, "vct_body: CONTEXT_STORE_WIDTH does not match the context image");
+    end
     context_t ctx;
     assign ctx = o_body_context_image[CW-1:0];
+    wire [1:0] precision = PRECISIONS ? 2'(o_body_context_image >> CW) : 2'd0;
+    function automatic logic [VRF_DEPTH*SM-1:0] rf_slices(input logic [RFM-1:0] m);
+        logic [VRF_DEPTH*SM-1:0] s;
+        if (RF_MASK_PER_REGISTER != 0) begin
+            for (int r = 0; r < VRF_DEPTH; r++) s[r*SM+:SM] = {SM{m[r]}};
+        end else s = (VRF_DEPTH*SM)'(m);
+        return s;
+    endfunction
+    wire [VRF_DEPTH*SM-1:0] ctx_required_rf = rf_slices(ctx.required_rf);
+    wire [VRF_DEPTH*SM-1:0] ctx_invalidate_rf = rf_slices(ctx.invalidate_rf);
 
-    if (CW > IM) begin : g_invalid_layout
+    if (CWP > IM) begin : g_invalid_layout
         vct_context_image_must_fit invalid_layout ();
     end
 
@@ -253,11 +324,41 @@ module vct_body #(
         endcase
     endfunction
 
+    // Lane offsets per format, same result as multiplying by lane_width.
+    function automatic int lane_base(input int l, input logic [2:0] f);
+        case (f)
+            VCT_ELEMENT_VECTOR, VCT_SCALAR_ELEMENT: return l * EL;
+            VCT_PRODUCT_VECTOR: return l * (2 * EL);
+            VCT_ACC_VECTOR, VCT_SCALAR_ACC: return l * A;
+            default: return 0;
+        endcase
+    endfunction
+
     function automatic int lane_width(input logic [2:0] f);
         case (f)
             VCT_ELEMENT_VECTOR, VCT_SCALAR_ELEMENT: return EL;
             VCT_PRODUCT_VECTOR: return 2 * EL;
             VCT_ACC_VECTOR, VCT_SCALAR_ACC: return A;
+            default: return 0;
+        endcase
+    endfunction
+
+    // Division by a runtime-selected constant, pushed inside the case so each
+    // branch divides by an elaboration-time constant (folds to wiring).
+    function automatic int lane_index(input int bit_index, input logic [2:0] f);
+        case (f)
+            VCT_ELEMENT_VECTOR, VCT_SCALAR_ELEMENT: return bit_index / EL;
+            VCT_PRODUCT_VECTOR: return bit_index / (2 * EL);
+            VCT_ACC_VECTOR, VCT_SCALAR_ACC: return bit_index / A;
+            default: return 0;
+        endcase
+    endfunction
+
+    function automatic int lane_slices(input logic [2:0] f);
+        case (f)
+            VCT_ELEMENT_VECTOR, VCT_SCALAR_ELEMENT: return EL / WRITE_SLICE_WIDTH;
+            VCT_PRODUCT_VECTOR: return 2 * EL / WRITE_SLICE_WIDTH;
+            VCT_ACC_VECTOR, VCT_SCALAR_ACC: return A / WRITE_SLICE_WIDTH;
             default: return 0;
         endcase
     endfunction
@@ -276,18 +377,24 @@ module vct_body #(
             ingress_mask = ctx.lane_mask;
             ingress_format = i_raw_data_metadata[p*M+MB+:3];
 
-            if (ctx.metadata_mask)
+            // Passthrough metadata carries no lane fields: the context formats apply.
+            if (METADATA_PASSTHROUGH == 1)
+                ingress_format = int'(ctx.source_a) == p ? ctx.format_a :
+                    int'(ctx.source_b) == p ? ctx.format_b :
+                    int'(ctx.source_c) == p ? ctx.format_c : 3'd7;
+
+            if (ctx.metadata_mask && METADATA_PASSTHROUGH == 0)
                 ingress_mask = ingress_mask & i_raw_data_metadata[p*M+MB+3+:LN];
 
             if (ctx.tail_mask) ingress_mask = ingress_mask & ctx.runtime_tail &
-                i_raw_data_metadata[p*M+MB+4+LN+:LN];
+                (METADATA_PASSTHROUGH == 1 ? {LN{1'b1}} : i_raw_data_metadata[p*M+MB+4+LN+:LN]);
 
             if (ctx.predicate_mode == VCT_PRED_NEVER &&!ctx.predicate_invert)
                 ingress_mask = '0;
 
             for (int bit_index = 0; bit_index < D; bit_index++) begin
                 if (ingress_format < 3 && bit_index < format_width(ingress_format) &&
-                    ingress_mask[bit_index / lane_width(ingress_format)] === 1'b0)
+                    ingress_mask[lane_index(bit_index, ingress_format)] === 1'b0)
                     o_isolated_data_payload[p*D+bit_index] = 1'b0;
             end
         end
@@ -296,7 +403,7 @@ module vct_body #(
     function automatic bit edge_legal(input int source, input int operand);
         if (source < 0 || source >= NS) return 1'b0;
 
-        if (source == SACC && !(ENABLE_REDUCTION || ENABLE_DOT_PRODUCT)) return 1'b0;
+        if (source == SACC && !HAS_SACC) return 1'b0;
 
         if (BYPASS_PROFILE == 0 && (source == RF0 || source == RF1 ||
             source == SACC && operand != 2))
@@ -320,7 +427,7 @@ module vct_body #(
         for (int d = 0; d < 3; d++) begin
             for (int s = 0; s < NS; s++) begin
                 value[d*NS+s] = 1'b1;
-                if (s == SACC && !(ENABLE_REDUCTION || ENABLE_DOT_PRODUCT)) value[d*NS+s] = 1'b0;
+                if (s == SACC && !HAS_SACC) value[d*NS+s] = 1'b0;
 
                 if (BYPASS_PROFILE == 0 && (s == RF0 || s == RF1 || s == SACC && d != 2))
                     value[d*NS+s] = 1'b0;
@@ -339,13 +446,73 @@ module vct_body #(
         return value;
     endfunction
 
+    // Spec 8.10.1: explicit per-operand allocation, or the equal split.
+    function automatic int capacity(input int channel);
+        return RDU_ALLOCATION != 64'd0 ? int'(64'(RDU_ALLOCATION >> (8 * channel)) & 64'd255) :
+            RDU_TOTAL_DELAY_ENTRIES / NI + int'(channel < RDU_TOTAL_DELAY_ENTRIES % NI);
+    endfunction
+
     function automatic logic [NI*DW-1:0] allocation;
         logic [NI*DW-1:0] value;
 
         for (int p = 0; p < NI; p++)
-            value[p*DW+:DW] = DW'(RDU_TOTAL_DELAY_ENTRIES / NI +
-                int'(p < RDU_TOTAL_DELAY_ENTRIES % NI));
+            value[p*DW+:DW] = RDU_ALLOCATION != 64'd0 ?
+                DW'(64'(RDU_ALLOCATION >> (8 * p)) & 64'd255) :
+                DW'(RDU_TOTAL_DELAY_ENTRIES / NI + int'(p < RDU_TOTAL_DELAY_ENTRIES % NI));
         return value;
+    endfunction
+
+    function automatic int precision_bits(input logic [1:0] mode);
+        return mode == 2 ? EL / 4 : mode == 1 ? EL / 2 : EL;
+    endfunction
+
+    // Reduced precision applies to element-vector arithmetic, logic, compare,
+    // select, min/max, multiply, MAC, reductions and dot products. Shifts and
+    // the data-movement FUs have no narrow definition and are rejected.
+    // Dot FU opcode 1 is the FP16 and opcode 2 the BF16 dot product.
+    function automatic bit fp_dot_opcode(input logic [4:0] opcode);
+        return opcode == 1 && SUPPORT_FP_DOT % 2 == 1 || opcode == 2 && SUPPORT_FP_DOT / 2 == 1;
+    endfunction
+
+    // binary32 opcodes that read operand B: FADD, FSUB, FMUL, FMAC, FMIN, FMAX, FDOT.
+    function automatic bit fp32_uses_b(input logic [4:0] opcode);
+        return opcode >= 16 && opcode <= 21 || opcode == 27;
+    endfunction
+
+    // Complex opcodes 9 to 15 (CADD, CSUB, CMUL, CMULC, CMAC, CABSQ, CCONJ); the
+    // program supplies the product shift in immediate[4:0].
+    function automatic bit complex_opcode(input logic [4:0] opcode);
+        return SUPPORT_COMPLEX != 0 && opcode >= 9 && opcode <= 15;
+    endfunction
+
+    function automatic bit complex_uses_b(input logic [4:0] opcode);
+        return opcode >= 9 && opcode <= 13;
+    endfunction
+
+    // Microscaling dot products: DOT opcodes 3 to 8 select E4M3, E5M2, E3M2, E2M3, E2M1, INT8.
+    function automatic bit mx_opcode(input logic [4:0] opcode);
+        return SUPPORT_MX != 0 && opcode >= 3 && opcode <= 8;
+    endfunction
+
+    function automatic bit precision_legal(input context_t c, input logic [1:0] mode);
+        if (mode == 0) return 1'b1;
+        if (mode > 2 || ((SUPPORTED_PRECISIONS >> mode) & 1) == 0) return 1'b0;
+        if (c.fu == VCT_LANE) return c.opcode < 6 || c.opcode > 8;
+        return c.fu == VCT_REDUCTION || c.fu == VCT_DOT;
+    endfunction
+
+    // Keep the low k bits of an element and replace the gated upper slices by
+    // the configured extension.
+    function automatic logic [EL-1:0] narrow(input logic [EL-1:0] value,
+                                             input logic [1:0] mode, input logic sign);
+        logic [EL-1:0] result;
+        int k;
+        k = precision_bits(mode);
+        result = value;
+
+        for (int i = 0; i < EL; i++) if (i >= k) result[i] = sign & value[k-1];
+
+        return result;
     endfunction
 
     function automatic bit legal_context(input logic [IM-1:0] image);
@@ -358,13 +525,20 @@ module vct_body #(
         ds = c.delays;
         selected_slices = c.slice_mask;
         expected = c.result_format;
-        slices = lane_width(c.result_format) / WRITE_SLICE_WIDTH;
+        slices = lane_slices(c.result_format);
 
-        if (!(^image === 1'b0 || ^image === 1'b1) || image >> CW != 0 || c.schema != 1 ||
-            c.fu > VCT_PASS)
+        if (!(^image === 1'b0 || ^image === 1'b1) || image >> CWP != 0 || c.schema != 1 ||
+            c.fu == VCT_EXTENSION && VECTOR_EXTENSION_PROFILE == 0 &&
+                !(SUPPORT_FP32 != 0 && c.opcode >= 16) &&
+                !complex_opcode(c.opcode) ||
+            c.fu == VCT_REQUANT && SUPPORT_REQUANT == 0)
             return 1'b0;
 
-        if (c.fu >= VCT_DOT && c.opcode != 0) return 1'b0;
+        if (!precision_legal(c, PRECISIONS ? 2'(image >> CW) : 2'd0)) return 1'b0;
+
+        if (c.fu >= VCT_DOT && c.fu != VCT_EXTENSION && c.fu != VCT_REQUANT && c.opcode != 0 &&
+            !(c.fu == VCT_DOT && (fp_dot_opcode(c.opcode) || mx_opcode(c.opcode)) &&
+                (PRECISIONS ? 2'(image >> CW) : 2'd0) == 0)) return 1'b0;
 
         if (c.format_a > 4 || c.format_b > 4 || c.format_c > 4 || c.result_format > 4)
             return 1'b0;
@@ -438,6 +612,49 @@ module vct_body #(
 
         if (c.fu == VCT_PASS) expected = c.format_a;
 
+        // binary32 operations (opcodes 16 to 27): element vectors in and out, or a
+        // scalar element for the FSUM and FDOT reductions; no saturation.
+        if (c.fu == VCT_EXTENSION && c.opcode >= 16) begin
+            if (SUPPORT_FP32 == 0 || c.opcode > 27 || c.saturate ||
+                c.format_a != VCT_ELEMENT_VECTOR ||
+                fp32_uses_b(c.opcode) && c.format_b != VCT_ELEMENT_VECTOR ||
+                c.opcode == 19 && c.format_c != VCT_ELEMENT_VECTOR) return 1'b0;
+
+            expected = c.opcode >= 26 ? VCT_SCALAR_ELEMENT : VCT_ELEMENT_VECTOR;
+        end else if (c.fu == VCT_EXTENSION && complex_opcode(c.opcode)) begin
+            if (c.format_a != VCT_ELEMENT_VECTOR ||
+                complex_uses_b(c.opcode) && c.format_b != VCT_ELEMENT_VECTOR ||
+                c.opcode == 13 && c.format_c != VCT_ELEMENT_VECTOR ||
+                c.accumulate || int'(c.immediate[4:0]) > EL) return 1'b0;
+
+            expected = VCT_ELEMENT_VECTOR;
+        end else if (c.fu == VCT_EXTENSION) begin
+            if (c.opcode <= 3 ? !EXT_REDUCTIONS : c.opcode > 8 || !EXT_REARRANGE)
+                return 1'b0;
+
+            if (c.format_a != VCT_ELEMENT_VECTOR ||
+                c.opcode == 5 && c.format_b != VCT_ELEMENT_VECTOR) return 1'b0;
+
+            // ARGMAX/ARGMIN have no result for an empty static mask.
+            if ((c.opcode == 1 || c.opcode == 2) && c.lane_mask == 0) return 1'b0;
+
+            if (c.saturate && c.opcode != 0 && c.opcode != 3 && c.opcode != 4 &&
+                c.opcode != 8) return 1'b0;
+
+            expected = c.opcode == 0 || c.opcode == 3 ? VCT_SCALAR_ACC :
+                c.opcode <= 2 ? VCT_SCALAR_ELEMENT : VCT_ELEMENT_VECTOR;
+        end
+
+        // Requantization: accumulator lanes and element scales; the per-lane zero
+        // points are the immediate's element lanes. The opcode is the right shift
+        // and must keep the rounding constant in range.
+        if (c.fu == VCT_REQUANT) begin
+            if (c.format_a != VCT_ACC_VECTOR || c.format_b != VCT_ELEMENT_VECTOR ||
+                int'(c.opcode) >= A + EL) return 1'b0;
+
+            expected = VCT_ELEMENT_VECTOR;
+        end
+
         if (c.result_format != expected) return 1'b0;
 
         if (c.fu == VCT_LANE && c.saturate && c.opcode != 0 && c.opcode != 1 &&
@@ -450,11 +667,12 @@ module vct_body #(
             c.source_b == SACC && c.format_b != VCT_SCALAR_ACC ||
             c.source_c == SACC && c.format_c != VCT_SCALAR_ACC) return 1'b0;
 
-        if (c.accumulate && (c.fu != VCT_DOT && c.fu != VCT_REDUCTION ||
+        if (c.accumulate && (c.fu != VCT_DOT && c.fu != VCT_REDUCTION &&
+            !(c.fu == VCT_EXTENSION && (c.opcode == 0 || c.opcode == 3)) ||
             c.result_format != VCT_SCALAR_ACC || c.format_c != VCT_SCALAR_ACC)) return 1'b0;
 
         if (c.write_vacc && c.result_format != VCT_ACC_VECTOR ||
-            c.write_sacc && (!(ENABLE_REDUCTION || ENABLE_DOT_PRODUCT) ||
+            c.write_sacc && (!HAS_SACC ||
                 c.result_format != VCT_SCALAR_ACC)) return 1'b0;
 
         if (c.write_rf && (c.result_format > VCT_ACC_VECTOR ||
@@ -468,17 +686,16 @@ module vct_body #(
         end
 
         if (c.source_a == RF0 && (c.format_a > VCT_ACC_VECTOR ||
-            int'(c.read_slice_a) + lane_width(c.format_a) / WRITE_SLICE_WIDTH > SP))
+            int'(c.read_slice_a) + lane_slices(c.format_a) > SP))
             return 1'b0;
 
         if (c.source_b == RF1 && (c.format_b > VCT_ACC_VECTOR ||
-            int'(c.read_slice_b) + lane_width(c.format_b) / WRITE_SLICE_WIDTH > SP))
+            int'(c.read_slice_b) + lane_slices(c.format_b) > SP))
             return 1'b0;
 
         for (int p = 0; p < NI; p++) begin
             if (SYNC_PROFILE != 1 && ds[p*DW+:DW] != 0) return 1'b0;
-            if (ds[p*DW+:DW] > RDU_TOTAL_DELAY_ENTRIES / NI +
-                int'(p < RDU_TOTAL_DELAY_ENTRIES % NI)) return 1'b0;
+            if (ds[p*DW+:DW] > capacity(p)) return 1'b0;
         end
 
         return 1'b1;
@@ -535,7 +752,6 @@ module vct_body #(
         logic advance;
         logic [15:0] issued;
         logic [15:0] committed;
-        logic [31:0] sequence_id;
         logic [VRF_DEPTH*SM-1:0] rf_valid;
         logic [LN-1:0] mask_value;
         logic [LN-1:0] mask_valid;
@@ -549,6 +765,12 @@ module vct_body #(
     wire control_corrected;
     logic [NI-1:0] required_inputs;
     wire integrity_bad;
+    // Private state is reset by functional clears (flush, context change, power off)
+    // that are decoded combinationally. Driving an asynchronous reset with them
+    // lets a zero-time glitch clear the state while the synchronous witnesses
+    // keep it, which trips integrity_bad. Those clears stay synchronous. Only
+    // blocks reset by i_rstb follow ASYNC_RESET.
+    localparam bit CLEAR_ASYNC_RESET = 1'b0;
     wire reset_known = i_rstb === 1'b0 || i_rstb === 1'b1;
     wire private_reset = i_rstb !== 1'b0 && i_execution_state != 0;
     wire clear_private = !private_reset || (o_body_flush &&!i_isolate) ||
@@ -574,10 +796,14 @@ module vct_body #(
     wire [NI*DW-1:0] delays = ctx.delays;
     wire use_a = !(ctx.fu == VCT_LANE && ctx.opcode == 17) &&
         !(ctx.fu == VCT_LANE && ctx.opcode == 15 && (ctx.select_mask & ctx.lane_mask) == 0);
-    wire use_b = ctx.fu == VCT_DOT || ctx.fu == VCT_LANE &&
+    wire use_b = ctx.fu == VCT_DOT || ctx.fu == VCT_REQUANT ||
+        ctx.fu == VCT_EXTENSION && (ctx.opcode == 5 || fp32_uses_b(ctx.opcode) ||
+            complex_opcode(ctx.opcode) && complex_uses_b(ctx.opcode)) ||
+        ctx.fu == VCT_LANE &&
         ctx.opcode != 5 && ctx.opcode != 16 &&
         (ctx.opcode != 15 || (ctx.lane_mask & ~ctx.select_mask) != 0);
-    wire use_c = ctx.fu == VCT_LANE && ctx.opcode == 21 || ctx.accumulate;
+    wire use_c = ctx.fu == VCT_LANE && ctx.opcode == 21 || ctx.accumulate ||
+        ctx.fu == VCT_EXTENSION && (ctx.opcode == 19 || complex_opcode(ctx.opcode) && ctx.opcode == 13);
     always @* begin
         required_inputs = '0;
 
@@ -634,6 +860,7 @@ module vct_body #(
         wire [NI-1:0] output_empty;
         wire [NI-1:0] output_ready;
         wire [NI-1:0] errors;
+        wire [NI-1:0] rdu_integrity;
         wire rdu_advance = advance;
 
         for (genvar p = 0; p < NI; p++) begin : g_input
@@ -668,7 +895,7 @@ module vct_body #(
             );
 
             assign output_empty[p] = occupancy == 0;
-            assign synchronizer_bad[p] = errors[p] || bad;
+            assign synchronizer_bad[p] = errors[p] || rdu_integrity[p] || bad;
         end
 
         rdu #(
@@ -676,7 +903,7 @@ module vct_body #(
             .NUM_CHANNELS(NI),
             .TOTAL_DELAY_ENTRIES(RDU_TOTAL_DELAY_ENTRIES),
             .CHANNEL_CAPACITY(allocation()),
-            .ASYNC_RESET(ASYNC_RESET)
+            .ASYNC_RESET(CLEAR_ASYNC_RESET)
         ) u_rdu (
             .i_clk(i_clk),
             .i_rstb(transport_reset),
@@ -691,7 +918,8 @@ module vct_body #(
             .o_output_transfer(),
             .o_channel_empty(delayed_empty),
             .o_all_empty(),
-            .o_config_error(errors)
+            .o_config_error(errors),
+            .o_integrity_error(rdu_integrity)
         );
 
         assign synchronized_empty = (&delayed_empty) && (&output_empty);
@@ -733,8 +961,9 @@ module vct_body #(
             if (required_inputs[p]) input_metadata = synchronized_data[p*(D+M)+D+:M];
     end
 
-    wire [LN-1:0] input_mask = input_metadata[MB+3+:LN];
-    wire [LN-1:0] tail_mask = input_metadata[MB+4+LN+:LN];
+    wire [LN-1:0] input_mask = METADATA_PASSTHROUGH == 1 ? {LN{1'b1}} : input_metadata[MB+3+:LN];
+    wire [LN-1:0] tail_mask = METADATA_PASSTHROUGH == 1 ? {LN{1'b1}} :
+        input_metadata[MB+4+LN+:LN];
     wire [LN-1:0] base_candidate = ctx.lane_mask &
         (ctx.metadata_mask && (|required_inputs) ? input_mask : {LN{1'b1}}) &
         (ctx.tail_mask ? ctx.runtime_tail &
@@ -781,12 +1010,11 @@ module vct_body #(
         logic [LN-1:0] predicate;
         logic [LN-1:0] overflow;
         logic [LN-1:0] saturated;
-        context_t context_fields;
+        destination_t context_fields;
         logic [CI-1:0] context_id;
         logic [V-1:0] version;
         logic [OWNER_ID_WIDTH-1:0] owner;
         logic [KERNEL_ID_WIDTH-1:0] kernel;
-        logic [31:0] sequence_id;
     } result_t;
 
     result_t result;
@@ -794,7 +1022,7 @@ module vct_body #(
     wire [D-1:0] commit_data = head.data;
     wire [LN-1:0] commit_mask = head.lane_mask;
     wire commit_local = commit && (|commit_mask);
-    context_t destination;
+    destination_t destination;
     assign destination = head.context_fields;
     wire commit_rf_enable = commit_local && destination.write_rf;
     wire [SM-1:0] destination_slices = destination.slice_mask;
@@ -811,11 +1039,11 @@ module vct_body #(
             for (int s = 0; s < SP; s++) begin
                 if (s >= destination.write_slice &&
                     s < int'(destination.write_slice) +
-                    lane_width(destination.result_format) / WRITE_SLICE_WIDTH) begin
+                    lane_slices(destination.result_format)) begin
                     write_mask[l*SP+s] = commit_mask[l] &&
                         (destination.slice_mask == 0 || destination_slices[l*SP+s]);
                     write_data[l*A+s*WRITE_SLICE_WIDTH+:WRITE_SLICE_WIDTH] =
-                        commit_data[l*lane_width(destination.result_format) +
+                        commit_data[lane_base(l, destination.result_format) +
                         (s-int'(destination.write_slice))*WRITE_SLICE_WIDTH+:WRITE_SLICE_WIDTH];
                 end
             end
@@ -841,7 +1069,7 @@ module vct_body #(
                         use_b && ctx.source_b == RF1) &&
                         s >= (r == 0 ? ctx.read_slice_a : ctx.read_slice_b) &&
                         s < int'(r == 0 ? ctx.read_slice_a : ctx.read_slice_b) +
-                        lane_width(r == 0 ? ctx.format_a : ctx.format_b) / WRITE_SLICE_WIDTH) begin
+                        lane_slices(r == 0 ? ctx.format_a : ctx.format_b)) begin
 
                         if (rf_valid[int'(r == 0 ? ctx.rf_read_a : ctx.rf_read_b)*SM+
                             l*SP+s] === 1'b1) rf_read_mask[r*SM+l*SP+s] = 1'b1;
@@ -851,7 +1079,7 @@ module vct_body #(
             end
         end
 
-        if ((control.rf_valid & ctx.required_rf) !== ctx.required_rf) rf_available = 1'b0;
+        if ((control.rf_valid & ctx_required_rf) !== ctx_required_rf) rf_available = 1'b0;
     end
 
     vct_vrf #(
@@ -889,11 +1117,15 @@ module vct_body #(
     wire [SCALAR_ACC_DEPTH-1:0] sacc_corrected;
 
     for (genvar vacc_index = 0; vacc_index < VECTOR_ACC_DEPTH; vacc_index++) begin : g_vacc
+        // Cleared by the combinational clear_private/invalidate terms. They act at the
+        // clock edge like the synchronous witnesses: as an asynchronous reset, a
+        // transient clears the entry but not its witness and raises a false
+        // integrity error.
         vct_accumulator #(
             .LANES(LN),
             .WIDTH(A),
             .PROTECTION(VRF_PROTECTION),
-            .ASYNC_RESET(ASYNC_RESET)
+            .ASYNC_RESET(CLEAR_ASYNC_RESET)
         ) u_entry (
             .i_clk(i_clk),
             .i_rstb(!clear_private),
@@ -913,13 +1145,14 @@ module vct_body #(
         );
     end
 
-    if (ENABLE_REDUCTION || ENABLE_DOT_PRODUCT) begin : g_sacc
+    if (HAS_SACC) begin : g_sacc
         for (genvar sacc_index = 0; sacc_index < SCALAR_ACC_DEPTH; sacc_index++) begin : g_entry
+            // Synchronous for the same reason as the vector accumulators.
             vct_accumulator #(
                 .LANES(1),
                 .WIDTH(A),
                 .PROTECTION(VRF_PROTECTION),
-                .ASYNC_RESET(ASYNC_RESET)
+                .ASYNC_RESET(CLEAR_ASYNC_RESET)
             ) u_value (
                 .i_clk(i_clk),
                 .i_rstb(!clear_private),
@@ -955,7 +1188,7 @@ module vct_body #(
         wire [LN-1:0] invalidate = context_change ?
             ctx.invalidate_predicate[p*LN+:LN] : {LN{1'b0}};
 
-        predicate_unit #(.PRED_DEPTH(1), .NUM_LANES(LN), .ASYNC_RESET(ASYNC_RESET)) u_value (
+        predicate_unit #(.PRED_DEPTH(1), .NUM_LANES(LN), .ASYNC_RESET(CLEAR_ASYNC_RESET)) u_value (
             .i_clk(i_clk),
             .i_rstb(!clear_private),
             .i_clock_enable(1'b1),
@@ -1020,7 +1253,7 @@ module vct_body #(
 
             for (int bit_index = 0; bit_index < D; bit_index++) begin
                 if (bit_index < format_width(destination.result_format) &&
-                    !commit_mask[bit_index / lane_width(destination.result_format)])
+                    !commit_mask[lane_index(bit_index, destination.result_format)])
                     bypass_payload[bit_index] = bypass_state[bit_index];
             end
         end
@@ -1063,9 +1296,9 @@ module vct_body #(
         end
 
         for (int l = 0; l < LN; l++) begin
-            source_data[RF0*D+l*lane_width(ctx.format_a)+:A] =
+            source_data[RF0*D+lane_base(l, ctx.format_a)+:A] =
                 A'(rf_reads[l*A+:A] >> (ctx.read_slice_a * WRITE_SLICE_WIDTH));
-            source_data[RF1*D+l*lane_width(ctx.format_b)+:A] =
+            source_data[RF1*D+lane_base(l, ctx.format_b)+:A] =
                 A'(rf_reads[D+l*A+:A] >> (ctx.read_slice_b * WRITE_SLICE_WIDTH));
         end
 
@@ -1116,6 +1349,23 @@ module vct_body #(
     wire [D-1:0] a = operands[0+:D];
     wire [D-1:0] b = operands[D+:D];
     wire [D-1:0] c = operands[2*D+:D];
+    // Precision gating (spec 6.10.3): unused upper bit slices of each element
+    // operand are held at the extension value before the lanes, reduction tree
+    // and dot product, so they do not toggle in reduced-precision contexts.
+    logic [LN*EL-1:0] na;
+    logic [LN*EL-1:0] nb;
+
+    always @* begin
+        na = a[LN*EL-1:0];
+        nb = b[LN*EL-1:0];
+
+        if (PRECISIONS && precision != 0) begin
+            for (int l = 0; l < LN; l++) begin
+                na[l*EL+:EL] = narrow(a[l*EL+:EL], precision, ctx.signed_mode);
+                nb[l*EL+:EL] = narrow(b[l*EL+:EL], precision, ctx.signed_mode);
+            end
+        end
+    end
     logic live_ready;
     wire [PREDICATE_DEPTH*LN-1:0] required_predicate = ctx.required_predicate;
     wire [VECTOR_ACC_DEPTH*LN-1:0] required_vacc = ctx.required_vacc;
@@ -1162,14 +1412,14 @@ module vct_body #(
                         if (REQUIRE_CANONICAL_FORMAT == 1 &&
                             checked_operand[bit_index] !== 1'b0) canonical = 1'b0;
                     end else if (checked_format >= 3 ? (|checked_lanes) :
-                        checked_lanes[bit_index / lane_width(checked_format)]) begin
+                        checked_lanes[lane_index(bit_index, checked_format)]) begin
 
                         if (checked_operand[bit_index] !== 1'b0 &&
                             checked_operand[bit_index] !== 1'b1) canonical = 1'b0;
                     end
                 end
 
-                if (checked_source < NI) begin
+                if (checked_source < NI && METADATA_PASSTHROUGH == 0) begin
                     if (synchronized_data[int'(checked_source)*(D+M)+D+MB+:3] !==
                         checked_format || synchronized_data[int'(checked_source)*(D+M)+D+
                         MB+3+LN] !== ctx.signed_mode) canonical = 1'b0;
@@ -1184,7 +1434,7 @@ module vct_body #(
         end
 
         for (int p = 0; p < NI; p++) begin
-            if (required_inputs[p] && synchronized_valid[p] &&
+            if (required_inputs[p] && synchronized_valid[p] && METADATA_PASSTHROUGH == 0 &&
                 (synchronized_data[p*(D+M)+D+MB+3+:LN] !== input_mask ||
                 synchronized_data[p*(D+M)+D+MB+4+LN+:LN] !== tail_mask)) canonical = 1'b0;
         end
@@ -1192,12 +1442,23 @@ module vct_body #(
 
     // Arithmetic dependencies are combinational here. Protected delay stages below
     // implement the generated enabled-cycle latency and hold complete result records.
-    wire fu_enable = running && sources_ready && canonical && pipeline_empty && queue_count == 0;
-    wire [D-1:0] lane_results;
+    // Issue overlap (prototype): serialize only when the context depends on a result
+    // that may still be in flight.
+    wire local_dependency = OVERLAPPED_ISSUE == 0 || ctx.write_rf || ctx.write_bypass ||
+        ctx.write_sacc || ctx.write_vacc || ctx.write_mask || ctx.write_predicate ||
+        ctx.accumulate || (use_a && ctx.source_a == PREVIOUS) ||
+        (use_b && ctx.source_b == PREVIOUS) || (use_c && ctx.source_c == PREVIOUS);
+    wire hazard = local_dependency && (!pipeline_empty || queue_count != 0);
+    // Emission cut (as in the BCT, 0002): canonical no longer gates issue. A non
+    // canonical operand issues, is recorded in control.error and stops the commit.
+    wire fu_enable = running && sources_ready &&!hazard;
+    wire [D-1:0] native_lane_results;
     wire [LN-1:0] lane_predicates;
-    wire [LN-1:0] lane_overflow;
-    wire [LN-1:0] lane_saturated;
+    wire [LN-1:0] native_lane_overflow;
+    wire [LN-1:0] native_lane_saturated;
     wire [LN-1:0] lane_illegal;
+    // Reduced-precision ADD/SUB saturate at k bits below, not at ELEMENT_WIDTH.
+    wire narrow_add = PRECISIONS && precision != 0 && ctx.opcode <= 1;
 
     for (genvar l = 0; l < LN; l++) begin : g_lane
         vector_lane #(
@@ -1222,15 +1483,15 @@ module vct_body #(
             .i_execute_predicate(1'b1),
             .i_select_predicate(ctx.select_mask[l]),
             .i_opcode(ctx.opcode),
-            .i_operand_a(a[l*EL+:EL]),
-            .i_operand_b(b[l*EL+:EL]),
+            .i_operand_a(na[l*EL+:EL]),
+            .i_operand_b(nb[l*EL+:EL]),
             .i_accumulator(c[l*A+:A]),
             .i_signed(ctx.signed_mode),
-            .i_saturate(ctx.saturate),
-            .o_result(lane_results[l*A+:A]),
+            .i_saturate(ctx.saturate &&!narrow_add),
+            .o_result(native_lane_results[l*A+:A]),
             .o_predicate(lane_predicates[l]),
-            .o_overflow(lane_overflow[l]),
-            .o_saturated(lane_saturated[l]),
+            .o_overflow(native_lane_overflow[l]),
+            .o_saturated(native_lane_saturated[l]),
             .o_illegal_operation(lane_illegal[l]),
             .o_valid(),
             .o_write_enable(),
@@ -1243,6 +1504,47 @@ module vct_body #(
             .o_zero(),
             .o_negative()
         );
+    end
+
+    // Element results of a reduced-precision context are exact at ELEMENT_WIDTH
+    // because the operands are narrow. Wrap or saturate them to k bits and
+    // re-extend; only signed ADD/SUB report overflow, as in the native ALU.
+    logic [D-1:0] lane_results;
+    logic [LN-1:0] lane_overflow;
+    logic [LN-1:0] lane_saturated;
+
+    always @* begin
+        lane_results = native_lane_results;
+        lane_overflow = native_lane_overflow;
+        lane_saturated = native_lane_saturated;
+
+        if (PRECISIONS && precision != 0 && ctx.opcode < 20) begin
+            for (int l = 0; l < LN; l++) begin
+                int k;
+                int value;
+                int low;
+                int high;
+                logic [EL-1:0] out;
+                k = precision_bits(precision);
+                value = int'($signed(native_lane_results[l*A+:EL]));
+                low = ctx.signed_mode ? -(1 << (k - 1)) : 0;
+                high = ctx.signed_mode ? (1 << (k - 1)) - 1 : (1 << k) - 1;
+                out = native_lane_results[l*A+:EL];
+                lane_overflow[l] = 1'b0;
+                lane_saturated[l] = 1'b0;
+
+                if (ctx.opcode <= 1 && (value < low || value > high)) begin
+                    lane_overflow[l] = ctx.signed_mode;
+
+                    if (ctx.saturate) begin
+                        out = value < low ? EL'(low) : EL'(high);
+                        lane_saturated[l] = 1'b1;
+                    end
+                end
+
+                lane_results[l*A+:EL] = narrow(out, precision, ctx.signed_mode);
+            end
+        end
     end
 
     wire [LN*EL-1:0] compact_elements;
@@ -1310,7 +1612,7 @@ module vct_body #(
             .i_valid(fu_enable && ctx.fu == VCT_REDUCTION),
             .i_opcode(ctx.opcode[2:0]),
             .i_element_mask(effective_mask),
-            .i_data(a[LN*EL-1:0]),
+            .i_data(na),
             .i_signed(ctx.signed_mode),
             .o_result(raw),
             .o_illegal_operation(reduction_illegal),
@@ -1323,7 +1625,7 @@ module vct_body #(
         );
 
         scalar_alu #(.DATA_WIDTH(A), .SUPPORT_SATURATION(SUPPORT_SATURATION)) u_accumulate (
-            .i_enable(fu_enable && ctx.fu == VCT_REDUCTION && ctx.accumulate),
+            .i_enable(fu_enable && canonical && ctx.fu == VCT_REDUCTION && ctx.accumulate),
             .i_opcode(scalar_alu_pkg::ALU_ADD),
             .i_operand_a(raw),
             .i_operand_b(c[A-1:0]),
@@ -1366,10 +1668,10 @@ module vct_body #(
             .i_clk(i_clk),
             .i_rstb(i_rstb),
             .i_clock_enable(1'b1),
-            .i_valid(fu_enable && ctx.fu == VCT_DOT),
+            .i_valid(fu_enable && ctx.fu == VCT_DOT && ctx.opcode == 0),
             .i_term_mask(effective_mask),
-            .i_operand_a(a[LN*EL-1:0]),
-            .i_operand_b(b[LN*EL-1:0]),
+            .i_operand_a(na),
+            .i_operand_b(nb),
             .i_accumulate(ctx.accumulate),
             .i_accumulator(c[A-1:0]),
             .i_signed(ctx.signed_mode), .i_saturate(ctx.saturate),
@@ -1384,18 +1686,252 @@ module vct_body #(
         assign dot_saturated = 1'b0;
     end
 
+    // Floating-point dot product (opcodes 1 and 2): binary32 in the low accumulator
+    // bits. Invalid is reported with overflow; there is no saturation.
+    wire [31:0] fp_dot_result;
+    wire fp_dot_invalid;
+    wire fp_dot_overflow;
+    wire fp_dot = ctx.fu == VCT_DOT && ctx.opcode != 0;
+    wire mx_dot = ctx.fu == VCT_DOT && mx_opcode(ctx.opcode);
+
+    if (SUPPORT_FP_DOT != 0) begin : g_fp_dot
+        fp_dot_product #(
+            .NUM_TERMS(LN)
+        ) u_fp_dot (
+            .i_enable(fu_enable && fp_dot && !mx_dot),
+            .i_bf16(ctx.opcode == 2),
+            .i_term_mask(effective_mask),
+            .i_operand_a(na),
+            .i_operand_b(nb),
+            .i_accumulate(ctx.accumulate),
+            .i_accumulator(c[31:0]),
+            .o_result(fp_dot_result),
+            .o_invalid(fp_dot_invalid),
+            .o_overflow(fp_dot_overflow),
+            .o_underflow(),
+            .o_inexact()
+        );
+    end else begin : g_no_fp_dot
+        assign fp_dot_result = '0;
+        assign fp_dot_invalid = 1'b0;
+        assign fp_dot_overflow = 1'b0;
+    end
+
+    // Microscaling dot product (spec 12.x block formats): the two shared E8M0 scales are
+    // context constants in immediate[7:0] and immediate[15:8].
+    wire [31:0] mx_result;
+    wire mx_invalid;
+    wire mx_overflow;
+
+    if (SUPPORT_MX != 0) begin : g_mx
+        logic [8*LN-1:0] mx_a;
+        logic [8*LN-1:0] mx_b;
+
+        always @* begin
+            for (int l = 0; l < LN; l++) begin
+                mx_a[l*8+:8] = na[l*EL+:8];
+                mx_b[l*8+:8] = nb[l*EL+:8];
+            end
+        end
+
+        vector_mx #(.NUM_TERMS(LN)) u_mx (
+            .i_enable(fu_enable && mx_dot),
+            .i_format(3'(ctx.opcode - 5'd3)),
+            .i_scale_a(ctx.immediate[7:0]),
+            .i_scale_b(ctx.immediate[15:8]),
+            .i_term_mask(effective_mask),
+            .i_operand_a(mx_a),
+            .i_operand_b(mx_b),
+            .i_accumulate(ctx.accumulate),
+            .i_accumulator(c[31:0]),
+            .o_result(mx_result),
+            .o_invalid(mx_invalid),
+            .o_overflow(mx_overflow),
+            .o_underflow(),
+            .o_inexact(),
+            .o_illegal_format()
+        );
+    end else begin : g_no_mx
+        assign mx_result = '0;
+        assign mx_invalid = 1'b0;
+        assign mx_overflow = 1'b0;
+    end
+
+    wire [LN*EL-1:0] requant_result;
+    wire [LN-1:0] requant_overflow;
+    wire [LN-1:0] requant_saturated;
+
+    if (SUPPORT_REQUANT != 0) begin : g_requant
+        vector_requant #(
+            .ELEMENT_WIDTH(EL),
+            .NUM_LANES(LN),
+            .ACC_WIDTH(A)
+        ) u_requant (
+            .i_enable(fu_enable && ctx.fu == VCT_REQUANT),
+            .i_shift(ctx.opcode),
+            .i_mask(effective_mask),
+            .i_accumulator(a[LN*A-1:0]),
+            .i_scale(b[LN*EL-1:0]),
+            .i_zero_point(ctx.immediate[LN*EL-1:0]),
+            .i_signed(ctx.signed_mode),
+            .i_saturate(ctx.saturate),
+            .o_result(requant_result),
+            .o_overflow(requant_overflow),
+            .o_saturated(requant_saturated)
+        );
+    end else begin : g_no_requant
+        assign requant_result = '0;
+        assign requant_overflow = '0;
+        assign requant_saturated = '0;
+    end
+
+    wire [LN*EL-1:0] fp32_vector;
+    wire [EL-1:0] fp32_scalar;
+    wire [LN-1:0] fp32_invalid;
+    wire [LN-1:0] fp32_overflow;
+
+    if (SUPPORT_FP32 != 0) begin : g_fp32
+        vector_fp32 #(.NUM_LANES(LN)) u_fp32 (
+            .i_enable(fu_enable && ctx.fu == VCT_EXTENSION && ctx.opcode >= 16),
+            .i_opcode(ctx.opcode),
+            .i_mask(effective_mask),
+            .i_operand_a(a[LN*EL-1:0]),
+            .i_operand_b(b[LN*EL-1:0]),
+            .i_operand_c(c[LN*EL-1:0]),
+            .i_signed(ctx.signed_mode),
+            .o_vector(fp32_vector),
+            .o_scalar(fp32_scalar),
+            .o_invalid(fp32_invalid),
+            .o_overflow(fp32_overflow),
+            .o_inexact(),
+            .o_illegal_operation()
+        );
+    end else begin : g_no_fp32
+        assign fp32_vector = '0;
+        assign fp32_scalar = '0;
+        assign fp32_invalid = '0;
+        assign fp32_overflow = '0;
+    end
+
+    wire [LN*EL-1:0] complex_vector;
+    wire [LN-1:0] complex_overflow;
+    wire [LN-1:0] complex_saturated;
+
+    if (SUPPORT_COMPLEX != 0) begin : g_complex
+        vector_complex #(.NUM_LANES(LN), .ELEMENT_WIDTH(EL)) u_complex (
+            .i_enable(fu_enable && ctx.fu == VCT_EXTENSION && complex_opcode(ctx.opcode)),
+            .i_opcode(ctx.opcode),
+            .i_mask(effective_mask),
+            .i_shift(ctx.immediate[4:0]),
+            .i_saturate(ctx.saturate),
+            .i_operand_a(a[LN*EL-1:0]),
+            .i_operand_b(b[LN*EL-1:0]),
+            .i_operand_c(c[LN*EL-1:0]),
+            .o_vector(complex_vector),
+            .o_overflow(complex_overflow),
+            .o_saturated(complex_saturated),
+            .o_illegal_operation()
+        );
+    end else begin : g_no_complex
+        assign complex_vector = '0;
+        assign complex_overflow = '0;
+        assign complex_saturated = '0;
+    end
+
+    wire [A-1:0] extension_scalar;
+    wire [LN*EL-1:0] extension_vector;
+    wire [LN-1:0] extension_mask;
+    wire [LN-1:0] extension_overflow;
+    wire [LN-1:0] extension_saturated;
+    wire extension_illegal;
+    wire [A-1:0] extension_result;
+    wire extension_accumulate_overflow;
+    wire extension_accumulate_saturated;
+
+    if (VECTOR_EXTENSION_PROFILE != 0) begin : g_extension
+        vector_extension #(
+            .ELEMENT_WIDTH(EL),
+            .NUM_LANES(LN),
+            .ACC_WIDTH(A),
+            .SUPPORT_REDUCTIONS(EXT_REDUCTIONS ? 1 : 0),
+            .SUPPORT_REARRANGE(EXT_REARRANGE ? 1 : 0),
+            .SUPPORT_SATURATION(SUPPORT_SATURATION)
+        ) u_extension (
+            .i_enable(fu_enable && ctx.fu == VCT_EXTENSION && ctx.opcode < 16 &&
+                !complex_opcode(ctx.opcode)),
+            .i_opcode(ctx.opcode[3:0]),
+            .i_mask(effective_mask),
+            .i_operand_a(a[LN*EL-1:0]),
+            .i_operand_b(b[LN*EL-1:0]),
+            .i_signed(ctx.signed_mode),
+            .i_saturate(ctx.saturate && !ctx.accumulate),
+            .o_scalar(extension_scalar),
+            .o_vector(extension_vector),
+            .o_out_mask(extension_mask),
+            .o_overflow(extension_overflow),
+            .o_saturated(extension_saturated),
+            .o_illegal_operation(extension_illegal)
+        );
+
+        // SUMSQ and POPCOUNT accumulate into a scalar accumulator like reductions.
+        scalar_alu #(.DATA_WIDTH(A), .SUPPORT_SATURATION(SUPPORT_SATURATION)) u_accumulate (
+            .i_enable(fu_enable && canonical && ctx.fu == VCT_EXTENSION && ctx.accumulate),
+            .i_opcode(scalar_alu_pkg::ALU_ADD),
+            .i_operand_a(extension_scalar),
+            .i_operand_b(c[A-1:0]),
+            .i_predicate(1'b1),
+            .i_signed(ctx.signed_mode),
+            .i_saturate(ctx.saturate),
+            .o_result(extension_result),
+            .o_overflow(extension_accumulate_overflow),
+            .o_saturated(extension_accumulate_saturated),
+            .o_carry(),
+            .o_borrow(),
+            .o_predicate(),
+            .o_zero(),
+            .o_negative(),
+            .o_illegal_operation()
+        );
+    end else begin : g_no_extension
+        assign extension_scalar = '0;
+        assign extension_vector = '0;
+        assign extension_mask = '0;
+        assign extension_overflow = '0;
+        assign extension_saturated = '0;
+        assign extension_illegal = 1'b0;
+        assign extension_result = '0;
+        assign extension_accumulate_overflow = 1'b0;
+        assign extension_accumulate_saturated = 1'b0;
+    end
+
     logic [D-1:0] result_payload;
 
     always @* begin
         result_payload = '0;
         result = '0;
         result.lane_mask = effective_mask;
-        result.context_fields = ctx;
+        result.context_fields.write_mask = ctx.write_mask;
+        result.context_fields.predicate_output = ctx.predicate_output;
+        result.context_fields.output_mask = ctx.output_mask;
+        result.context_fields.false_token = ctx.false_token;
+        result.context_fields.write_bypass = ctx.write_bypass;
+        result.context_fields.predicate_write = ctx.predicate_write;
+        result.context_fields.write_predicate = ctx.write_predicate;
+        result.context_fields.sacc_write = ctx.sacc_write;
+        result.context_fields.write_sacc = ctx.write_sacc;
+        result.context_fields.vacc_write = ctx.vacc_write;
+        result.context_fields.write_vacc = ctx.write_vacc;
+        result.context_fields.slice_mask = ctx.slice_mask;
+        result.context_fields.write_slice = ctx.write_slice;
+        result.context_fields.rf_write = ctx.rf_write;
+        result.context_fields.write_rf = ctx.write_rf;
+        result.context_fields.result_format = ctx.result_format;
         result.context_id = o_body_context_id;
         result.version = o_body_context_version;
-        result.owner = i_owner;
-        result.kernel = i_kernel;
-        result.sequence_id = control.sequence_id;
+        // Owner and kernel travel with each result only in protected builds. The shell
+        // changes them only at allocation, with no result in flight (as in the BCT).
+        result.owner = CONTROL_PROTECTION != 0 ? i_owner : '0;
+        result.kernel = CONTROL_PROTECTION != 0 ? i_kernel : '0;
         result.metadata = (M'(o_body_context_version) << CI) | M'(o_body_context_id) |
             (M'(ctx.result_format) << MB) | (M'(effective_mask) << (MB + 3)) |
             (M'(ctx.signed_mode) << (MB + 3 + LN));
@@ -1415,9 +1951,12 @@ module vct_body #(
                 result.saturated = {LN{ctx.accumulate && reduction_saturated}} & effective_mask;
             end
             VCT_DOT: begin
-                result_payload = D'(dot_result);
-                result.overflow = {LN{dot_overflow}} & effective_mask;
-                result.saturated = {LN{dot_saturated}} & effective_mask;
+                result_payload = mx_dot ? D'(mx_result) : fp_dot ? D'(fp_dot_result) :
+                    D'(dot_result);
+                result.overflow = {LN{mx_dot ? mx_overflow || mx_invalid :
+                    fp_dot ? fp_dot_overflow || fp_dot_invalid :
+                    dot_overflow}} & effective_mask;
+                result.saturated = {LN{!fp_dot && dot_saturated}} & effective_mask;
             end
             VCT_BROADCAST: begin
                 for (int l = 0; l < LN; l++) begin
@@ -1443,27 +1982,73 @@ module vct_body #(
                     for (int bit_index = 0; bit_index < A; bit_index++) begin
                         if (ctx.result_format < 3 && effective_mask[l] &&
                             bit_index < lane_width(ctx.result_format))
-                            result_payload[l*lane_width(ctx.result_format)+bit_index] =
-                                a[l*lane_width(ctx.result_format)+bit_index];
+                            result_payload[lane_base(l, ctx.result_format)+bit_index] =
+                                a[lane_base(l, ctx.result_format)+bit_index];
                     end
                 end
 
                 if (ctx.result_format >= 3 && (|effective_mask))
                     result_payload = a & ({D{1'b1}} >> (D - format_width(ctx.result_format)));
             end
+            VCT_REQUANT: begin
+                result_payload = D'(requant_result);
+                result.overflow = requant_overflow & effective_mask;
+                result.saturated = requant_saturated & effective_mask;
+            end
+            VCT_EXTENSION: begin
+                if (SUPPORT_FP32 != 0 && ctx.opcode >= 16) begin
+                    // Invalid operations are reported with overflow, like the FP dot.
+                    result_payload = ctx.result_format == VCT_ELEMENT_VECTOR ?
+                        D'(fp32_vector) : D'(fp32_scalar);
+                    result.overflow = (fp32_overflow | fp32_invalid) & effective_mask;
+                end else if (complex_opcode(ctx.opcode)) begin
+                    result_payload = D'(complex_vector);
+                    result.overflow = complex_overflow & effective_mask;
+                    result.saturated = complex_saturated & effective_mask;
+                end else if (ctx.result_format == VCT_ELEMENT_VECTOR) begin
+                    result_payload = D'(extension_vector);
+                    // COMPRESS produces the lowest popcount lanes, not the input lanes.
+                    result.lane_mask = extension_mask;
+                    result.metadata = (M'(o_body_context_version) << CI) |
+                        M'(o_body_context_id) | (M'(ctx.result_format) << MB) |
+                        (M'(extension_mask) << (MB + 3)) |
+                        (M'(ctx.signed_mode) << (MB + 3 + LN));
+                    result.overflow = extension_overflow & extension_mask;
+                    result.saturated = extension_saturated & extension_mask;
+                end else begin
+                    result_payload = ctx.result_format == VCT_SCALAR_ELEMENT ?
+                        D'(extension_scalar[EL-1:0]) :
+                        D'(ctx.accumulate ? extension_result : extension_scalar);
+                    result.overflow = {LN{ctx.accumulate && extension_accumulate_overflow}} &
+                        effective_mask;
+                    result.saturated = {LN{ctx.accumulate && extension_accumulate_saturated}} &
+                        effective_mask;
+                end
+            end
             default: result_payload = '0;
         endcase
 
         if (effective_mask == 0) result_payload = '0;
+
+        // The context prefix is rewritten; bit MB marks a false (lane-empty) token.
+        if (METADATA_PASSTHROUGH == 1)
+            result.metadata = (input_metadata & ~((M'(1) << (MB + 1)) - M'(1))) |
+                (M'(effective_mask == 0) << MB) | (M'(o_body_context_version) << CI) |
+                M'(o_body_context_id);
 
         result.data = result_payload;
     end
 
     // Conservative serialization removes implicit read-after-write bypass. Every
     // operation reserves its complete result before consuming an input token.
-    localparam int MAX0 = LANE_LATENCY > REDUCTION_LATENCY ? LANE_LATENCY : REDUCTION_LATENCY;
-    localparam int MAX1 = MAX0 > DOT_LATENCY ? MAX0 : DOT_LATENCY;
-    localparam int PIPE = MAX1 + REGISTER_BYPASS > 0 ? MAX1 + REGISTER_BYPASS : 1;
+    // Prototype A1 (as in the BCT): size the pipeline from the enabled FUs only.
+    localparam int LAT_LANE = (ENABLE_LANE_ALU || SUPPORT_MUL || SUPPORT_MAC) ? LANE_LATENCY : 0;
+    localparam int LAT_RED = ENABLE_REDUCTION ? REDUCTION_LATENCY : 0;
+    localparam int LAT_DOT = ENABLE_DOT_PRODUCT || SUPPORT_FP_DOT != 0 || SUPPORT_MX != 0 ? DOT_LATENCY : 0;
+    localparam int MAX0 = LAT_LANE > LAT_RED ? LAT_LANE : LAT_RED;
+    localparam int MAX1 = MAX0 > LAT_DOT ? MAX0 : LAT_DOT;
+    localparam int REG_STAGE = REGISTER_BYPASS != 0 ? 1 : 0;
+    localparam int PIPE = MAX1 + REG_STAGE > 0 ? MAX1 + REG_STAGE : 1;
     localparam int RW = $bits(result_t);
     wire [PIPE-1:0] pipeline_valid;
     wire [RW-1:0] pipeline_data[PIPE];
@@ -1474,7 +2059,9 @@ module vct_body #(
     wire queue_bad;
     wire queue_corrected;
     assign pipeline_empty = !(|pipeline_valid);
-    wire source_registered = REGISTER_BYPASS == 1 &&
+    wire bypass_registered = BYPASS_SELECT ? o_body_context_image[CWP-1] === 1'b1 :
+        REGISTER_BYPASS == 1;
+    wire source_registered = bypass_registered &&
         ((use_a && ctx.source_a == BYPASS) || (use_b && ctx.source_b == BYPASS) ||
         (use_c && ctx.source_c == BYPASS));
     wire [31:0] latency = (ctx.fu == VCT_LANE ? LANE_LATENCY :
@@ -1483,13 +2070,16 @@ module vct_body #(
     assign advance = retiring && i_clock_enable === 1'b1 &&!i_isolate &&!o_body_flush &&
         queue_ready &&!integrity_bad && control.error == 0;
     wire count_available = ctx.iterations == 0 || control.issued < ctx.iterations;
-    wire empty_illegal = ctx.fu == VCT_REDUCTION && (ctx.opcode == 1 || ctx.opcode == 2) &&
-        effective_mask == 0 || ctx.fu == VCT_EXTRACT &&!effective_mask[ctx.extract_lane];
+    wire empty_illegal = (ctx.fu == VCT_REDUCTION || ctx.fu == VCT_EXTENSION) &&
+        (ctx.opcode == 1 || ctx.opcode == 2) && effective_mask == 0 || ctx.fu == VCT_EXTRACT &&!effective_mask[ctx.extract_lane];
     wire fu_illegal = ctx.fu == VCT_LANE && (|lane_illegal) ||
-        ctx.fu == VCT_REDUCTION && reduction_illegal || ctx.fu == VCT_DOT && dot_illegal;
+        ctx.fu == VCT_REDUCTION && reduction_illegal || ctx.fu == VCT_DOT && !fp_dot && dot_illegal ||
+        ctx.fu == VCT_EXTENSION && effective_mask != 0 && extension_illegal;
     wire trap = ctx.trap_overflow && (|result.overflow);
+    // Emission cut (0002): issue no longer waits for the overflow trap or the empty mask
+    // check of the same cycle (imprecise trap, as in the BCT).
     assign issue = fu_enable && active_context_legal && advance && count_available &&
-        !empty_illegal &&!fu_illegal &&!trap;
+        !fu_illegal;
     assign i_body_predicate_in_ready[0] = issue && ctx.predicate_mode == VCT_PRED_EXTERNAL;
     assign i_body_event_in_ready[0] = running && ctx.advance_mode == VCT_ADVANCE_EVENT &&
         transport_empty;
@@ -1506,21 +2096,51 @@ module vct_body #(
             assign incoming_data = result;
         end
 
-        tile_shell_state #(.WIDTH(RW + 1), .PROTECTION(CONTROL_PROTECTION)) u_stage (
-            .i_clk(i_clk),
-            .i_rstb(transport_reset),
-            .i_enable(advance),
-            .i_data({incoming_valid, incoming_data}),
-            .o_data({pipeline_valid[p], pipeline_data[p]}),
-            .o_bad(pipeline_bad[p]),
-            .o_corrected(pipeline_corrected[p])
-        );
+        // Prototype P1 (as in the BCT): the result record loads only when a valid result
+        // enters the stage. The valid bit still follows advance.
+        if (CONTROL_PROTECTION == 0) begin : g_split
+            wire unused_bad_v, unused_corrected_v, unused_bad_d, unused_corrected_d;
+            tile_shell_state #(.WIDTH(1), .PROTECTION(0)) u_valid (
+                .i_clk(i_clk),
+                .i_rstb(transport_reset),
+                .i_enable(advance),
+                .i_data(incoming_valid),
+                .o_data(pipeline_valid[p]),
+                .o_bad(unused_bad_v),
+                .o_corrected(unused_corrected_v)
+            );
+            // Data without reset: the record is read only behind its valid bit.
+            tile_shell_state #(.WIDTH(RW), .PROTECTION(0)) u_stage (
+                .i_clk(i_clk),
+                .i_rstb(1'b1),
+                .i_enable(advance && incoming_valid),
+                .i_data(incoming_data),
+                .o_data(pipeline_data[p]),
+                .o_bad(unused_bad_d),
+                .o_corrected(unused_corrected_d)
+            );
+            assign pipeline_bad[p] = 1'b0;
+            assign pipeline_corrected[p] = 1'b0;
+        end else begin : g_joint
+            tile_shell_state #(.WIDTH(RW + 1), .PROTECTION(CONTROL_PROTECTION)) u_stage (
+                .i_clk(i_clk),
+                .i_rstb(transport_reset),
+                .i_enable(advance),
+                .i_data({incoming_valid, incoming_data}),
+                .o_data({pipeline_valid[p], pipeline_data[p]}),
+                .o_bad(pipeline_bad[p]),
+                .o_corrected(pipeline_corrected[p])
+            );
+        end
     end
 
     tile_shell_queue #(
         .WIDTH(RW),
         .DEPTH(RESULT_QUEUE_DEPTH),
-        .PROTECTION(CONTROL_PROTECTION)
+        .PROTECTION(CONTROL_PROTECTION),
+        // Result queue cut (as the BCT vN): the shell's output queue already gives a
+        // registered ready, so the result queue keeps its configured depth.
+        .REGISTERED_READY(0)
     ) u_results (
         .i_clk(i_clk),
         .i_rstb(transport_reset),
@@ -1539,7 +2159,8 @@ module vct_body #(
     );
 
     wire ownership_ok = head.context_id == o_body_context_id &&
-        head.version == o_body_context_version && head.owner == i_owner && head.kernel == i_kernel;
+        head.version == o_body_context_version && (CONTROL_PROTECTION == 0 ||
+        (head.owner == i_owner && head.kernel == i_kernel));
     wire [NO-1:0] head_outputs = (|head.lane_mask) || destination.false_token ?
         destination.output_mask : {NO{1'b0}};
     wire head_predicate_output = destination.predicate_output && (|head.lane_mask);
@@ -1585,7 +2206,7 @@ module vct_body #(
         previous_corrected || stored_corrected || (|rf_corrected) ||
         (|pipeline_corrected) || queue_corrected || (|synchronizer_corrected);
     wire context_error = running &&!active_context_legal;
-    wire format_error = running && pipeline_empty && queue_count == 0 && sources_ready &&!canonical;
+    wire format_error = issue &&!canonical;
     wire missing_source = running && pipeline_empty && queue_count == 0 &&
         (!(|required_inputs) || joined_valid) &&
         (!rf_available ||!predicate_ready ||!live_ready ||
@@ -1593,7 +2214,8 @@ module vct_body #(
         (use_b && ctx.source_b >= NI &&!operands_valid[1]) ||
         (use_c && ctx.source_c >= NI &&!operands_valid[2]));
     wire schedule_error = SYNC_PROFILE != 2 && missing_source;
-    wire numerical_error = fu_enable && count_available && (empty_illegal || fu_illegal || trap);
+    wire numerical_error = issue && (empty_illegal || trap) ||
+        fu_enable && count_available && fu_illegal;
 
     always @* begin
         control_next = control;
@@ -1608,7 +2230,7 @@ module vct_body #(
             control_next.advance = 1'b0;
             control_next.issued = '0;
             control_next.committed = '0;
-            next_rf_valid = rf_valid & ~ctx.invalidate_rf;
+            next_rf_valid = rf_valid & ~ctx_invalidate_rf;
             control_next.mask_valid = control.mask_valid & ~ctx.invalidate_mask;
         end
 
@@ -1616,7 +2238,6 @@ module vct_body #(
 
         if (issue) begin
             control_next.issued = control.issued + 1'b1;
-            control_next.sequence_id = control.sequence_id + 1'b1;
         end
 
         if (commit) begin
@@ -1661,14 +2282,57 @@ module vct_body #(
         if (clear_private) control_next = '0;
     end
 
-    tile_shell_state #(.WIDTH($bits(control_t)), .PROTECTION(CONTROL_PROTECTION)) u_control (
+    wire control_event = context_change || o_body_start || o_body_resume || issue ||
+        commit || (o_body_event_in_valid[0] && i_body_event_in_ready[0]) ||
+        (o_advance_valid && i_advance_ready) || integrity_bad ||
+        (queue_valid &&!ownership_ok) || context_error || format_error ||
+        schedule_error || numerical_error || clear_private;
+
+    // Control split (prototype): the issue and commit counters, the bank validity
+    // and the rest of the control word each load only when they change, so the
+    // clock gate keeps the fields that an event does not touch quiet.
+    localparam int CTRL_HW = 1 + CI + V + 3;
+    localparam int CTRL_TW = 2 * LN + 9;
+    localparam int CTRL_RF = VRF_DEPTH * SM;
+    wire [CTRL_HW+CTRL_TW-1:0] control_a_next = {control_next.seen, control_next.context_id,
+        control_next.version, control_next.started, control_next.completed, control_next.advance,
+        control_next.mask_value, control_next.mask_valid, control_next.error, control_next.fatal};
+    wire [31:0] control_b_next = {control_next.issued, control_next.committed};
+    wire [CTRL_RF-1:0] control_c_next = control_next.rf_valid;
+    wire [CTRL_HW+CTRL_TW-1:0] control_a;
+    wire [31:0] control_b;
+    wire [CTRL_RF-1:0] control_c;
+    wire [2:0] control_part_bad, control_part_corrected;
+    assign control = {control_a[CTRL_HW+CTRL_TW-1:CTRL_TW], control_b, control_c, control_a[CTRL_TW-1:0]};
+    assign control_bad = |control_part_bad;
+    assign control_corrected = |control_part_corrected;
+
+    tile_shell_state #(.WIDTH(CTRL_HW+CTRL_TW), .PROTECTION(CONTROL_PROTECTION)) u_control (
         .i_clk(i_clk),
         .i_rstb(private_reset),
-        .i_enable(reset_known && control_next != control),
-        .i_data(control_next),
-        .o_data(control),
-        .o_bad(control_bad),
-        .o_corrected(control_corrected)
+        .i_enable(reset_known && control_event && (control_a_next != control_a)),
+        .i_data(control_a_next),
+        .o_data(control_a),
+        .o_bad(control_part_bad[0]),
+        .o_corrected(control_part_corrected[0])
+    );
+    tile_shell_state #(.WIDTH(32), .PROTECTION(CONTROL_PROTECTION)) u_control_count (
+        .i_clk(i_clk),
+        .i_rstb(private_reset),
+        .i_enable(reset_known && control_event && (control_b_next != control_b)),
+        .i_data(control_b_next),
+        .o_data(control_b),
+        .o_bad(control_part_bad[1]),
+        .o_corrected(control_part_corrected[1])
+    );
+    tile_shell_state #(.WIDTH(CTRL_RF), .PROTECTION(CONTROL_PROTECTION)) u_control_rf (
+        .i_clk(i_clk),
+        .i_rstb(private_reset),
+        .i_enable(reset_known && control_event && (control_c_next != control_c)),
+        .i_data(control_c_next),
+        .o_data(control_c),
+        .o_bad(control_part_bad[2]),
+        .o_corrected(control_part_corrected[2])
     );
 
     wire fatal_latched;
@@ -1693,13 +2357,12 @@ module vct_body #(
     assign i_body_busy = !transport_empty;
     assign i_body_stall_reasons = {4'b0, running &&!sources_ready, 1'b0,
         queue_valid &&!destinations_ready, running && (!sources_ready ||!rf_available)};
-    assign i_body_error = corrected || control.error != 0 || context_error ||
-        format_error || schedule_error || numerical_error;
+    // Emission cut (0002): format and numerical errors reach the shell from control.error.
+    assign i_body_error = corrected || control.error != 0 || context_error || schedule_error;
     assign i_body_fatal_error = control.fatal || fatal_latched || fault_bad;
     assign i_body_error_code = corrected ? VCT_ERR_CORRECTED : integrity_bad ? VCT_ERR_INTEGRITY :
-        context_error ? VCT_ERR_CONTEXT : format_error ? VCT_ERR_FORMAT :
-        schedule_error ? VCT_ERR_SOURCE : numerical_error ?
-        (trap ? VCT_ERR_OVERFLOW : VCT_ERR_EMPTY) : control.error;
+        context_error ? VCT_ERR_CONTEXT :
+        schedule_error ? VCT_ERR_SOURCE : control.error;
     assign i_body_wakeup_required = !transport_empty || (o_body_context_active &&
         (o_body_validate_valid || (|o_body_data_in_valid) || (|o_body_predicate_in_valid)));
 
@@ -1755,37 +2418,41 @@ module vct_body #(
         event_increment[31*INCREMENT+:INCREMENT] = INCREMENT'(i_body_completed);
     end
 
-    performance_counters #(
-        .COUNTER_WIDTH(32),
-        .NUM_COUNTERS(32),
-        .NUM_EVENTS(32),
-        .INCREMENT_WIDTH(INCREMENT),
-        .HAS_SNAPSHOT(0),
-        .HAS_THRESHOLD(0),
-        .ASYNC_RESET(ASYNC_RESET)
-    ) u_counters (
-        .i_clk(i_clk),
-        .i_rstb(private_reset &&!clear_private),
-        .i_global_enable(i_monitor_enable && ctx.monitor),
-        .i_freeze(1'b0),
-        .i_counter_enable(32'hffffffff),
-        .i_clear(32'b0),
-        .i_event_select(event_select),
-        .i_event_valid(32'hffffffff),
-        .i_event_increment(event_increment),
-        .i_threshold_enable(32'b0),
-        .i_threshold_value(1024'b0),
-        .i_snapshot(1'b0),
-        .i_read_enable(1'b1),
-        .i_read_snapshot(1'b0),
-        .i_read_index(i_counter_index),
-        .o_read_data(o_counter_data),
-        .o_read_overflow(),
-        .o_read_valid(),
-        .o_counter_overflow(),
-        .o_threshold_event(),
-        .o_config_error(),
-        .o_snapshot_valid()
-    );
+    if (SUPPORT_PERFORMANCE_COUNTERS == 1) begin : g_performance_counters
+        performance_counters #(
+            .COUNTER_WIDTH(32),
+            .NUM_COUNTERS(32),
+            .NUM_EVENTS(32),
+            .INCREMENT_WIDTH(INCREMENT),
+            .HAS_SNAPSHOT(0),
+            .HAS_THRESHOLD(0),
+            .ASYNC_RESET(CLEAR_ASYNC_RESET)
+        ) u_counters (
+            .i_clk(i_clk),
+            .i_rstb(private_reset &&!clear_private),
+            .i_global_enable(i_monitor_enable && ctx.monitor),
+            .i_freeze(1'b0),
+            .i_counter_enable(32'hffffffff),
+            .i_clear(32'b0),
+            .i_event_select(event_select),
+            .i_event_valid(32'hffffffff),
+            .i_event_increment(event_increment),
+            .i_threshold_enable(32'b0),
+            .i_threshold_value(1024'b0),
+            .i_snapshot(1'b0),
+            .i_read_enable(1'b1),
+            .i_read_snapshot(1'b0),
+            .i_read_index(i_counter_index),
+            .o_read_data(o_counter_data),
+            .o_read_overflow(),
+            .o_read_valid(),
+            .o_counter_overflow(),
+            .o_threshold_event(),
+            .o_config_error(),
+            .o_snapshot_valid()
+        );
+    end else begin : g_no_performance_counters
+        assign o_counter_data = '0;
+    end
 endmodule
 `default_nettype wire

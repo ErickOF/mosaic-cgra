@@ -9,6 +9,17 @@ mst_positions = [[0, 1], [3, 2]]
 candidate_vct_counts = [2, 4, 6]
 candidate_placements = ["near", "far"]
 
+# Cycles of the RTL supply model with a three-cycle supply answer. The executor
+# fails if a measured wake takes longer than wake_latency. The wake counts until the
+# isolation acknowledgement is released, because the shell rejects a start before it.
+[wakeup]
+wake_latency = 21
+off_latency = 16
+margin = 2
+minimum_off = 64
+prelude_cycles = 64
+supply_ramp = 3
+
 [workloads.axpy]
 coefficient = -3
 element_width = 8
@@ -42,6 +53,15 @@ coefficients = [2, -1, 3]
 characterization_sizes = [8]
 reserved_sizes = [13]
 
+# Domain formation from observed activity. AXPY keeps its D0 pair; the other
+# kernels take, in order, the free BCT/VCT pair with the fewest route hops.
+[coactivity]
+order = ["axpy", "fir", "dot", "copy"]
+sizes = { axpy = 9, fir = 9, dot = 9, copy = 8 }
+capacities = [7, 7]
+# Seven bodies at 20 cycles OFF and 22 cycles ON each, measured in D0.
+turnaround_cycles = 294
+
 [[experiments]]
 id = "E0"
 title = "End-to-end flat-grid kernels"
@@ -54,6 +74,21 @@ id = "D0"
 title = "Two domains and two scheduling scenarios"
 contrasts = ["always_on/phase_aware", "copy/axpy", "idle/pending_work"]
 metrics = ["verified_outputs", "wake_cycles", "off_cycles", "drain_cycles"]
+executor = "rtl_power_model"
+
+[[experiments]]
+id = "Y1"
+title = "Domains formed by coactivity"
+contrasts = ["resource_proximity/simultaneous_dependencies/coactivity", "axpy/fir/dot/copy"]
+metrics = ["verified_outputs", "kernel_cycles", "wake_cycles", "drain_cycles"]
+executor = "rtl_power_model"
+scope = "Always-on characterization on distinct body pairs, then the frozen partitions. Equal capacities; Q_exc is not energy."
+
+[[experiments]]
+id = "D0W"
+title = "Anticipated wake-up against wake on first use"
+contrasts = ["always_on/demand_wake/early_wake", "cold/resident", "all/groups/tile", "late/early/foreign calendar"]
+metrics = ["kernel_cycles", "arrival_to_results", "wake_stall_cycles", "powered_cycles"]
 executor = "rtl_power_model"
 
 [[experiments]]

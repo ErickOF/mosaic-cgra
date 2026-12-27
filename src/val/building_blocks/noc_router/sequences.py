@@ -523,7 +523,10 @@ class RouterSequence(uvm_sequence):
                     pending[port].extend(
                         self.packet(
                             port,
-                            self.rng.randrange(c.MESH_X * c.MESH_Y),
+                            self.rng.randrange(
+                                c.MESH_X * c.MESH_Y
+                                + (c.MESH_X + c.MESH_Y + 1 if c.SUPPORT_MULTICAST else 0)
+                            ),
                             vc=vc,
                             length=self.rng.randrange(1, min(4, 1 << c.FRAGMENT_INDEX_WIDTH)),
                         )
@@ -543,12 +546,107 @@ class RouterSequence(uvm_sequence):
         await self.send(pending, 'random_finish')
         await self.drain()
 
+    async def adaptive(self):
+        """Contention and a faulty productive port both move heads to the alternate."""
+        c = self.c
+        if c.ROUTING_ALGORITHM != 2:
+            return
+        nodes = [
+            node
+            for node in range(c.MESH_X * c.MESH_Y)
+            if node % c.MESH_X > c.ROUTER_X and node // c.MESH_X != c.ROUTER_Y
+        ]
+        if not nodes:
+            return
+        node = nodes[0]
+        sources = [port for port in c.usable_ports() if port != 2]
+        for repeat in range(3):
+            await self.send(
+                {port: self.packet(port, node, length=4) for port in sources},
+                'adaptive_contention',
+            )
+            await self.drain()
+        usable = sum(1 << port for port in c.usable_ports())
+        item = await self.configure(usable, 1 << 2)
+        assert item.observation.ports['o_config_accepted'] == '1'
+        await self.send({0: self.packet(0, node, length=2)}, 'adaptive_fault_avoidance')
+        await self.drain()
+        await self.configure()
+
+    async def multicast(self):
+        """Global, row and column groups from every input, then contention and refusal."""
+        c = self.c
+        if not c.SUPPORT_MULTICAST:
+            return
+        count = c.MESH_X * c.MESH_Y
+        groups = [count] + [count + 1 + g for g in range(c.MESH_X + c.MESH_Y)]
+        for port in c.usable_ports():
+            for group in groups:
+                await self.send({port: self.packet(port, group)}, 'multicast')
+                await self.drain()
+        for repeat in range(4):
+            await self.send(
+                {port: self.packet(port, groups[repeat % len(groups)], vc=repeat % c.NUM_VCS)
+                 for port in c.usable_ports()},
+                'multicast_contention',
+                stalls=True,
+            )
+            await self.drain()
+        mixed = {
+            port: self.packet(port, count if port % 2 else port % count, length=2)
+            for port in c.usable_ports()
+        }
+        await self.send(mixed, 'multicast_mixed', stalls=True)
+        await self.drain()
+        await self.send({0: self.packet(0, count, length=2)}, 'multicast_refused')
+        await self.drain()
+
+    async def stuck_link(self):
+        """A held output is flagged once after STUCK_LINK_CYCLES and cleared on request."""
+        c = self.c
+        if not c.STUCK_LINK_CYCLES:
+            return
+        local = c.ROUTER_Y * c.MESH_X + c.ROUTER_X
+        # Earlier stall phases may already have latched the sticky flags.
+        await self.cycle('stuck_reset_flags', i_error_clear=1)
+        item = await self.cycle('stuck_idle')
+        assert integer(item.observation.ports['o_link_stuck']) == 0
+        if c.FLOW_CONTROL:
+            for _ in range(c.OUTPUT_INITIAL_CREDITS):
+                await self.send({0: self.packet(0, local)}, 'stuck_exhaust', auto_credit=False)
+                for _ in range(100):
+                    item = await self.cycle('stuck_exhaust_wait', auto_credit=False)
+                    if item.observation.ports['o_idle'] == '1':
+                        break
+        pending = deque(self.packet(0, local))
+        pulses = 0
+        for _ in range(c.STUCK_LINK_CYCLES + 12):
+            incoming = (
+                {0: pending[0]}
+                if pending and (not c.FLOW_CONTROL or self.upstream[pending[0]['vc']] > 0)
+                else {}
+            )
+            item = await self.cycle('stuck_hold', incoming=incoming, ready=0, auto_credit=False)
+            if incoming and integer(item.observation.ports['o_event_input_accept']) & 1:
+                pending.popleft()
+            pulses += integer(item.observation.ports['o_event_link_stuck']) & 1
+        assert not pending
+        assert integer(item.observation.ports['o_link_stuck']) & 1, 'Stuck output not flagged'
+        assert pulses == 1, f'Expected one stuck-link event, saw {pulses}'
+        item = await self.cycle('stuck_clear', ready=0, auto_credit=False, i_error_clear=1)
+        item = await self.cycle('stuck_cleared', ready=0, auto_credit=False)
+        assert not integer(item.observation.ports['o_link_stuck']) & 1
+        await self.drain()
+
     async def body(self):
         await self.reset()
         await self.configure()
         await self.directed()
         await self.fill_and_stall()
         await self.qos()
+        await self.adaptive()
+        await self.multicast()
+        await self.stuck_link()
         await self.errors_and_control()
         await self.containment()
         await self.buffer_faults()

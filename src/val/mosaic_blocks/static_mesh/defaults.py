@@ -30,6 +30,10 @@ DEFAULTS = {
     "CONTROL_PROTECTION": 0,
     "SUPPORT_LINK_EXCLUSION": 1,
     "ASYNC_RESET": 0,
+    "TOPOLOGY_WRAP": 0,
+    "DIAGONAL_LINKS": 0,
+    "EXPRESS_SPAN": 0,
+    "DIRECTION_PROFILE": 0,
 }
 
 PORTS = {
@@ -39,6 +43,7 @@ PORTS = {
     "i_enable": ("Input", "1"),
     "i_drain": ("Input", "1"),
     "i_flush": ("Input", "1"),
+    "i_deactivate": ("Input", "1"),
     "i_error_clear": ("Input", "1"),
     "i_cfg_valid": ("Input", "1"),
     "i_cfg_rsp_ready": ("Input", "1"),

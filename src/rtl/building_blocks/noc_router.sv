@@ -15,6 +15,7 @@ module noc_router #(
     // Zero preserves wormhole admission. A fixed-envelope fabric may require
     // complete downstream packet capacity before acquiring any input/output lock.
     parameter PACKET_CREDIT_RESERVATION = 0,
+    // 0 XY, 1 YX, 2 minimal adaptive west-first with fault-aware exclusion (spec 9.7.2/9.22).
     parameter ROUTING_ALGORITHM = 0,
     parameter NUM_TRAFFIC_CLASSES = 8,
     parameter ENABLE_QOS = 1,
@@ -33,6 +34,22 @@ module noc_router #(
     parameter BUFFER_PROTECTION = 0,
     parameter OUTPUT_PIPELINE = 1,
     parameter ASYNC_RESET = 0,
+    // Nonzero: an output that holds a flit without transferring for this many
+    // consecutive cycles is reported stuck (spec 9.22). Zero disables the counters.
+    parameter STUCK_LINK_CYCLES = 0,
+    // Nonzero: single-flit packets addressed to reserved destination IDs above the
+    // mesh are replicated by synchronous forks (spec 9.14). NODE_COUNT is a global
+    // broadcast, NODE_COUNT+1+r a row-r broadcast and NODE_COUNT+1+MESH_Y+c a
+    // column-c broadcast, all along XY-ordered trees.
+    parameter SUPPORT_MULTICAST = 0,
+    // Nonzero: static in-network reduction (spec 9.14, optional). Single-flit
+    // packets of REDUCTION_MESSAGE_TYPE waiting at every input in
+    // REDUCTION_INPUT_MASK with one packet ID, VC and destination combine into
+    // the lowest masked input's flit. user_metadata[1:0] of that flit selects
+    // add (0), unsigned max (1), unsigned min (2) or bitwise OR (3) over data.
+    parameter SUPPORT_REDUCTION = 0,
+    parameter REDUCTION_INPUT_MASK = 0,
+    parameter REDUCTION_MESSAGE_TYPE = 15,
     localparam bit GEOMETRY_VALID =
         ((PACKET_CREDIT_RESERVATION >= 0 &&
             PACKET_CREDIT_RESERVATION <= OUTPUT_INITIAL_CREDITS) === 1'b1) &&
@@ -78,7 +95,19 @@ module noc_router #(
         ((ROUTER_X >= 0 && ROUTER_X < MESH_X) === 1'b1) && ( ((^ROUTER_X == 1'b0) || (^ROUTER_X == 1'b1)) === 1'b1) &&
         ((ROUTER_Y >= 0 && ROUTER_Y < MESH_Y) === 1'b1) && ( ((^ROUTER_Y == 1'b0) || (^ROUTER_Y == 1'b1)) === 1'b1) &&
         ((FLOW_CONTROL === 0) || (FLOW_CONTROL === 1)) &&
-        ((ROUTING_ALGORITHM === 0) || (ROUTING_ALGORITHM === 1)) &&
+        ((ROUTING_ALGORITHM === 0) || (ROUTING_ALGORITHM === 1) || (ROUTING_ALGORITHM === 2)) &&
+        ((STUCK_LINK_CYCLES >= 0 && STUCK_LINK_CYCLES <= 65535) === 1'b1) &&
+        ((SUPPORT_MULTICAST === 0) || (SUPPORT_MULTICAST === 1 && OUTPUT_PIPELINE === 1 &&
+            ROUTING_ALGORITHM !== 1 && (NODE_ID_WIDTH >= 32 ||
+            64'(MESH_X) * 64'(MESH_Y) + 64'(MESH_X) + 64'(MESH_Y) < (64'd1 << NODE_ID_WIDTH)) ===
+            1'b1)) &&
+        (((^STUCK_LINK_CYCLES == 1'b0) || (^STUCK_LINK_CYCLES == 1'b1)) === 1'b1) &&
+        ((SUPPORT_REDUCTION === 0 && REDUCTION_INPUT_MASK === 0) ||
+            (SUPPORT_REDUCTION === 1 && ((REDUCTION_INPUT_MASK >= 0 &&
+            REDUCTION_INPUT_MASK < 32 && $countones(5'(REDUCTION_INPUT_MASK)) >= 2) === 1'b1))) &&
+        (((^REDUCTION_MESSAGE_TYPE == 1'b0) || (^REDUCTION_MESSAGE_TYPE == 1'b1)) === 1'b1) &&
+        ((REDUCTION_MESSAGE_TYPE >= 0 && (MESSAGE_TYPE_WIDTH >= 31 ||
+            64'(REDUCTION_MESSAGE_TYPE) < (64'd1 << MESSAGE_TYPE_WIDTH))) === 1'b1) &&
         ((ENABLE_QOS === 0) || (ENABLE_QOS === 1)) &&
         ((ENABLE_LINK_PARITY === 0) || (ENABLE_LINK_PARITY === 1)) &&
         ((OUTPUT_PIPELINE === 0) || (OUTPUT_PIPELINE === 1)) &&
@@ -121,7 +150,8 @@ module noc_router #(
     localparam int K = D / 8,
     localparam int COUNT = NUM_PORTS * V,
     localparam int OCC = $clog2(DEPTH + 1),
-    localparam int CW = $clog2(CREDITS + 1)
+    localparam int CW = $clog2(CREDITS + 1),
+    localparam int SW = GEOMETRY_VALID && STUCK_LINK_CYCLES > 0 ? $clog2(STUCK_LINK_CYCLES + 1) : 1
 ) (
     input logic i_clk,
     input logic i_rstb,
@@ -208,7 +238,10 @@ module noc_router #(
     output logic [4:0] o_event_protocol_error,
     output logic [4:0] o_event_parity_error,
     output logic [4:0] o_event_buffer_corrected,
-    output logic [4:0] o_event_buffer_uncorrectable
+    output logic [4:0] o_event_buffer_uncorrectable,
+    // Sticky per-output stuck-link flags; cleared by i_error_clear or flush.
+    output logic [4:0] o_link_stuck,
+    output logic [4:0] o_event_link_stuck
 );
     import noc_router_pkg::*;
 
@@ -337,7 +370,8 @@ module noc_router #(
 
             if (destination >= N'(NODE_COUNT)) return 5;
             if (destination == N'(LOCAL_NODE)) return int'(PORT_LOCAL);
-            if (ROUTING_ALGORITHM == 32'(ROUTE_XY)) begin
+            // Adaptive profile 2 falls back to XY order (west-first compatible).
+            if (ROUTING_ALGORITHM != 32'(ROUTE_YX)) begin
                 if (x > ROUTER_X) return int'(PORT_EAST);
                 if (x < ROUTER_X) return int'(PORT_WEST);
                 if (y > ROUTER_Y) return int'(PORT_SOUTH);
@@ -350,6 +384,94 @@ module noc_router #(
             end
 
             return int'(PORT_LOCAL);
+        endfunction
+
+        // West-first minimal adaptive selection. Westward packets have one
+        // productive port; otherwise a usable, unreserved productive port is
+        // preferred, then any usable productive port, so faulty or disabled
+        // links are excluded while a minimal alternative remains.
+        function automatic int pick(input logic [N-1:0] destination, input logic [4:0] avail,
+            input logic [4:0] busy);
+            int x;
+            int y;
+            int result;
+            int first;
+            int port_index;
+            bit found;
+            bit productive;
+            x = int'(destination) % MESH_X;
+            y = int'(destination) / MESH_X;
+            result = route(destination);
+            first = 5;
+            found = 1'b0;
+
+            if (ROUTING_ALGORITHM == 2 && destination < N'(NODE_COUNT) &&
+                destination != N'(LOCAL_NODE) && x >= ROUTER_X) begin
+                for (int pass = 0; pass < 2; pass++) begin
+                    for (int c = 0; c < 3; c++) begin
+                        port_index = c == 0 ? int'(PORT_EAST) : c == 1 ? int'(PORT_SOUTH) :
+                            int'(PORT_NORTH);
+                        productive = c == 0 ? x > ROUTER_X : c == 1 ? y > ROUTER_Y : y < ROUTER_Y;
+
+                        if (productive && first == 5) first = port_index;
+
+                        if (productive && !found && avail[port_index] &&
+                            (pass == 1 || !busy[port_index])) begin
+                            result = port_index;
+                            found = 1'b1;
+                        end
+                    end
+                end
+
+                if (!found) result = first;
+            end
+
+            return result;
+        endfunction
+
+        function automatic bit multicast_group(input logic [N-1:0] destination);
+            return SUPPORT_MULTICAST == 1 && destination >= N'(NODE_COUNT) &&
+                64'(destination) <= 64'(NODE_COUNT) + 64'(MESH_Y) + 64'(MESH_X);
+        endfunction
+
+        // XY-ordered replication: forks move horizontally in the source row and
+        // then vertically, so branch dependencies keep dimension order.
+        function automatic logic [4:0] multicast_mask(input logic [N-1:0] destination,
+            input int arrival);
+            int g;
+            int target;
+            bit horizontal;
+            logic [4:0] m;
+            g = int'(destination) - NODE_COUNT;
+            horizontal = arrival == 0 || arrival == 2 || arrival == 4;
+            m = '0;
+
+            // Row-r groups use g = 1 + r, column-c groups g = 1 + MESH_Y + c.
+            target = g <= MESH_Y ? g - 1 : g - 1 - MESH_Y;
+
+            if (g == 0 || g <= MESH_Y) begin
+                if (horizontal) begin
+                    if (arrival != 0 && (g == 0 || ROUTER_Y == target)) m[0] = 1'b1;
+                    if (arrival == 0 || arrival == 4) m[2] = 1'b1;
+                    if (arrival == 0 || arrival == 2) m[4] = 1'b1;
+                    if (g == 0) begin
+                        m[1] = 1'b1;
+                        m[3] = 1'b1;
+                    end else if (ROUTER_Y != target) m[target > ROUTER_Y ? 3 : 1] = 1'b1;
+                end else begin
+                    if (g == 0 || ROUTER_Y == target) m[0] = 1'b1;
+                    if (g == 0 || ROUTER_Y != target) m[arrival == 1 ? 3 : 1] = 1'b1;
+                end
+            end else if (horizontal && ROUTER_X != target) m[target > ROUTER_X ? 2 : 4] = 1'b1;
+            else begin
+                if (arrival != 0) m[0] = 1'b1;
+                if (arrival != 3) m[3] = 1'b1;
+                if (arrival != 1) m[1] = 1'b1;
+            end
+
+            for (int k = 1; k < 5; k++)
+                if (!cardinal_legal(k)) m[k] = 1'b0;
+            return m;
         endfunction
 
         function automatic logic class_legal(input logic [TC-1:0] value);
@@ -442,6 +564,23 @@ module noc_router #(
         logic [4:0] input_candidate_drop;
         logic [VW-1:0] input_candidate_vc[5];
         logic [2:0] input_route[5];
+        logic [4:0] output_busy;
+        logic [4:0] input_mask[5];
+        logic [4:0] input_multicast;
+        logic [4:0] reduce_member;
+        logic [4:0] reduce_hold;
+        logic reduce_ready;
+        logic [2:0] reduce_leader;
+        logic [FW-1:0] reduce_flit;
+        logic [2:0] multicast_owner;
+        logic [4:0] fork_room;
+        logic [4:0] fork_ok;
+        wire [2:0] multicast_turn;
+        wire [4:0] link_stuck_state;
+        // Flattened selected routes for passive benches (adaptive choices are not
+        // derivable from the destination alone).
+        wire [14:0] route_probe = {input_route[4], input_route[3], input_route[2],
+            input_route[1], input_route[0]};
         logic [FW-1:0] input_flit[5];
         logic [4:0] input_high;
         logic [V-1:0] input_requests[5];
@@ -880,6 +1019,18 @@ module noc_router #(
                 !error_value.fatal && !live_fatal;
         end
 
+        // Adaptive preference uses registered reservation and stuck state only.
+        always_comb begin : adaptive_state
+            /* verilator lint_off UNUSEDSIGNAL */
+            port_state_t os;
+            /* verilator lint_on UNUSEDSIGNAL */
+
+            for (int o = 0; o < 5; o++) begin
+                os = port_state[o];
+                output_busy[o] = os.output_locked || os.pending || link_stuck_state[o];
+            end
+        end
+
         // Eligibility depends on buffered heads and registered ownership, never
         // on an upstream valid or downstream ready spanning another router.
         always_comb begin : vc_requests
@@ -907,7 +1058,7 @@ module noc_router #(
                 if (running && !ps.input_locked) begin
                     for (int v = 0; v < V; v++) begin
                         f = queue_head[p*V+v];
-                        destination = route(f.destination_node);
+                        destination = pick(f.destination_node, usable, output_busy);
 
                         if (queue_valid[p*V+v]) begin
                             if (discarding[p*V+v] || f.discard || !f.head || destination >= 5)
@@ -948,17 +1099,21 @@ module noc_router #(
             /* verilator lint_on UNUSEDSIGNAL */
             int v;
             int destination;
+            int held;
             bit forced;
             f = '0;
             destination = 0;
+            held = 5;
             input_candidate_valid = '0;
             input_candidate_drop = '0;
+            input_multicast = '0;
             input_high = '0;
 
             for (int p = 0; p < 5; p++) begin
                 ps = port_state[p];
                 v = int'(input_grant[p]);
                 forced = ps.input_locked;
+                held = 5;
 
                 if (ps.input_locked) v = int'(ps.input_vc);
 
@@ -968,11 +1123,13 @@ module noc_router #(
                     if (os.pending && 32'(os.pending_owner) == p) begin
                         v = int'(os.pending_vc);
                         forced = 1'b1;
+                        held = o;
                     end
                 end
 
                 input_candidate_vc[p] = VW'(v);
                 input_route[p] = '0;
+                input_mask[p] = '0;
                 input_flit[p] = '0;
 
                 if (running && v < V && (forced || input_grant_valid[p]) &&
@@ -981,7 +1138,10 @@ module noc_router #(
 
                     if (queue_bad[p*V+v]) f.error = '1;
 
-                    destination = ps.input_locked ? int'(ps.route) : route(f.destination_node);
+                    // A pending head keeps the output it was offered to, so an
+                    // adaptive choice cannot move while its snapshot is held.
+                    destination = ps.input_locked ? int'(ps.route) : held < 5 ? held :
+                        pick(f.destination_node, usable, output_busy);
                     input_candidate_valid[p] = 1'b1;
                     input_flit[p] = f;
                     input_route[p] = 3'(destination);
@@ -991,9 +1151,93 @@ module noc_router #(
                     if (!ps.input_locked && destination < 5 && !usable[destination])
                         input_candidate_drop[p] = 1'b1;
 
+                    if (destination < 5) input_mask[p] = 5'(1 << destination);
+
+                    if (!ps.input_locked && multicast_group(f.destination_node)) begin
+                        input_multicast[p] = 1'b1;
+                        input_mask[p] = multicast_mask(f.destination_node, p) & usable;
+                        input_route[p] = '0;
+                        // Replication is single-flit only; longer packets are refused.
+                        input_candidate_drop[p] = discarding[p*V+v] || f.discard || !f.head ||
+                            !f.tail || input_mask[p] == '0;
+                    end
+
                     if (class_legal(f.traffic_class) && ENABLE_QOS == 1)
                         input_high[p] = TRAFFIC_CLASS_TO_SERVICE[f.traffic_class];
                 end
+            end
+        end
+
+        always_comb begin : reduction_combine
+            /* verilator lint_off UNUSEDSIGNAL */
+            flit_t lead;
+            flit_t other;
+            /* verilator lint_on UNUSEDSIGNAL */
+            logic [D-1:0] value;
+            logic [4:0] wanted;
+            reduce_member = '0;
+            reduce_ready = 1'b0;
+            reduce_leader = 3'd5;
+            reduce_flit = '0;
+            lead = '0;
+            other = '0;
+            value = '0;
+            wanted = 5'(REDUCTION_INPUT_MASK);
+
+            if (SUPPORT_REDUCTION == 1) begin
+                for (int p = 4; p >= 0; p--) begin
+                    other = input_flit[p];
+
+                    if (wanted[p] && input_candidate_valid[p] && !input_candidate_drop[p] &&
+                        !input_multicast[p] && other.head && other.tail &&
+                        other.message_type == MT'(REDUCTION_MESSAGE_TYPE)) reduce_member[p] = 1'b1;
+
+                    if (wanted[p]) reduce_leader = 3'(p);
+                end
+
+                lead = input_flit[reduce_leader];
+                value = lead.data;
+                reduce_ready = reduce_member == wanted;
+
+                for (int p = 0; p < 5; p++) begin
+                    other = input_flit[p];
+
+                    if (wanted[p] && 32'(p) != 32'(reduce_leader)) begin
+                        if (other.packet_id != lead.packet_id || other.vc != lead.vc ||
+                            other.destination_node != lead.destination_node ||
+                            input_candidate_vc[p] != input_candidate_vc[reduce_leader])
+                            reduce_ready = 1'b0;
+
+                        case (lead.user_metadata[1:0])
+                            2'd0: value = value + other.data;
+                            2'd1: if (other.data > value) value = other.data;
+                            2'd2: if (other.data < value) value = other.data;
+                            default: value = value | other.data;
+                        endcase
+                    end
+                end
+
+                lead.data = value;
+                reduce_flit = lead;
+            end
+
+            // A contribution waits until every masked input holds its partner;
+            // then only the leader requests, carrying the combined value.
+            reduce_hold = reduce_member & ~(reduce_ready ? 5'(1 << reduce_leader) : 5'd0);
+        end
+
+        // One multicast fork is allocated at a time, in rotating input order, and
+        // its branch outputs serve only it once free, so forks cannot hold partial
+        // allocations against each other.
+        always_comb begin : multicast_select
+            int q;
+            multicast_owner = 3'd5;
+
+            for (int k = 0; k < 5; k++) begin
+                q = (int'(multicast_turn) + k) % 5;
+
+                if (multicast_owner == 3'd5 && input_multicast[q] && input_candidate_valid[q] &&
+                    !input_candidate_drop[q]) multicast_owner = 3'(q);
             end
         end
 
@@ -1009,8 +1253,8 @@ module noc_router #(
                 normal_waiting[o] = 1'b0;
 
                 for (int p = 0; p < 5; p++) begin
-                    if (input_candidate_valid[p] && !input_candidate_drop[p] &&
-                        !input_high[p] && 32'(input_route[p]) == o)
+                    if (input_candidate_valid[p] && !input_candidate_drop[p] && !reduce_hold[p] &&
+                        !input_high[p] && input_mask[p][o])
                         normal_waiting[o] = 1'b1;
                 end
 
@@ -1020,7 +1264,9 @@ module noc_router #(
                 end else if (!os.output_locked) begin
                     for (int p = 0; p < 5; p++) begin
                         if (input_candidate_valid[p] && !input_candidate_drop[p] &&
-                            32'(input_route[p]) == o) begin
+                            !reduce_hold[p] && input_mask[p][o] && (!input_multicast[p] ||
+                            32'(multicast_owner) == p) && (multicast_owner == 3'd5 ||
+                            !input_mask[multicast_owner][o] || 32'(multicast_owner) == p)) begin
 
                             if (input_high[p]) high_requests[o][p] = 1'b1;
                             else normal_requests[o][p] = 1'b1;
@@ -1064,11 +1310,41 @@ module noc_router #(
                 selected_owner[o] = 3'(p);
 
                 if (running && p < 5 && input_candidate_valid[p] &&
-                    !input_candidate_drop[p] && 32'(input_route[p]) == o &&
+                    !input_candidate_drop[p] && !reduce_hold[p] && input_mask[p][o] &&
                     (os.output_locked || os.pending || normal_valid[o] || high_valid[o])) begin
                     selected_valid[o] = 1'b1;
-                    selected_flit[o] = os.pending ? snapshot[o] : input_flit[p];
+                    selected_flit[o] = os.pending ? snapshot[o] :
+                        reduce_ready && 32'(p) == 32'(reduce_leader) ? reduce_flit : input_flit[p];
                 end
+            end
+        end
+
+        always_comb begin : fork_gate
+            /* verilator lint_off UNUSEDSIGNAL */
+            flit_t held_flit;
+            /* verilator lint_on UNUSEDSIGNAL */
+            int v;
+            int owner;
+            logic [4:0] granted;
+
+            for (int o = 0; o < 5; o++) begin
+                held_flit = pipe_data[o];
+                v = int'(held_flit.vc);
+                fork_room[o] = running && usable[o] && (!pipe_valid[o] || (v < V &&
+                    (FLOW_CONTROL == 32'(FLOW_CREDIT) ? credits[o*V+v] != 0 :
+                    i_out_ready[o] === 1'b1))) && !(pipe_valid[o] && held_flit.tail);
+            end
+
+            for (int o = 0; o < 5; o++) begin
+                owner = int'(selected_owner[o]);
+                granted = '0;
+
+                for (int k = 0; k < 5; k++)
+                    if (selected_valid[k] && selected_owner[k] == selected_owner[o] && fork_room[k])
+                        granted[k] = 1'b1;
+
+                fork_ok[o] = owner >= 5 || !input_multicast[owner] ||
+                    (input_mask[owner] & ~granted) == '0;
             end
         end
 
@@ -1119,7 +1395,7 @@ module noc_router #(
                     if (OUTPUT_PIPELINE == 1) begin
                         pipe_pop[o] = link_transfer[o];
                         pipe_push[o] = selected_valid[o] && (!pipe_valid[o] || pipe_pop[o]) &&
-                            !(pipe_valid[o] && stored.tail);
+                            !(pipe_valid[o] && stored.tail) && fork_ok[o];
                         switch_fire[o] = pipe_push[o];
                     end else switch_fire[o] = link_transfer[o];
 
@@ -1137,6 +1413,17 @@ module noc_router #(
 
                     if (switch_fire[o]) begin
                         queue_pop[int'(selected_owner[o])*V+int'(selected_vc[o])] = 1'b1;
+
+                        // The combined flit retires every partner contribution.
+                        if (reduce_ready && selected_owner[o] == reduce_leader &&
+                            !os.output_locked) begin
+                            for (int q = 0; q < 5; q++) begin
+                                if (reduce_member[q] && 32'(q) != 32'(reduce_leader)) begin
+                                    queue_pop[q*V+int'(input_candidate_vc[q])] = 1'b1;
+                                    input_accept[q] = 1'b1;
+                                end
+                            end
+                        end
 
                         if (!os.output_locked) begin
                             head_event[o] = 1'b1;
@@ -1356,7 +1643,8 @@ module noc_router #(
                 prior = port_state[o];
 
                 if (selected_valid[o] && !switch_fire[o] &&
-                    !prior.output_locked && !ps.pending) begin
+                    !prior.output_locked && !ps.pending &&
+                    !input_multicast[selected_owner[o]]) begin
                     ps.pending = 1'b1;
                     ps.pending_owner = selected_owner[o];
                     ps.pending_vc = selected_vc[o];
@@ -1376,7 +1664,8 @@ module noc_router #(
                         end else ps.high_budget = '0;
                     end
 
-                    if (OUTPUT_PIPELINE == 1 || !f.tail) begin
+                    if ((OUTPUT_PIPELINE == 1 || !f.tail) &&
+                        !input_multicast[selected_owner[o]]) begin
                         ps.output_locked = 1'b1;
                         ps.owner = selected_owner[o];
                         ps.output_vc = selected_vc[o];
@@ -1608,6 +1897,78 @@ module noc_router #(
         assign o_config_accepted = accepted_configuration;
         assign o_config_rejected = rejected_configuration;
         assign o_flushed = flushed_state;
+        wire [4:0] stuck_pulse;
+        wire multicast_fired = multicast_owner != 3'd5 &&
+            |(switch_fire & input_mask[multicast_owner]);
+
+        if (SUPPORT_MULTICAST == 1) begin : g_multicast_turn
+            dff #(.WIDTH(3), .ASYNC_RESET(ASYNC_RESET != 0)) u_turn (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb),
+                .i_enable(multicast_fired || flush),
+                .i_d(flush || multicast_owner >= 3'd4 ? 3'd0 : multicast_owner + 3'd1),
+                .o_q(multicast_turn)
+            );
+        end else begin : g_no_multicast_turn
+            assign multicast_turn = '0;
+        end
+
+        if (STUCK_LINK_CYCLES > 0) begin : g_stuck_link
+            wire [4:0] stuck_next;
+
+            for (genvar o = 0; o < 5; o++) begin : g_output
+                wire [SW-1:0] waited;
+                wire holding = OUTPUT_PIPELINE == 1 ? pipe_valid[o] : selected_valid[o];
+                // A head that cannot even reach the output (for example while a
+                // whole-packet credit reservation is unmet) is pending traffic too.
+                wire demand = |{input_candidate_valid[4] && !input_candidate_drop[4] &&
+                        input_mask[4][o], input_candidate_valid[3] &&
+                        !input_candidate_drop[3] && input_mask[3][o],
+                    input_candidate_valid[2] && !input_candidate_drop[2] && input_mask[2][o],
+                    input_candidate_valid[1] && !input_candidate_drop[1] && input_mask[1][o],
+                    input_candidate_valid[0] && !input_candidate_drop[0] && input_mask[0][o]};
+                wire waiting = running && usable[o] && (holding || demand) && !link_transfer[o];
+                wire unused_overflow;
+                wire unused_underflow;
+                wire unused_terminal;
+
+                counter #(
+                    .WIDTH(SW),
+                    .RESET_VALUE('0),
+                    .ASYNC_RESET(ASYNC_RESET != 0)
+                ) u_wait (
+                    .i_clk(i_clk),
+                    .i_rstb(i_rstb),
+                    .i_enable(1'b0),
+                    .i_clear(state_clear || !waiting),
+                    .i_load(waiting && 32'(waited) < STUCK_LINK_CYCLES),
+                    .i_direction(1'b0),
+                    .i_load_value(waited + 1'b1),
+                    .o_count(waited),
+                    .o_overflow(unused_overflow),
+                    .o_underflow(unused_underflow),
+                    .o_terminal(unused_terminal)
+                );
+
+                assign stuck_pulse[o] = waiting && 32'(waited) == STUCK_LINK_CYCLES - 1;
+                assign stuck_next[o] = !flush && !(i_error_clear === 1'b1) &&
+                    (link_stuck_state[o] || stuck_pulse[o]);
+            end
+
+            dff #(.WIDTH(10), .ASYNC_RESET(ASYNC_RESET != 0)) u_stuck (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb),
+                .i_enable(1'b1),
+                .i_d({stuck_pulse & ~link_stuck_state, stuck_next}),
+                .o_q({o_event_link_stuck, link_stuck_state})
+            );
+        end else begin : g_no_stuck_link
+            assign stuck_pulse = '0;
+            assign link_stuck_state = '0;
+            assign o_event_link_stuck = '0;
+        end
+
+        assign o_link_stuck = link_stuck_state;
 `ifdef MOSAIC_NOC_ROUTER_ASSERTIONS
         wire [5*FW-1:0] checked_output;
         wire [14:0] checked_owner;

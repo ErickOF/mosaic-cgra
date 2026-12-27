@@ -149,7 +149,10 @@ def main():
             raise ValueError('Python numerical model checks failed')
         expected_quality = characterize(DEFAULTS, exhaustive=True)
         serialized_quality = json.dumps(expected_quality, indent=2) + '\n'
-        if (TEST_DIR / 'default_characterization.json').read_text() != serialized_quality:
+        # The interpreter version is provenance, not numerical quality.
+        versioned = json.loads((TEST_DIR / 'default_characterization.json').read_text())
+        if ({k: v for k, v in versioned.items() if k != 'python'} !=
+                {k: v for k, v in json.loads(serialized_quality).items() if k != 'python'}):
             raise ValueError('Default characterization differs from the versioned artifact')
         quality_path = build / 'default_characterization.json'
         quality_path.write_text(serialized_quality)

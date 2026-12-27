@@ -43,6 +43,22 @@ class RegisterFileModel:
         self.words = [None] * config.depth
         self.raw = None
         self.write_counts = [0] * config.depth
+        # Synchronous-read organization: per-port (enable, address) captured at
+        # the last edge. None is the unknown power-up state of those flops.
+        self.captured = [None] * config.read_ports
+
+    def settling(self, ports):
+        """Organization 3: an enabled port whose (enable, address) differs
+        from the last captured pair still shows the previous capture."""
+        config = self.config
+        if config.organization != 3:
+            return [False] * config.read_ports
+        result = []
+        for r, address in enumerate(fields(ports['i_read_address'], config.address_width)):
+            enable = ports['i_read_enable'][-r-1]
+            current = address if enable == '1' else '0' * config.address_width
+            result.append(enable == '1' and self.captured[r] != ('1', current))
+        return result
 
     def step(self, ports):
         writes = legal_writes(self.config, ports)
@@ -54,11 +70,33 @@ class RegisterFileModel:
             if self.raw is not None:
                 self.raw[address] = data if counts[address] == 1 else None
             self.write_counts[address] += 1
+        if self.config.organization == 3:
+            for r, address in enumerate(fields(ports['i_read_address'], self.config.address_width)):
+                enable = ports['i_read_enable'][-r-1]
+                self.captured[r] = (enable, address if enable == '1' else '0' * self.config.address_width)
         return writes
+
+    def conflicts(self, ports):
+        """Banked organization: a later port reading another entry of a bank
+        already owned by a lower enabled legal port is a structural conflict."""
+        config = self.config
+        result, owners = [], {}
+        for r, address in enumerate(fields(ports['i_read_address'], config.address_width)):
+            legal = (ports['i_read_enable'][-r-1] == '1' and known(address)
+                     and int(address, 2) < config.depth)
+            conflict = False
+            if legal and config.organization == 1:
+                bank = int(address, 2) % config.banks
+                conflict = owners.setdefault(bank, int(address, 2)) != int(address, 2)
+            result.append(conflict)
+        if config.organization == 3:
+            return self.settling(ports)
+        return result
 
     def reads(self, ports):
         config = self.config
         expected = []
+        conflicts = self.conflicts(ports)
         for r, address in enumerate(fields(ports['i_read_address'], config.address_width)):
             enable = ports['i_read_enable'][-r-1]
             if enable == '0':
@@ -67,6 +105,9 @@ class RegisterFileModel:
                 expected.append('x' * config.width)
             elif int(address, 2) >= config.depth:
                 expected.append('0' * config.width)
+            elif conflicts[r]:
+                # A settling synchronous read shows the previous capture.
+                expected.append(None if config.organization == 3 else 'x' * config.width)
             else:
                 expected.append(self.words[int(address, 2)])
         return expected

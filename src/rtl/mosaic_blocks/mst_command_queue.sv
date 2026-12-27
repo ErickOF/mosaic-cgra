@@ -107,6 +107,7 @@ module mst_command_queue #(
     end
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH(2 * PTR),
         .PROTECTION(PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -120,6 +121,7 @@ module mst_command_queue #(
 
     for (genvar k = 0; k < DEPTH; k++) begin : g_directory
         banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
             .WIDTH(DIRECTORY),
             .PROTECTION(PROTECTION),
             .ASYNC_RESET(ASYNC_RESET)

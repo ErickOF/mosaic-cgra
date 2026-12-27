@@ -3,10 +3,10 @@
 from dataclasses import dataclass
 from pyuvm import uvm_sequence_item
 
-INPUTS = ('i_rstb', 'i_valid', 'i_data', 'i_ready')
+INPUTS = ('i_rstb', 'i_flush', 'i_valid', 'i_data', 'i_ready')
 OUTPUTS = ('o_ready', 'o_valid', 'o_data', 'o_full', 'o_empty',
-           'o_almost_full', 'o_almost_empty', 'o_occupancy')
-CONTROLS = ('i_rstb', 'i_valid', 'i_ready')
+           'o_almost_full', 'o_almost_empty', 'o_occupancy', 'o_error')
+CONTROLS = ('i_rstb', 'i_flush', 'i_valid', 'i_ready')
 
 
 class FifoItem(uvm_sequence_item):

@@ -144,6 +144,7 @@ module dma_engine_command_queue #(
     ) u_fifo (
         .i_clk(i_clk),
         .i_rstb(i_rstb),
+        .i_flush(1'b0),
         .i_valid(i_valid),
         .i_data(stored_input),
         .i_ready(i_ready || i_flush),
@@ -154,7 +155,8 @@ module dma_engine_command_queue #(
         .o_empty(unused_empty),
         .o_almost_full(unused_almost_full),
         .o_almost_empty(unused_almost_empty),
-        .o_occupancy(o_occupancy)
+        .o_occupancy(o_occupancy),
+        .o_error()
     );
 
     // Explicit reset variants keep all state in i_clk's reset domain. The ID

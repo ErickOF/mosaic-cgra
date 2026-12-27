@@ -5,6 +5,8 @@ module mst_body #(
     // Explicit enables override the legacy profile without coupling peer FUs.
     parameter ENABLE_LOAD = 1,
     parameter ENABLE_STORE = 1,
+    // 0 removes the lifetime and peak counters, which then read as zero.
+    parameter SUPPORT_PERFORMANCE_COUNTERS = 1,
     parameter TILE_ID = 0,
     parameter ADDR_WIDTH = 32,
     parameter SHELL_DATA_WIDTH = 128,
@@ -298,11 +300,12 @@ module mst_body #(
     localparam int ER = PARAMETERS_VALID ? ERROR_CODE_WIDTH : 1,
     localparam int TR = PARAMETERS_VALID ? TRACE_WIDTH : 1,
     localparam int IDW = (J) + (DG) + (O) + (K) + (PK) + (CI) + (V) + (AL) + (EP),
-    localparam int MOW = (3) + (3) + (LCI) + (SCI),
-    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A),
-    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1),
+    localparam int MOW = (3) + (3) + (LCI) + (SCI) + (2),
+    localparam int ENW = (SP) + (CH) + (RI) + (DG) + (1) + (BU) + (DG) + (A) + (A) + (A) + (A) +
+        (A),
+    localparam int FOW = (SZ) + (SZ) + (SZ) + (DT) + (1) + (1) + (1) + (1) + (1) + (3),
     localparam int EVW = (2) + (NE) + (J) + (DG) + (1) + (EI) + (1) + (J) + (DG),
-    localparam int CTW = (C) + (C) + (PR) + (TW) + (1),
+    localparam int CTW = (C) + (C) + (PR) + (TW) + (1) + (C) + (8),
     localparam int RGW = (1) + (DG) + (SP) + (A) + (A + 1) + (O) + (K) + (AL) + (1) + (1) + (1) +
         (1) + (1 << CH) + (NB),
     localparam int BUW = (1) + (DG) + (3) + (SP) + (RI) + (A) + (A + 1) + (O) + (K) + (PK) + (CI) +
@@ -510,6 +513,7 @@ module mst_body #(
     localparam int IDENTITY_BITS = $bits(identity_t);
 
     typedef struct packed {
+        logic [1:0] index_log2;
         logic [SCI-1:0] store_channel;
         logic [LCI-1:0] load_channel;
         logic [2:0] address_mode;
@@ -519,6 +523,8 @@ module mst_body #(
     localparam int MODE_BITS = $bits(mode_t);
 
     typedef struct packed {
+        logic [A-1:0] index_base;
+        logic [A-1:0] plane_stride;
         logic [A-1:0] outer_stride;
         logic [A-1:0] inner_stride;
         logic [A-1:0] base;
@@ -534,6 +540,8 @@ module mst_body #(
     localparam int ENDPOINT_BITS = $bits(endpoint_t);
 
     typedef struct packed {
+        logic [2:0] atomic_op;
+        logic byte_swap;
         logic eos;
         logic reverse;
         logic saturate;
@@ -561,6 +569,8 @@ module mst_body #(
     localparam int EVENTS_BITS = $bits(events_t);
 
     typedef struct packed {
+        logic [7:0] multicast_mask;
+        logic [C-1:0] plane_count;
         logic cancelable;
         logic [TW-1:0] timeout;
         logic [PR-1:0] priority_hint;
@@ -658,6 +668,46 @@ module mst_body #(
         logic [PK-1:0] package_id;
         logic [7:0] schema;
     } context_t;
+
+    // Context schema 2 is the current layout. Schema 1 is the layout before the
+    // 3D, indexed, byte-swap, atomic and multicast fields (mode.index_log2,
+    // endpoint plane_stride/index_base, format.byte_swap/atomic_op,
+    // control.plane_count/multicast_mask). Those
+    // fields sit at the top of their groups, so a schema 1 image upgrades by
+    // inserting zeros and keeps its old meaning.
+    localparam int CONTEXT_HEADER_BITS = CONTEXT_BITS - DESC;
+    localparam int LEGACY_MOW = MOW - 2;
+    localparam int LEGACY_ENW = ENW - 2 * A;
+    localparam int LEGACY_FOW = FOW - 4;
+    localparam int LEGACY_CTW = CTW - C - 8;
+    localparam int LEGACY_CONTEXT_BITS = CONTEXT_BITS - 2 - 4 * A - 4 - C - 8;
+    localparam int LEGACY_SOURCE = IDW + LEGACY_MOW;
+    localparam int LEGACY_DESTINATION = LEGACY_SOURCE + LEGACY_ENW;
+    localparam int LEGACY_FORMAT = LEGACY_DESTINATION + LEGACY_ENW;
+    localparam int LEGACY_EVENTS = LEGACY_FORMAT + LEGACY_FOW;
+    localparam int LEGACY_CONTROL = LEGACY_EVENTS + EVW;
+
+    function automatic logic [CONTEXT_BITS-1:0] upgrade_context(input logic [IM-1:0] image);
+        logic [IM-1:0] legacy;
+        legacy = image >> CONTEXT_HEADER_BITS;
+
+        if (image[7:0] != 8'd1) return image[0+:CONTEXT_BITS];
+
+        return {CTW'(legacy[LEGACY_CONTROL+:LEGACY_CTW]), legacy[LEGACY_EVENTS+:EVW],
+            FOW'(legacy[LEGACY_FORMAT+:LEGACY_FOW]),
+            ENW'(legacy[LEGACY_DESTINATION+:LEGACY_ENW]), ENW'(legacy[LEGACY_SOURCE+:LEGACY_ENW]),
+            MOW'(legacy[IDW+:LEGACY_MOW]), legacy[0+:IDW], image[0+:CONTEXT_HEADER_BITS]};
+    endfunction
+
+    // Tile stream outputs a command drives: its destination channel plus the
+    // multicast mask when SUPPORT_MULTICAST is set (validation keeps the mask
+    // inside NUM_STREAM_OUTPUTS).
+    function automatic logic [7:0] output_mask(input descriptor_t descriptor);
+        logic [7:0] mask;
+        mask = 8'd1 << descriptor.destination.channel;
+        if (SUPPORT_MULTICAST == 1) mask |= descriptor.control.multicast_mask;
+        return mask;
+    endfunction
 
     typedef struct packed {
         logic saturated;
@@ -759,10 +809,11 @@ module mst_body #(
     context_t context_next;
     context_t live_context;
     context_t validation_context;
-    assign live_context = o_body_context_image[0+:CONTEXT_BITS];
-    assign validation_context = o_body_validate_context_image[0+:CONTEXT_BITS];
+    assign live_context = upgrade_context(o_body_context_image);
+    assign validation_context = upgrade_context(o_body_validate_context_image);
     wire [ACTIVE-1:0] active_records [H];
     logic [ACTIVE-1:0] active_next [H];
+    logic [H-1:0] active_touch;
     wire [H-1:0] active_bad;
     wire [NR*RGW-1:0] regions;
     logic [NR*RGW-1:0] regions_next;
@@ -772,6 +823,7 @@ module mst_body #(
     wire [NB-1:0] buffer_bad;
     wire [ES-1:0] event_states [NE];
     logic [ES-1:0] event_next [NE];
+    logic [NE-1:0] event_touch;
     wire [NE-1:0] event_bad;
     management_response_t region_response;
     management_response_t region_response_next;
@@ -801,8 +853,12 @@ module mst_body #(
     descriptor_t automatic_descriptor;
     logic incoming_duplicate;
     wire [7:0] incoming_code;
-    wire [7:0] automatic_code;
+    wire [7:0] context_code;
     logic [7:0] admission_code;
+    logic staged_valid;
+    logic [7:0] staged_code;
+    wire staged_match;
+    wire admission_try;
     logic [HCI-1:0] incoming_channel;
     wire incoming_valid = candidate_auto || i_descriptor_valid === 1'b1;
     wire incoming_fire = incoming_valid && (candidate_auto ? automatic_ready : o_descriptor_ready);
@@ -854,6 +910,10 @@ module mst_body #(
     logic [DESC-1:0] worker_descriptor [H];
     wire [H-1:0] worker_done;
     wire [H-1:0] worker_stopping;
+    wire [H-1:0] worker_stopping_held;
+    logic [H-1:0] worker_cancelable;
+    logic [H-1:0] worker_cancel_own;
+    logic [H-1:0] worker_stopping_own;
     wire [H-1:0] worker_fatal;
     wire [7:0] worker_code [H];
     wire [BC-1:0] worker_bytes_read [H];
@@ -898,6 +958,65 @@ module mst_body #(
     wire [MY-1:0] memory_strobe [H];
     wire [AT-1:0] memory_tag [H];
     logic [H-1:0] response_valid;
+    // Gather/scatter index reads share each worker's memory-side read port.
+    wire [H-1:0] index_valid;
+    logic [H-1:0] index_ready;
+    wire [A-1:0] index_address [H];
+    wire [MSZ-1:0] index_size [H];
+    wire [H-1:0] index_pending;
+    logic [H-1:0] index_response_valid;
+    logic [MD-1:0] index_response_data [H];
+    logic [H-1:0] index_response_error;
+    // Spec 10.16.5 atomics: one MST-wide read-modify-write lock. The owner
+    // keeps it from its read until its write commits; the next owner is picked
+    // round robin after the current one.
+    wire [H-1:0] atomic_request;
+    wire [H-1:0] atomic_busy;
+    wire [H-1:0] atomic_grant;
+    logic atomic_owner_valid;
+    logic atomic_owner_used;
+    logic [HCI-1:0] atomic_owner;
+    logic atomic_next_valid;
+    logic atomic_next_used;
+    logic [HCI-1:0] atomic_next_owner;
+
+    for (genvar h = 0; h < H; h++) begin : g_atomic_grant
+        assign atomic_grant[h] = SUPPORT_ATOMICS == 1 && atomic_owner_valid &&
+            atomic_owner == HCI'(h);
+    end
+
+    always @* begin
+        atomic_next_valid = atomic_owner_valid;
+        atomic_next_used = atomic_owner_used || (atomic_owner_valid && atomic_busy[atomic_owner]);
+        atomic_next_owner = atomic_owner;
+
+        if (atomic_owner_valid && !atomic_busy[atomic_owner] &&
+            (atomic_owner_used || !atomic_request[atomic_owner])) begin
+            atomic_next_valid = 1'b0;
+            atomic_next_used = 1'b0;
+        end
+
+        if (!atomic_owner_valid) begin
+            for (int k = H; k >= 1; k--) begin
+                int h;
+                h = (int'(atomic_owner) + k) % H;
+
+                if (atomic_request[h]) begin
+                    atomic_next_valid = 1'b1;
+                    atomic_next_used = 1'b0;
+                    atomic_next_owner = HCI'(h);
+                end
+            end
+        end
+    end
+
+    dff #(.WIDTH(2 + HCI), .ASYNC_RESET(ASYNC_RESET)) u_atomic_owner (
+        .i_clk(i_clk),
+        .i_rstb(i_rstb),
+        .i_enable(SUPPORT_ATOMICS == 1),
+        .i_d({atomic_next_valid, atomic_next_used, atomic_next_owner}),
+        .o_q({atomic_owner_valid, atomic_owner_used, atomic_owner})
+    );
     wire [H-1:0] response_ready;
     logic [AT-1:0] response_tag [H];
     logic [IDW-1:0] response_identity [H];
@@ -958,15 +1077,18 @@ module mst_body #(
                 a.descriptor.identity === cancel_identity) cancel_found = 1'b1;
         end
 
-        admission_code = candidate_auto ? automatic_code : incoming_code;
+        admission_code = staged_code;
 
         if (incoming_duplicate && admission_code == 0) admission_code = MST_ERR_DUPLICATE;
     end
 
-    assign o_descriptor_ready = accepting &&!candidate_auto &&
+    // An external descriptor is validated in the cycle it first appears and admitted
+    // in a later cycle from that registered result. The result is reused only while
+    // every validator input it depends on is unchanged, so it equals a fresh check.
+    assign o_descriptor_ready = admission_try && staged_match &&
         (admission_code != 0 ?!rejection.valid || i_rejection_ready === 1'b1 :
             int'(incoming_channel) < H && queue_ready[incoming_channel]);
-    assign automatic_ready = accepting &&
+    assign automatic_ready = candidate_auto && staged_match &&
         (admission_code != 0 ?!rejection.valid || i_rejection_ready === 1'b1 :
             int'(incoming_channel) < H && queue_ready[incoming_channel]);
     assign o_descriptor_accepted = pulse_outputs[0];
@@ -1070,6 +1192,72 @@ module mst_body #(
         validation_descriptor.identity.epoch = control.epoch;
     end
 
+    // One validator serves external and automatic descriptors. While an automatic
+    // descriptor is pending no external descriptor can be admitted, so the
+    // registered pending flag picks which one is checked.
+    descriptor_t external_descriptor;
+    assign external_descriptor = control.automatic_pending ? automatic_descriptor :
+        {i_descriptor_control, i_descriptor_events, i_descriptor_format,
+            i_descriptor_destination, i_descriptor_source, i_descriptor_mode,
+                i_descriptor_identity};
+
+    logic [RGW-1:0] source_region;
+    logic [RGW-1:0] destination_region;
+    logic [BUW-1:0] source_buffer;
+    logic [BUW-1:0] destination_buffer;
+
+    always @* begin
+        source_region = '0;
+        destination_region = '0;
+        source_buffer = '0;
+        destination_buffer = '0;
+
+        for (int r = 0; r < NR; r++) begin
+            if (int'(external_descriptor.source.region_id) == r)
+                source_region = regions[r*RGW+:RGW];
+            if (int'(external_descriptor.destination.region_id) == r)
+                destination_region = regions[r*RGW+:RGW];
+        end
+
+        for (int b = 0; b < NB; b++) begin
+            if (int'(external_descriptor.source.buffer_id) == b)
+                source_buffer = buffers[b*BUW+:BUW];
+            if (int'(external_descriptor.destination.buffer_id) == b)
+                destination_buffer = buffers[b*BUW+:BUW];
+        end
+    end
+
+    // Everything the incoming validator reads for an external descriptor.
+    localparam int ADMISSION_BITS = DESC + O + K + PK + AL + CI + V + EP + NL + NS + NR +
+        2 * RGW + 2 * BUW;
+    wire [ADMISSION_BITS-1:0] admission_inputs = {
+        DESC'(external_descriptor), i_owner, i_kernel, PK'(context_snapshot.package_id),
+        AL'(context_snapshot.allocation), o_body_context_id, o_body_context_version,
+        control.epoch, NL'(context_snapshot.loads), NS'(context_snapshot.stores),
+        NR'(context_snapshot.regions), source_region, destination_region, source_buffer,
+        destination_buffer};
+    wire [ADMISSION_BITS-1:0] staged_inputs;
+    assign admission_try = accepting &&!candidate_auto && i_descriptor_valid === 1'b1;
+    assign staged_match = staged_valid && staged_inputs === admission_inputs;
+    wire stage_next = (admission_try &&!o_descriptor_ready) ||
+        (candidate_auto &&!automatic_ready);
+
+    dff #(.WIDTH(1), .ASYNC_RESET(ASYNC_RESET)) u_staged_valid (
+        .i_clk(i_clk),
+        .i_rstb(i_rstb),
+        .i_enable(1'b1),
+        .i_d(stage_next),
+        .o_q(staged_valid)
+    );
+
+    dff #(.WIDTH(8 + ADMISSION_BITS), .ASYNC_RESET(ASYNC_RESET)) u_staged (
+        .i_clk(i_clk),
+        .i_rstb(i_rstb),
+        .i_enable(stage_next),
+        .i_d({staged_match ? staged_code : incoming_code, admission_inputs}),
+        .o_q({staged_code, staged_inputs})
+    );
+
     mst_validate #(
         .TILE_ID(TILE_ID),
         .ADDR_WIDTH(ADDR_WIDTH),
@@ -1165,28 +1353,19 @@ module mst_body #(
         .INPUT_ELASTIC_MASK(INPUT_ELASTIC_MASK),
         .OUTPUT_ELASTIC_MASK(OUTPUT_ELASTIC_MASK)
     ) u_incoming_validation (
-        .i_enable(validating_context ? validation_context.automatic_command :
-            i_descriptor_valid === 1'b1),
+        .i_enable(control.automatic_pending || i_descriptor_valid === 1'b1),
             .i_dynamic(1'b0),
-        .i_descriptor(validating_context ? DESC'(validation_descriptor) :
-            {i_descriptor_control, i_descriptor_events, i_descriptor_format,
-                i_descriptor_destination, i_descriptor_source, i_descriptor_mode,
-                    i_descriptor_identity}),
+        .i_descriptor(DESC'(external_descriptor)),
         .i_owner(i_owner),
         .i_kernel(i_kernel),
-        .i_package(validating_context ? PK'(validation_context.package_id) :
-            PK'(context_snapshot.package_id)),
-        .i_allocation(validating_context ? AL'(validation_context.allocation) :
-            AL'(context_snapshot.allocation)),
-        .i_context(validating_context ? o_body_validate_context_id : o_body_context_id),
-        .i_version(validating_context ? o_body_validate_context_version : o_body_context_version),
+        .i_package(PK'(context_snapshot.package_id)),
+        .i_allocation(AL'(context_snapshot.allocation)),
+        .i_context(o_body_context_id),
+        .i_version(o_body_context_version),
         .i_epoch(control.epoch),
-        .i_load_mask(validating_context ? NL'(validation_context.loads) :
-            NL'(context_snapshot.loads)),
-        .i_store_mask(validating_context ? NS'(validation_context.stores) :
-            NS'(context_snapshot.stores)),
-        .i_region_mask(validating_context ? NR'(validation_context.regions) :
-            NR'(context_snapshot.regions)),
+        .i_load_mask(NL'(context_snapshot.loads)),
+        .i_store_mask(NS'(context_snapshot.stores)),
+        .i_region_mask(NR'(context_snapshot.regions)),
         .i_regions(regions),
         .i_buffers(buffers),
         .o_code(incoming_code),
@@ -1196,6 +1375,8 @@ module mst_body #(
         .o_destination_limit()
     );
 
+    // Context validation has its own checker, so the descriptor checker never waits
+    // on the shell handshake that selects between the two.
     mst_validate #(
         .TILE_ID(TILE_ID),
         .ADDR_WIDTH(ADDR_WIDTH),
@@ -1290,28 +1471,29 @@ module mst_body #(
         .DATA_METADATA_WIDTH(DATA_METADATA_WIDTH),
         .INPUT_ELASTIC_MASK(INPUT_ELASTIC_MASK),
         .OUTPUT_ELASTIC_MASK(OUTPUT_ELASTIC_MASK)
-    ) u_automatic_validation (
-        .i_enable(candidate_auto),
-        .i_dynamic(1'b0),
-        .i_descriptor(automatic_descriptor),
+    ) u_context_validation (
+        .i_enable(validation_context.automatic_command),
+            .i_dynamic(1'b0),
+        .i_descriptor(DESC'(validation_descriptor)),
         .i_owner(i_owner),
         .i_kernel(i_kernel),
-        .i_package(context_snapshot.package_id),
-        .i_allocation(context_snapshot.allocation),
-        .i_context(o_body_context_id),
-        .i_version(o_body_context_version),
+        .i_package(PK'(validation_context.package_id)),
+        .i_allocation(AL'(validation_context.allocation)),
+        .i_context(o_body_validate_context_id),
+        .i_version(o_body_validate_context_version),
         .i_epoch(control.epoch),
-        .i_load_mask(context_snapshot.loads),
-        .i_store_mask(context_snapshot.stores),
-        .i_region_mask(context_snapshot.regions),
+        .i_load_mask(NL'(validation_context.loads)),
+        .i_store_mask(NS'(validation_context.stores)),
+        .i_region_mask(NR'(validation_context.regions)),
         .i_regions(regions),
         .i_buffers(buffers),
-        .o_code(automatic_code),
+        .o_code(context_code),
         .o_source_low(),
         .o_source_limit(),
         .o_destination_low(),
         .o_destination_limit()
     );
+
 
     for (genvar h = 0; h < H; h++) begin : g_channel
         descriptor_t head;
@@ -1347,6 +1529,7 @@ module mst_body #(
         );
 
         mst_validate #(
+        .TRUST_STATIC(1),
         .TILE_ID(TILE_ID),
         .ADDR_WIDTH(ADDR_WIDTH),
         .SHELL_DATA_WIDTH(SHELL_DATA_WIDTH),
@@ -1497,21 +1680,41 @@ module mst_body #(
         assign head_event_satisfied[h] = head.events.start == 0 ||
             (head.events.start == 3 ? matched_events == head.events.mask : (|matched_events));
 
-        banked_scratchpad_state #(
-            .WIDTH(ACTIVE),
-            .PROTECTION(CONTROL_PROTECTION > COMMAND_PROTECTION ?
-                CONTROL_PROTECTION : COMMAND_PROTECTION),
-            .ASYNC_RESET(ASYNC_RESET)
-        ) u_active (
-            .i_clk(i_clk),
-            .i_reset_n(i_rstb),
-            .i_data(active_next[h]),
-            .o_data(active_records[h]),
-            .o_bad(active_bad[h])
-        );
+        // An active record changes only where the update above marks it, so without
+        // protection it is a plain register with that mark as enable. An unknown mark
+        // still loads, so unknown values are stored and detected as before.
+        if (CONTROL_PROTECTION == 0 && COMMAND_PROTECTION == 0) begin : g_active_plain
+            dff #(
+                .WIDTH(ACTIVE),
+                .ASYNC_RESET(ASYNC_RESET),
+                .HAS_ENABLE(1)
+            ) u_active (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb),
+                .i_enable(active_touch[h] !== 1'b0),
+                .i_d(active_next[h]),
+                .o_q(active_records[h])
+            );
+            assign active_bad[h] =!(^active_records[h] === 1'b0 || ^active_records[h] === 1'b1);
+        end else begin : g_active_protected
+            banked_scratchpad_state #(
+                .RESET_PAYLOAD(1),
+                .WIDTH(ACTIVE),
+                .PROTECTION(CONTROL_PROTECTION > COMMAND_PROTECTION ?
+                    CONTROL_PROTECTION : COMMAND_PROTECTION),
+                .ASYNC_RESET(ASYNC_RESET)
+            ) u_active (
+                .i_clk(i_clk),
+                .i_reset_n(i_rstb),
+                .i_data(active_next[h]),
+                .o_data(active_records[h]),
+                .o_bad(active_bad[h])
+            );
+        end
 
         if ((h < NL ? ENABLE_LOAD : ENABLE_STORE)) begin : g_worker
             mst_channel #(
+                .SHARE_ACTIVE_DESCRIPTOR(COMMAND_PROTECTION == 0),
                 .IS_LOAD(h < NL),
                 .TILE_ID(TILE_ID),
                 .ADDR_WIDTH(ADDR_WIDTH),
@@ -1613,6 +1816,7 @@ module mst_body #(
                 .i_cancel(worker_cancel[h]),
                 .i_flush(flushing_request),
                 .i_copy_worker(copy_worker[h]),
+                .i_active_descriptor(DESC'(active.descriptor)),
                 .i_descriptor(worker_descriptor[h]),
                 .i_source_valid(source_valid[h]),
                 .o_source_ready(source_ready[h]),
@@ -1649,8 +1853,20 @@ module mst_body #(
                 .i_response_data(response_data[h]),
                 .i_response_error(response_error[h]),
                 .i_response_committed(response_committed[h]),
+                .o_index_valid(index_valid[h]),
+                .i_index_ready(index_ready[h]),
+                .o_index_address(index_address[h]),
+                .o_index_size(index_size[h]),
+                .o_index_pending(index_pending[h]),
+                .i_index_response_valid(index_response_valid[h]),
+                .i_index_response_data(index_response_data[h]),
+                .i_index_response_error(index_response_error[h]),
+                .o_atomic_request(atomic_request[h]),
+                .i_atomic_grant(atomic_grant[h]),
+                .o_atomic_busy(atomic_busy[h]),
                 .o_done(worker_done[h]),
                 .o_stopping(worker_stopping[h]),
+                .o_stopping_held(worker_stopping_held[h]),
                 .o_fatal(worker_fatal[h]),
                 .o_code(worker_code[h]),
                 .o_bytes_read(worker_bytes_read[h]),
@@ -1683,8 +1899,15 @@ module mst_body #(
             assign memory_strobe[h] = '0;
             assign memory_tag[h] = '0;
             assign response_ready[h] = '0;
+            assign index_valid[h] = '0;
+            assign index_address[h] = '0;
+            assign index_size[h] = '0;
+            assign index_pending[h] = '0;
+            assign atomic_request[h] = '0;
+            assign atomic_busy[h] = '0;
             assign worker_done[h] = '0;
             assign worker_stopping[h] = '0;
+            assign worker_stopping_held[h] = '0;
             assign worker_fatal[h] = '0;
             assign worker_code[h] = '0;
             assign worker_bytes_read[h] = '0;
@@ -1749,7 +1972,9 @@ module mst_body #(
                         if (!memory_destination(d.mode.transfer) &&
 !memory_destination(a.descriptor.mode.transfer) &&
                             d.destination.space == a.descriptor.destination.space &&
-                            d.destination.channel == a.descriptor.destination.channel) resources =
+                            (d.destination.channel == a.descriptor.destination.channel ||
+                            (d.destination.space == MST_SPACE_TILE_STREAM &&
+                            (output_mask(d) & output_mask(a.descriptor)) != 0))) resources =
                                 1'b0;
                     end
                 end
@@ -1944,9 +2169,10 @@ module mst_body #(
         for (genvar h = 0; h < H; h++) begin : g_read_request
             active_t a;
             assign a = active_records[h];
-            assign read_requests[h] = run && i_isolate === 1'b0 && h < NL &&
-                a.live && a.launched && memory_valid[h] &&
-                a.descriptor.source.channel == CH'(port_index);
+            assign read_requests[h] = run && i_isolate === 1'b0 && a.live && a.launched &&
+                ((h < NL && memory_valid[h] && a.descriptor.source.channel == CH'(port_index)) ||
+                (index_valid[h] && (h < NL ? a.descriptor.source.channel :
+                    a.descriptor.destination.channel) == CH'(port_index)));
         end
 
         round_robin_arbiter #(.NUM_REQUESTERS(H), .ASYNC_RESET(ASYNC_RESET)) u_read_arbiter (
@@ -1972,21 +2198,29 @@ module mst_body #(
 
         active_t read_selected;
         assign read_selected = active_records[read_grant[port_index]];
+        wire read_index = index_valid[read_grant[port_index]];
+        wire read_store = int'(read_grant[port_index]) >= NL;
         assign o_scratchpad_read_valid[port_index] = read_grant_valid[port_index];
         assign o_scratchpad_read_address[port_index*A+:A] =
-            read_grant_valid[port_index] ? memory_address[read_grant[port_index]] : {A{1'b0}};
+            !read_grant_valid[port_index] ? {A{1'b0}} :
+            read_index ? index_address[read_grant[port_index]] :
+                memory_address[read_grant[port_index]];
         assign o_scratchpad_read_size_log2[port_index*MSZ+:MSZ] =
-            read_grant_valid[port_index] ? memory_size[read_grant[port_index]] : {MSZ{1'b0}};
+            !read_grant_valid[port_index] ? {MSZ{1'b0}} :
+            read_index ? index_size[read_grant[port_index]] : memory_size[read_grant[port_index]];
         assign o_scratchpad_read_tag[port_index*MT+:MT] =
             read_grant_valid[port_index] ? {read_grant[port_index],
-                memory_tag[read_grant[port_index]]} : {MT{1'b0}};
+                read_index ? {AT{1'b0}} : memory_tag[read_grant[port_index]]} : {MT{1'b0}};
         assign o_scratchpad_read_identity[port_index*IDW+:IDW] =
             read_grant_valid[port_index] ? read_selected.descriptor.identity : {IDW{1'b0}};
         assign o_scratchpad_read_region_id[port_index*RI+:RI] =
-            read_grant_valid[port_index] ? read_selected.descriptor.source.region_id : {RI{1'b0}};
+            !read_grant_valid[port_index] ? {RI{1'b0}} :
+            read_store ? read_selected.descriptor.destination.region_id :
+                read_selected.descriptor.source.region_id;
         assign o_scratchpad_read_generation[port_index*DG+:DG] =
-            read_grant_valid[port_index] ? read_selected.descriptor.source.region_generation :
-                {DG{1'b0}};
+            !read_grant_valid[port_index] ? {DG{1'b0}} :
+            read_store ? read_selected.descriptor.destination.region_generation :
+                read_selected.descriptor.source.region_generation;
         assign o_scratchpad_read_priority[port_index*PR+:PR] =
             read_grant_valid[port_index] ? read_selected.descriptor.control.priority_hint :
                 {PR{1'b0}};
@@ -2055,6 +2289,9 @@ module mst_body #(
         memory_ready = '0;
         response_valid = '0;
         response_error = '0;
+        index_ready = '0;
+        index_response_valid = '0;
+        index_response_error = '0;
         response_route_error = |memory_arbiter_bad;
 
         for (int h = 0; h < H; h++) begin
@@ -2062,10 +2299,13 @@ module mst_body #(
             response_identity[h] = '0;
             response_data[h] = '0;
             response_committed[h] = '0;
+            index_response_data[h] = '0;
         end
 
         for (int p = 0; p < NM; p++) begin
-            if (read_grant_valid[p]) memory_ready[read_grant[p]] =
+            if (read_grant_valid[p] && index_valid[read_grant[p]])
+                index_ready[read_grant[p]] = i_scratchpad_read_ready[p] === 1'b1;
+            else if (read_grant_valid[p]) memory_ready[read_grant[p]] =
                 i_scratchpad_read_ready[p] === 1'b1;
 
             if (write_grant_valid[p]) memory_ready[write_grant[p]] =
@@ -2081,7 +2321,19 @@ module mst_body #(
 
                 if (h < H) a = active_records[h];
 
-                if (!(^tag === 1'b0 || ^tag === 1'b1) ||!(h < NL) ||!a.live ||!a.launched ||
+                if (!(^tag === 1'b0 || ^tag === 1'b1) || !(h < H))
+                    response_route_error = 1'b1;
+                else if (index_pending[h]) begin
+                    if (!a.live || !a.launched || index_response_valid[h] ||
+                        (h < NL ? a.descriptor.source.channel :
+                            a.descriptor.destination.channel) != CH'(p))
+                        response_route_error = 1'b1;
+                    else begin
+                        index_response_valid[h] = 1'b1;
+                        index_response_error[h] = i_scratchpad_read_response_error[p];
+                        index_response_data[h] = i_scratchpad_read_response_data[p*MD+:MD];
+                    end
+                end else if (!(h < NL) ||!a.live ||!a.launched ||
                     a.descriptor.source.channel != CH'(p) || response_valid[h])
                     response_route_error = 1'b1;
                 else begin
@@ -2197,10 +2449,25 @@ module mst_body #(
 
                     if (a.descriptor.destination.space == MST_SPACE_TILE_STREAM && destination < NO)
                         begin
-                        body_output_valid[destination] = sink_valid[h];
-                        sink_ready[h] = o_body_data_out_ready[destination];
-                        body_output_data[destination*D+:D] = sink_data[h];
-                        body_output_metadata[destination*M+:M] = sink_metadata[h];
+                        logic [7:0] targets;
+                        logic all_ready;
+                        // Spec 9.15 memory-stream multicast: every selected
+                        // output takes the same beat in the same cycle.
+                        targets = output_mask(a.descriptor);
+                        all_ready = 1'b1;
+
+                        for (int k = 0; k < NO; k++)
+                            if (targets[k]) all_ready &= o_body_data_out_ready[k];
+
+                        for (int k = 0; k < NO; k++) begin
+                            if (targets[k]) begin
+                                body_output_valid[k] = sink_valid[h] && all_ready;
+                                body_output_data[k*D+:D] = sink_data[h];
+                                body_output_metadata[k*M+:M] = sink_metadata[h];
+                            end
+                        end
+
+                        sink_ready[h] = all_ready;
                         external_output = i_external_output_metadata[destination*M+:STREAM_BITS];
                         sink_commit[h] = i_external_output_fire[destination] &&
                             external_output.identity === a.descriptor.identity;
@@ -2219,6 +2486,22 @@ module mst_body #(
         end
     end
 
+    // Each side of a local copy cancels the other one. The cancel is built from
+    // what each side decides on its own, never from its peer's o_stopping, which
+    // already contains it and would close a combinational loop.
+    always @* begin
+        for (int h = 0; h < H; h++) begin
+            active_t a;
+            a = active_records[h];
+            worker_cancelable[h] = a.live && a.launched &&!a.reported;
+            worker_cancel_own[h] = worker_cancelable[h] && (a.canceled || control.flushing ||
+                flushing_request || (cancel_fire && a.descriptor.control.cancelable &&
+                    a.descriptor.identity === cancel_identity));
+            worker_stopping_own[h] = worker_stopping_held[h] || flushing_request ||
+                worker_cancel_own[h];
+        end
+    end
+
     // Dispatch uses immutable queue heads. Keep handshake outputs separate from
     // next-state updates so downstream ready paths cannot create delta cycles.
     always @* begin
@@ -2230,19 +2513,23 @@ module mst_body #(
 
         for (int h = 0; h < H; h++) begin
             active_t a;
+            int peer;
+            logic linked;
             a = active_records[h];
+            peer = 0;
+            linked = 1'b0;
             worker_descriptor[h] = queue_data[h];
 
             if (a.live && a.launched) begin
                 active_t parent;
                 parent = active_records[a.parent];
                 copy_worker[h] = a.worker;
-                worker_cancel[h] =!a.reported && (a.canceled || control.flushing ||
-                    flushing_request || (cancel_fire && a.descriptor.control.cancelable &&
-                        a.descriptor.identity === cancel_identity) ||
-                    (a.worker && worker_stopping[a.parent]) ||
-                    (!a.worker && a.descriptor.mode.transfer == MST_LOCAL_COPY &&
-                        worker_stopping[NL+int'(a.descriptor.mode.store_channel)]));
+                peer = a.worker ? int'(a.parent) : NL + int'(a.descriptor.mode.store_channel);
+                linked = a.worker || a.descriptor.mode.transfer == MST_LOCAL_COPY;
+                // A peer that this side stops stops this side in the same cycle.
+                worker_cancel[h] = worker_cancel_own[h] || (linked && worker_cancelable[h] &&
+                    (worker_stopping_own[peer] ||
+                        (worker_cancelable[peer] && worker_stopping_own[h])));
                 worker_release[h] =!a.fatal &&!worker_fatal[h] &&
                     (a.worker ? parent.reported && parent.completion_consumed &&
                         parent.event_consumed : a.reported && a.completion_consumed &&
@@ -2289,8 +2576,10 @@ module mst_body #(
         control_next.flush_completed = 1'b0;
 
         for (int h = 0; h < H; h++) active_next[h] = active_records[h];
+        active_touch = '0;
 
         for (int e = 0; e < NE; e++) event_next[e] = event_states[e];
+        event_touch = '0;
 
         if (region_response.valid && i_region_response_ready === 1'b1)
             region_response_next.valid = 1'b0;
@@ -2309,10 +2598,11 @@ module mst_body #(
             validation_next.version = o_body_validate_context_version;
             validation_next.legal = ((^o_body_validate_context_image === 1'b0 ||
                 ^o_body_validate_context_image === 1'b1)) &&
-                validation_context.schema == 1 && validation_context.loads != 0 &&
-                validation_context.stores != 0 &&
-                (!validation_context.automatic_command || incoming_code == MST_OK) &&
-                (o_body_validate_context_image >> CONTEXT_BITS) == 0;
+                (validation_context.schema == 1 || validation_context.schema == 2) &&
+                validation_context.loads != 0 && validation_context.stores != 0 &&
+                (!validation_context.automatic_command || context_code == MST_OK) &&
+                (o_body_validate_context_image >> (validation_context.schema == 1 ?
+                    LEGACY_CONTEXT_BITS : CONTEXT_BITS)) == 0;
             validation_next.code = validation_next.legal ? MST_OK : MST_ERR_CONTEXT;
         end
 
@@ -2328,7 +2618,7 @@ module mst_body #(
                 control_next.code = MST_ERR_GENERATION;
             end else control_next.epoch = control.epoch + 1'b1;
 
-            for (int e = 0; e < NE; e++) event_next[e] = '0;
+            for (int e = 0; e < NE; e++) begin event_next[e] = '0; event_touch[e] = 1'b1; end
         end
 
         if (i_session_end === 1'b1 || i_drain === 1'b1 ||
@@ -2352,7 +2642,7 @@ module mst_body #(
                 control_next.code = MST_ERR_GENERATION;
             end else control_next.epoch = control.epoch + 1'b1;
 
-            for (int e = 0; e < NE; e++) event_next[e] = '0;
+            for (int e = 0; e < NE; e++) begin event_next[e] = '0; event_touch[e] = 1'b1; end
         end
 
         if (control.launched && control.closing &&!control.automatic_pending && quiescent)
@@ -2375,7 +2665,8 @@ module mst_body #(
             old = regions[i_region_index*RGW+:RGW];
             legal = ((^{i_region_index, i_region_record} === 1'b0 || ^{i_region_index,
                 i_region_record} === 1'b1)) &&
-                int'(i_region_index) < NR && r.space == MST_SPACE_SCRATCHPAD &&
+                int'(i_region_index) < NR && (r.space == MST_SPACE_SCRATCHPAD ||
+                (SUPPORT_DIRECT_MEMORY_PROXY == 1 && r.space == MST_SPACE_MEMORY_PROXY)) &&
                 r.base < r.limit && r.limit <= ((A + 1)'(1) << A) &&
                 r.base % MY == 0 && r.limit % MY == 0 && r.owner == i_owner &&
                 (!old.valid || r.generation > old.generation);
@@ -2463,6 +2754,7 @@ module mst_body #(
                     state.target = 1'b0;
                     state.value = ev;
                     event_next[ev.id] = state;
+                    event_touch[ev.id] = 1'b1;
                 end else pulses[4] = 1'b1;
             end
         end
@@ -2484,6 +2776,7 @@ module mst_body #(
             a.launched = worker_launch[start_channel];
             a.claimed = a.launched;
             active_next[start_channel] = a;
+            active_touch[start_channel] = 1'b1;
             control_next.completion_reservations = control_next.completion_reservations + 1'b1;
 
             if (d.events.completion_enable)
@@ -2494,6 +2787,7 @@ module mst_body #(
                 child = a;
                 child.worker = 1'b1;
                 active_next[NL+int'(d.mode.store_channel)] = child;
+                active_touch[NL+int'(d.mode.store_channel)] = 1'b1;
             end
 
             if (!a.canceled && d.events.start != 0) begin
@@ -2507,6 +2801,7 @@ module mst_body #(
                         state = event_next[e];
                         state.valid = 1'b0;
                         event_next[e] = state;
+                        event_touch[e] = 1'b1;
                         consumed = 1'b1;
                     end
                 end
@@ -2535,6 +2830,7 @@ module mst_body #(
                 state.target_command = d.events.chain_command;
                 state.target_generation = d.events.chain_generation;
                 event_next[d.events.completion_id] = state;
+                event_touch[d.events.completion_id] = 1'b1;
             end
         end
 
@@ -2567,6 +2863,7 @@ module mst_body #(
                     a.completion_consumed && a.event_consumed)) a = '0;
 
                 active_next[h] = a;
+                active_touch[h] = 1'b1;
             end
         end
 
@@ -2578,6 +2875,7 @@ module mst_body #(
             if (a.code == 0) a.code = terminal_record.code;
 
             active_next[terminal_channel] = a;
+            active_touch[terminal_channel] = 1'b1;
             control_next.completion_reservations = control_next.completion_reservations - 1'b1;
 
             if (a.descriptor.events.completion_enable)
@@ -2605,6 +2903,7 @@ module mst_body #(
 
                 a.claimed = 1'b0;
                 active_next[terminal_channel] = a;
+                active_touch[terminal_channel] = 1'b1;
             end
 
             if (a.descriptor.events.completion_enable) begin
@@ -2620,6 +2919,7 @@ module mst_body #(
                 end
 
                 event_next[a.descriptor.events.completion_id] = state;
+                event_touch[a.descriptor.events.completion_id] = 1'b1;
 
                 if (terminal_event_record.sequence_id == 0) begin
                     control_next.fatal = 1'b1;
@@ -2668,6 +2968,15 @@ module mst_body #(
         increments[15*32+:32] = 32'(o_body_resume);
         increments[18*32+:32] = 32'((|i_scratchpad_conflict) === 1'b1 &&
             ((|o_scratchpad_read_valid) || (|o_scratchpad_write_valid)));
+        // Spec 6.11.2 DMA events: accepted DMA ingress and egress beats.
+        for (int k = 0; k < NDI; k++)
+            increments[19*32+:32] = increments[19*32+:32] +
+                32'(i_dma_in_valid[k] === 1'b1 && dma_input_ready[k]);
+
+        for (int k = 0; k < NDO; k++)
+            increments[20*32+:32] = increments[20*32+:32] +
+                32'(dma_output_valid[k] && i_dma_out_ready[k] === 1'b1);
+
         occupancies[H*32+:32] = completion_count;
         occupancies[(H+1)*32+:32] = terminal_event_count;
 
@@ -2696,20 +3005,26 @@ module mst_body #(
         end
     end
 
-    banked_scratchpad_counters #(
-        .COUNT(COUNTERS),
-        .PEAKS(H + 3),
-        .ASYNC_RESET(ASYNC_RESET)
-    ) u_counters (
-        .i_clk(i_clk),
-        .i_reset_n(i_rstb),
-        .i_increments(increments),
-        .i_occupancy(occupancies),
-        .o_counts(counters),
-        .o_peaks(peaks)
-    );
+    if (SUPPORT_PERFORMANCE_COUNTERS != 0) begin : g_performance_counters
+        banked_scratchpad_counters #(
+            .COUNT(COUNTERS),
+            .PEAKS(H + 3),
+            .ASYNC_RESET(ASYNC_RESET)
+        ) u_counters (
+            .i_clk(i_clk),
+            .i_reset_n(i_rstb),
+            .i_increments(increments),
+            .i_occupancy(occupancies),
+            .o_counts(counters),
+            .o_peaks(peaks)
+        );
+    end else begin : g_no_performance_counters
+        assign counters = '0;
+        assign peaks = '0;
+    end
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(mst_body_control_t)),
         .PROTECTION(CONTROL_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -2722,6 +3037,7 @@ module mst_body #(
     );
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(context_t)),
         .PROTECTION(COMMAND_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -2734,6 +3050,7 @@ module mst_body #(
     );
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(management_response_t)),
         .PROTECTION(CONTROL_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -2746,6 +3063,7 @@ module mst_body #(
     );
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(management_response_t)),
         .PROTECTION(CONTROL_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -2758,6 +3076,7 @@ module mst_body #(
     );
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(rejection_t)),
         .PROTECTION(CONTROL_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -2770,6 +3089,7 @@ module mst_body #(
     );
 
     banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
         .WIDTH($bits(validation_t)),
         .PROTECTION(CONTROL_PROTECTION),
         .ASYNC_RESET(ASYNC_RESET)
@@ -2783,6 +3103,7 @@ module mst_body #(
 
     for (genvar n = 0; n < NR; n++) begin : g_region
         banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
             .WIDTH(RGW),
             .PROTECTION(CONTROL_PROTECTION),
             .ASYNC_RESET(ASYNC_RESET)
@@ -2797,6 +3118,8 @@ module mst_body #(
 
     for (genvar n = 0; n < NB; n++) begin : g_buffer
         banked_scratchpad_state #(
+        .RESET_PAYLOAD(1),
+            .LOAD_ON_CHANGE(1),
             .WIDTH(BUW),
             .PROTECTION(CONTROL_PROTECTION),
             .ASYNC_RESET(ASYNC_RESET)
@@ -2810,16 +3133,33 @@ module mst_body #(
     end
 
     for (genvar n = 0; n < NE; n++) begin : g_event
-        banked_scratchpad_state #(
-            .WIDTH(ES),
-            .PROTECTION(CONTROL_PROTECTION),
-            .ASYNC_RESET(ASYNC_RESET)
-        ) u_state (
-            .i_clk(i_clk),
-            .i_reset_n(i_rstb),
-            .i_data(event_next[n]),
-            .o_data(event_states[n]), .o_bad(event_bad[n])
-        );
+        // Same as the active records: an event state changes only where it is marked.
+        if (CONTROL_PROTECTION == 0) begin : g_plain
+            dff #(
+                .WIDTH(ES),
+                .ASYNC_RESET(ASYNC_RESET),
+                .HAS_ENABLE(1)
+            ) u_state (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb),
+                .i_enable(event_touch[n] !== 1'b0),
+                .i_d(event_next[n]),
+                .o_q(event_states[n])
+            );
+            assign event_bad[n] =!(^event_states[n] === 1'b0 || ^event_states[n] === 1'b1);
+        end else begin : g_protected
+            banked_scratchpad_state #(
+                .RESET_PAYLOAD(1),
+                .WIDTH(ES),
+                .PROTECTION(CONTROL_PROTECTION),
+                .ASYNC_RESET(ASYNC_RESET)
+            ) u_state (
+                .i_clk(i_clk),
+                .i_reset_n(i_rstb),
+                .i_data(event_next[n]),
+                .o_data(event_states[n]), .o_bad(event_bad[n])
+            );
+        end
     end
 
     dff #(.WIDTH(6), .ASYNC_RESET(ASYNC_RESET)) u_pulses (

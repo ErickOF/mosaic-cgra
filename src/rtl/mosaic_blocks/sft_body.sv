@@ -16,7 +16,15 @@ module sft_body #(
     parameter POLY_COEFFICIENT_WIDTH = 18,
     parameter POLY_MAX_DEGREE = 4,
     parameter POLY_BANKS = 4,
-    parameter POLY_EVALUATION_ARCH = 0,
+    parameter POLY_EVALUATION_ARCH = 1,
+    parameter RECIP_EVALUATION_ARCH = 1,
+    // 1: native FU contexts without local state stream one request per clock.
+    parameter STREAM_ISSUE = 1,
+    // Requests the native FU may hold beyond the request queue when streaming.
+    parameter STREAM_DEPTH = 8,
+    // 1: streamed native requests skip the request queue and issue on FU accept.
+    // It has no effect without STREAM_ISSUE.
+    parameter STREAM_DIRECT = 1,
     parameter RECIP_INTERNAL_WIDTH = 24,
     parameter RECIP_INTERNAL_FRAC_BITS = 20,
     parameter RECIP_SEED_ADDRESS_WIDTH = 6,
@@ -53,6 +61,8 @@ module sft_body #(
     parameter MAX_INFLIGHT = 8,
     parameter BYPASS_PROFILE = 1,
     parameter SYNC_PROFILE = 2,
+    parameter RDU_TOTAL_DELAY_ENTRIES = 8,
+    parameter logic [15:0] RDU_ALLOCATION = 16'd0,
     parameter SUPPORT_SPATIAL_TEMPORAL = 1,
     parameter SUPPORT_INTERPOLATION = 1,
     parameter SUPPORT_SATURATION = 1,
@@ -60,7 +70,14 @@ module sft_body #(
     parameter SUPPORT_LOCAL_CHAINING = 1,
     parameter SUPPORT_FP16 = 0,
     parameter SUPPORT_BF16 = 0,
+    parameter SUPPORT_TRIG = 0,
+    // Bit k enables native function 10+k: LOG, ERF, ATAN2, SIGMOID, TANH.
+    parameter SUPPORT_FUNCTIONS = 0,
+    // Operation 15: fused softmax primitives on sft_softmax_unit (opcode = mode).
+    parameter SUPPORT_SOFTMAX = 0,
     parameter REQUIRE_CANONICAL_FORMAT = 1,
+    parameter RESULT_ANNOTATIONS = 1,
+    parameter SUPPORT_PERFORMANCE_COUNTERS = 1,
     parameter TABLE_PROTECTION = 0,
     parameter COEFFICIENT_PROTECTION = 0,
     parameter CONTROL_PROTECTION = 0,
@@ -224,6 +241,9 @@ module sft_body #(
         logic [7:0] degree;
         logic [7:0] shift;
         logic [31:0] model;
+        logic [1:0] input_float;
+        logic [1:0] output_float;
+        logic [1:0] trig;
         logic [63:0] immediate;
         logic [31:0] x_min;
         logic [31:0] x_max;
@@ -237,6 +257,7 @@ module sft_body #(
         logic dynamic_phase;
         logic monitor;
         logic select_condition;
+        logic [15:0] delays;
     } context_t;
 
     function automatic context_t decode(input logic [IM-1:0] image);
@@ -274,6 +295,9 @@ module sft_body #(
         c.degree = image[136+:8];
         c.shift = image[144+:8];
         c.model = image[152+:32];
+        c.input_float = image[184+:2];
+        c.output_float = image[186+:2];
+        c.trig = image[188+:2];
         c.immediate = image[192+:64];
         c.x_min = image[256+:32];
         c.x_max = image[288+:32];
@@ -287,6 +311,7 @@ module sft_body #(
         c.dynamic_phase = image[413];
         c.monitor = image[414];
         c.select_condition = image[415];
+        c.delays = image[416+:16];
         return c;
     endfunction
 
@@ -297,11 +322,45 @@ module sft_body #(
             (BYPASS_PROFILE == 2 && source == SFT_PREVIOUS)));
     endfunction
 
+    // Spec 7.8.1 conversion codes: 0 fixed point, 1 FP16, 2 BF16.
+    function automatic logic float_legal(input logic [1:0] code);
+        return code == 0 || code == 1 && SUPPORT_FP16 == 1 || code == 2 && SUPPORT_BF16 == 1;
+    endfunction
+
+    // Spec 8.10.1 RDU entries per operand input: explicit split or equal split.
+    function automatic int capacity(input int channel);
+        return SYNC_PROFILE != 1 ? 0 : RDU_ALLOCATION != 16'd0 ?
+            int'((RDU_ALLOCATION >> (8 * channel)) & 16'hff) :
+            RDU_TOTAL_DELAY_ENTRIES / 2 + int'(channel < RDU_TOTAL_DELAY_ENTRIES % 2);
+    endfunction
+
+    function automatic logic delays_legal(input logic [15:0] delays);
+        return int'(delays[7:0]) <= capacity(0) && int'(delays[15:8]) <= capacity(1);
+    endfunction
+
+    // Elementary-function operations 10..14 (sft_function_unit) and softmax 15
+    // (sft_softmax_unit): signed fixed-point operands, no float conversion, LOG selects its
+    // base with opcode 0..2, softmax its mode (EXPSUB, EXPSUM, NORM, CLEAR) with opcode 0..3.
+    function automatic logic function_operation_legal(input context_t c);
+        if (c.operation == 15)
+            return SUPPORT_SOFTMAX != 0 && c.signed_data && c.opcode <= 3;
+
+        return SUPPORT_FUNCTIONS != 0 && c.operation >= 10 && c.operation <= 14 &&
+            ((SUPPORT_FUNCTIONS >> (c.operation - 10)) & 1) == 1 && c.signed_data &&
+            c.opcode <= (c.operation == 10 ? 2 : 0);
+    endfunction
+
     function automatic logic legal(input logic [IM-1:0] image, input logic [CI-1:0] context_id);
         context_t c;
         c = decode(image);
-        return ((^image === 1'b0 || ^image === 1'b1)) && image[7:0] == 1 && image[191:184] == 0 &&
-            image[511:416] == 0 && (image >> IMAGE_BITS) == 0 && c.operation <= 9 &&
+        return ((^image === 1'b0 || ^image === 1'b1)) && image[7:0] == 1 && image[191:190] == 0 &&
+            float_legal(c.input_float) && float_legal(c.output_float) &&
+            (c.input_float == 0 || c.operation >= SFT_POLYNOMIAL && c.operation <= SFT_EXP &&
+                c.signed_data) &&
+            (c.output_float == 0 || c.operation >= SFT_LUT && c.operation <= SFT_EXP) &&
+            (c.trig == 0 || SUPPORT_TRIG == 1 && c.trig <= 2 && c.operation == SFT_POLYNOMIAL) &&
+            image[511:432] == 0 && delays_legal(c.delays) && (image >> IMAGE_BITS) == 0 &&
+            (c.operation <= 9 || function_operation_legal(c)) &&
             c.datatype <= 2 && (c.datatype != 0 || c.signed_data) &&
             (c.datatype != 1 ||!c.signed_data) && c.predicate_mode <= 2 &&
             (!c.false_token || SUPPORT_PREDICATED_TOKEN == 1) &&
@@ -356,13 +415,12 @@ module sft_body #(
         logic [V-1:0] version;
         logic [31:0] header_witness;
         engine_phase_t phase;
-        logic [NI*D-1:0] inputs;
-        logic [M-1:0] metadata;
-        logic predicate;
-        logic [2:0] reduction_phase;
-        logic [15:0] tag;
         logic [D-1:0] result;
         logic [15:0] flags;
+        // Captured at native dispatch: operand-derived conversion flags and
+        // the trigonometric quadrant sign, applied when the result returns.
+        logic [2:0] input_conversion;
+        logic trig_negate;
         logic [15:0] count;
         logic empty_result;
         logic suppress;
@@ -403,17 +461,59 @@ module sft_body #(
         else if (reset_known && (control_bad || fatal_now)) fatal_latch <= 1'b1;
     end
 
-    tile_shell_state #(.WIDTH($bits(control_t)),
-        .PROTECTION(CONTROL_PROTECTION)) u_control (
-        .i_clk(i_clk),
-        .i_rstb(i_rstb !== 1'b0),
-        .i_enable(reset_known && (clear_private || context_change || o_body_start ||
-            i_clock_enable === 1'b1)),
-        .i_data(n),
-        .o_data(q),
-        .o_bad(control_bad),
-        .o_corrected(control_corrected)
-    );
+    wire control_base_enable = reset_known && (clear_private || context_change || o_body_start ||
+        i_clock_enable === 1'b1);
+
+    if (CONTROL_PROTECTION != 0) begin : g_control_single
+        tile_shell_state #(.WIDTH($bits(control_t)),
+            .PROTECTION(CONTROL_PROTECTION)) u_control (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb !== 1'b0),
+            .i_enable(control_base_enable),
+            .i_data(n),
+            .o_data(q),
+            .o_bad(control_bad),
+            .o_corrected(control_corrected)
+        );
+    end else begin : g_control_split
+        // The counters change with every element. The rest loads only when it
+        // changes, which leaves the same state as loading it every cycle.
+        localparam int CW = $bits(control_t);
+        localparam int HW = 16 + 16 + 6;
+        localparam int HL = CW - 12 - HW;
+        wire [HW-1:0] hot_next = n[HL+:HW];
+        wire [CW-HW-1:0] cold_next = {n[CW-1-:12], n[HL-1:0]};
+        wire [HW-1:0] hot_q;
+        wire [CW-HW-1:0] cold_q;
+        wire hot_bad;
+        wire cold_bad;
+        wire hot_corrected;
+        wire cold_corrected;
+        assign q = {cold_q[CW-HW-1-:12], hot_q, cold_q[HL-1:0]};
+
+        tile_shell_state #(.WIDTH(HW), .PROTECTION(0)) u_control_counters (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb !== 1'b0),
+            .i_enable(control_base_enable && hot_next != hot_q),
+            .i_data(hot_next),
+            .o_data(hot_q),
+            .o_bad(hot_bad),
+            .o_corrected(hot_corrected)
+        );
+
+        tile_shell_state #(.WIDTH(CW - HW), .PROTECTION(0)) u_control (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb !== 1'b0),
+            .i_enable(control_base_enable && cold_next != cold_q),
+            .i_data(cold_next),
+            .o_data(cold_q),
+            .o_bad(cold_bad),
+            .o_corrected(cold_corrected)
+        );
+
+        assign control_bad = hot_bad || cold_bad;
+        assign control_corrected = !control_bad && (hot_corrected || cold_corrected);
+    end
 
     // Programming owns only the context's physical bank slice. Active slices are
     // immutable; a failed validation can damage no other context's bank image.
@@ -534,7 +634,9 @@ module sft_body #(
         .PROTECTION(CONTROL_PROTECTION)) u_programming (
         .i_clk(i_clk),
         .i_rstb(i_rstb !== 1'b0),
-        .i_enable(reset_known &&!program_bad),
+        // programming_next equals programming while idle without a request.
+        .i_enable(reset_known &&!program_bad && (program_phase != PROGRAM_IDLE ||
+            o_body_validate_valid === 1'b1 || clear_private)),
         .i_data(programming_next),
         .o_data(programming),
         .o_bad(program_bad),
@@ -547,10 +649,12 @@ module sft_body #(
     wire [NI*(D+M)-1:0] input_data;
     wire [NI-1:0] input_bad;
     wire [NI*32-1:0] input_counts;
-    wire need_b = ctx.operation == SFT_MULTIPLY ||
+    wire need_b = ctx.operation == SFT_MULTIPLY || ctx.operation == 8'd12 ||
+        ctx.operation == 8'd15 && ctx.opcode != 3 ||
         (ctx.operation == SFT_ALU && ctx.opcode != 5 && ctx.opcode != 16 && ctx.opcode != 20);
     wire need_a = !(ctx.operation == SFT_ALU && ctx.opcode == 17) &&
-        !(ctx.operation == SFT_ACCUMULATOR && (ctx.opcode == 0 || ctx.opcode == 3));
+        !(ctx.operation == SFT_ACCUMULATOR && (ctx.opcode == 0 || ctx.opcode == 3)) &&
+        !(ctx.operation == 8'd15 && ctx.opcode == 3);
     logic [NI-1:0] required;
 
     always @* begin
@@ -561,30 +665,54 @@ module sft_body #(
         if (need_b && ctx.source_b < NI) required[ctx.source_b] = 1'b1;
     end
 
+    // Streaming: a native FU context whose operand is external or constant and
+    // that writes no local state has no element-to-element dependency.
+    wire stream_ok = STREAM_ISSUE == 1 && ctx.operation >= SFT_LUT &&
+        ctx.operation <= SFT_EXP && ctx.predicate_mode == 0 &&!ctx.write_rf &&!ctx.write_acc &&
+        (ctx.source_a < NI || ctx.source_a == SFT_IMMEDIATE || ctx.source_a == SFT_ZERO);
+
     // The shell stops new external admission for suspend/drain. Its already
     // accepted operands must still be delivered into the body and retired.
     wire allow_admission = executing && q.issued < ctx.steps;
+    // Spec 8.10.1: with SYNC_PROFILE 1 a nonzero context delay sends the input
+    // through its RDU partition; zero-delay inputs keep the direct path.
+    wire [NI-1:0] delayed;
+    wire [NI-1:0] queue_valid;
+    wire [NI-1:0] queue_admit_ready;
+    wire [NI*(D+M)-1:0] queue_data;
+    wire [NI-1:0] queue_bad;
+    wire [NI-1:0] rdu_valid;
+    wire [NI-1:0] rdu_admit_ready;
+    wire [NI*(D+M)-1:0] rdu_data;
+    wire [NI-1:0] rdu_bad;
+    wire [NI*32-1:0] rdu_counts;
     for (genvar p = 0; p < NI; p++) begin : g_input
+        assign delayed[p] = SYNC_PROFILE == 1 && ctx.delays[p*8+:8] != 0;
         tile_shell_queue #(.WIDTH(D + M),
-            .DEPTH(SYNC_PROFILE == 0 ? 0 : INPUT_FIFO_DEPTH),
+            .DEPTH(SYNC_PROFILE == 2 ? INPUT_FIFO_DEPTH : 0),
             .PROTECTION(CONTROL_PROTECTION)
         ) u_queue (
             .i_clk(i_clk),
             .i_rstb(i_rstb !== 1'b0),
             .i_flush(clear_private || context_change),
-            .i_admit(live && allow_admission && required[p] &&
+            .i_admit(live && allow_admission && required[p] &&!delayed[p] &&
                 input_counts[p*32+:32] + q.issued < ctx.steps),
             .i_deliver(enabled),
-            .i_valid(o_body_data_in_valid[p] === 1'b1),
-            .o_ready(i_body_data_in_ready[p]),
+            .i_valid(o_body_data_in_valid[p] === 1'b1 &&!delayed[p]),
+            .o_ready(queue_admit_ready[p]),
             .i_data({o_body_data_in_metadata[p*M+:M], o_body_data_in_payload[p*D+:D]}),
-            .o_valid(input_valid[p]),
-            .i_ready(input_ready[p]),
-            .o_data(input_data[p*(D+M)+:(D+M)]),
-            .o_bad(input_bad[p]),
+            .o_valid(queue_valid[p]),
+            .i_ready(input_ready[p] &&!delayed[p]),
+            .o_data(queue_data[p*(D+M)+:(D+M)]),
+            .o_bad(queue_bad[p]),
             .o_corrected(),
-        .o_count(input_counts[p*32+:32])
+            .o_count(input_counts[p*32+:32])
         );
+        assign i_body_data_in_ready[p] = delayed[p] ? rdu_admit_ready[p] : queue_admit_ready[p];
+        assign input_valid[p] = delayed[p] ? rdu_valid[p] : queue_valid[p];
+        assign input_data[p*(D+M)+:(D+M)] = delayed[p] ? rdu_data[p*(D+M)+:(D+M)] :
+            queue_data[p*(D+M)+:(D+M)];
+        assign input_bad[p] = queue_bad[p] || rdu_bad[p];
     end
 
     wire predicate_valid;
@@ -594,7 +722,7 @@ module sft_body #(
     wire [31:0] predicate_count;
     tile_shell_queue #(
         .WIDTH(PM + 1),
-        .DEPTH(SYNC_PROFILE == 0 ? 0 : INPUT_FIFO_DEPTH),
+        .DEPTH(SYNC_PROFILE == 2 ? INPUT_FIFO_DEPTH : 0),
         .PROTECTION(CONTROL_PROTECTION)
     ) u_predicate_queue (
         .i_clk(i_clk),
@@ -624,6 +752,7 @@ module sft_body #(
 
     request_t offered;
     request_t request;
+    request_t request_q;
     logic [M-1:0] offered_metadata;
     logic [NI*D-1:0] offered_inputs;
     wire [15:0] active_mask = ctx.mask;
@@ -709,14 +838,90 @@ module sft_body #(
     end
 
     wire request_ready;
+    wire r_predicate = request.predicate;
+    wire [2:0] r_reduction_phase = request.reduction_phase;
     wire request_valid;
     wire request_pop;
     wire request_bad;
     wire [31:0] request_count;
-    assign issue = executing && q.issued < ctx.steps && q.inflight < MAX_INFLIGHT &&
-        operands_present && operands_known && request_ready &&!fatal_now;
+    wire s_accept;
+    wire direct = STREAM_DIRECT == 1 && stream_ok;
+    // The direct request is valid without fatal_now, which depends on it. The FU
+    // accept that issues it already requires!fatal_now.
+    wire issue_offer = executing && q.issued < ctx.steps &&
+        q.inflight < (stream_ok ? MAX_INFLIGHT + STREAM_DEPTH : MAX_INFLIGHT) &&
+        operands_present && operands_known;
+    wire request_q_valid;
+    assign issue = direct ? issue_offer && s_accept :
+        issue_offer && request_ready &&!fatal_now;
+    assign request = direct ? offered : request_q;
+    assign request_valid = direct ? issue_offer : request_q_valid;
     assign input_ready = joined_ready[0+:NI];
     assign predicate_ready = joined_ready[NI];
+
+    if (SYNC_PROFILE == 1) begin : g_rdu
+        // One fixed partition per operand (the same storage as a shared,
+        // statically split RDU), so each operand advances independently. A
+        // partition shifts every enabled cycle while its output is empty and
+        // on issue while it holds the operand, so a delayed operand waits at
+        // the output for its partner instead of being overwritten.
+        wire base_advance = enabled && executing && request_ready && q.inflight <
+            (stream_ok ? MAX_INFLIGHT + STREAM_DEPTH : MAX_INFLIGHT) &&!fatal_now;
+        for (genvar p = 0; p < NI; p++) begin : g_channel
+            localparam int CAP = capacity(p);
+            localparam int CW = CAP > 0 ? $clog2(CAP + 1) : 1;
+            wire advance = issue || (base_advance &&!rdu_valid[p]);
+            wire [15:0] held;
+            wire take = rdu_admit_ready[p] && o_body_data_in_valid[p] === 1'b1;
+            wire give = issue && delayed[p] && required[p];
+            wire config_error;
+            wire integrity_error;
+            wire [D+M-1:0] output_data;
+            wire output_valid;
+            assign rdu_admit_ready[p] = live && allow_admission && required[p] && delayed[p] &&
+                advance && 32'(held) + q.issued < ctx.steps;
+            dff #(.WIDTH(16), .ASYNC_RESET(ASYNC_RESET != 0)) u_held (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb !== 1'b0),
+                .i_enable(clear_private || context_change || take != give),
+                .i_d(clear_private || context_change ? 16'd0 : take ? held + 1'b1 : held - 1'b1),
+                .o_q(held)
+            );
+            rdu #(
+                .DATA_WIDTH(D + M),
+                .NUM_CHANNELS(1),
+                .TOTAL_DELAY_ENTRIES(CAP),
+                .CHANNEL_CAPACITY(CW'(CAP)),
+                .ASYNC_RESET(ASYNC_RESET)
+            ) u_rdu (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb !== 1'b0),
+                .i_advance(advance),
+                .i_channel_enable(delayed[p]),
+                .i_delay(CW'(ctx.delays[p*8+:8])),
+                .i_input_data({o_body_data_in_metadata[p*M+:M], o_body_data_in_payload[p*D+:D]}),
+                .i_input_valid(take),
+                .i_flush(clear_private || context_change),
+                .o_output_data(output_data),
+                .o_output_valid(output_valid),
+                .o_output_transfer(),
+                .o_channel_empty(),
+                .o_all_empty(),
+                .o_config_error(config_error),
+                .o_integrity_error(integrity_error)
+            );
+            assign rdu_valid[p] = delayed[p] && output_valid === 1'b1;
+            assign rdu_data[p*(D+M)+:(D+M)] = output_data;
+            assign rdu_bad[p] = delayed[p] && (config_error === 1'b1 || integrity_error === 1'b1);
+            assign rdu_counts[p*32+:32] = 32'(held);
+        end
+    end else begin : g_no_rdu
+        assign rdu_valid = '0;
+        assign rdu_admit_ready = '0;
+        assign rdu_data = '0;
+        assign rdu_bad = '0;
+        assign rdu_counts = '0;
+    end
 
     tile_shell_queue #(
         .WIDTH($bits(request_t)),
@@ -728,18 +933,74 @@ module sft_body #(
         .i_flush(clear_private || context_change),
         .i_admit(enabled),
         .i_deliver(enabled),
-        .i_valid(issue),
+        .i_valid(issue &&!direct),
         .o_ready(request_ready),
         .i_data(offered),
-        .o_valid(request_valid),
-        .i_ready(request_pop),
-        .o_data(request),
+        .o_valid(request_q_valid),
+        .i_ready(request_pop &&!direct),
+        .o_data(request_q),
         .o_count(request_count),
         .o_bad(request_bad),
         .o_corrected()
     );
 
-    assign request_pop = executing && q.phase == ENGINE_IDLE &&!fatal_now;
+    // Streaming pending queue: metadata and tag of requests the FU has accepted.
+    typedef struct packed {
+        logic [M-1:0] metadata;
+        logic [15:0] tag;
+        // Operand-derived conversion flags and quadrant sign of each streamed request.
+        logic [2:0] input_conversion;
+        logic trig_negate;
+    } pending_t;
+
+    wire s_present;
+    wire s_commit;
+    wire pend_valid;
+    wire pend_ready;
+    wire pend_bad;
+    wire [31:0] pend_count;
+    pending_t pend_head;
+    pending_t pend_in;
+    assign pend_in.metadata = request.metadata;
+    assign pend_in.tag = request.tag;
+    wire [2:0] pend_conversion;
+    wire pend_negate;
+    assign pend_in.input_conversion = pend_conversion;
+    assign pend_in.trig_negate = pend_negate;
+
+    if (STREAM_ISSUE == 1) begin : g_stream_pending
+        tile_shell_queue #(
+            .WIDTH($bits(pending_t)),
+            .DEPTH(STREAM_DEPTH),
+            .PROTECTION(CONTROL_PROTECTION)
+        ) u_pending (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb !== 1'b0),
+            .i_flush(clear_private || context_change),
+            .i_admit(enabled),
+            .i_deliver(enabled),
+            .i_valid(s_accept),
+            .o_ready(pend_ready),
+            .i_data(pend_in),
+            .o_valid(pend_valid),
+            .i_ready(s_commit),
+            .o_data(pend_head),
+            .o_count(pend_count),
+            .o_bad(pend_bad),
+            .o_corrected()
+        );
+    end else begin : g_no_stream_pending
+        assign pend_valid = 1'b0;
+        assign pend_ready = 1'b0;
+        assign pend_bad = 1'b0;
+        assign pend_count = '0;
+        assign pend_head = '0;
+    end
+
+    // A serial request stays at the queue head until it retires.
+    assign request_pop = stream_ok ? s_accept : commit;
+    wire serial_start = executing &&!stream_ok && q.phase == ENGINE_IDLE && request_valid &&
+        !fatal_now;
 
     // Local RF entries include format and full allocation/version identity.
     typedef struct packed {
@@ -767,7 +1028,7 @@ module sft_body #(
     wire commit;
     wire [LOCAL_RF_DEPTH-1:0] rf_valid_bits = q.rf_valid;
     logic [LOCAL_RF_DEPTH-1:0] next_rf_valid;
-    wire write_rf = commit && q.predicate &&!q.flags[0] && ctx.write_rf;
+    wire write_rf = commit && r_predicate &&!q.flags[0] && ctx.write_rf;
     assign rf_write = {i_owner, i_kernel, o_body_context_version,
         ctx.result_format, ctx.signed_data, q.result};
 
@@ -790,9 +1051,10 @@ module sft_body #(
         .NUM_WRITE_PORTS(1)
     ) u_rf (
         .i_clk(i_clk),
-        .i_read_enable({2{enabled && q.predicate && q.phase == ENGINE_DISPATCH}}),
+        .i_read_enable({2{enabled && r_predicate && q.phase == ENGINE_DISPATCH}}),
         .i_read_address({RI'(ctx.rf_b), RI'(ctx.rf_a)}),
         .o_read_data(rf_received),
+        .o_read_conflict(),
         .i_write_enable(write_rf),
         .i_write_address(RI'(ctx.rf_write)),
         .i_write_data(rf_code)
@@ -817,7 +1079,7 @@ module sft_body #(
     scalar_state_t accumulator_owner_next;
     wire accumulator_bad;
     logic accumulator_valid;
-    wire write_acc = commit && q.predicate &&!q.flags[0] &&
+    wire write_acc = commit && r_predicate &&!q.flags[0] &&
         (ctx.write_acc || ctx.operation == SFT_ACCUMULATOR && ctx.opcode != 3);
 
     accumulator #(.ACC_WIDTH(D)) u_accumulator (
@@ -877,7 +1139,7 @@ module sft_body #(
     always @* begin
         sources = '0;
         source_valid = '1;
-        sources[0+:NI*D] = q.inputs;
+        sources[0+:NI*D] = request.inputs;
         sources[2*D+:D] = rf_a.data;
         sources[3*D+:D] = rf_b.data;
         sources[4*D+:D] = accumulator_data;
@@ -915,8 +1177,8 @@ module sft_body #(
         .i_rstb(i_rstb !== 1'b0),
         .i_source_data(sources),
         .i_source_valid(source_valid),
-        .i_destination_enable({dispatch && need_b && q.predicate, dispatch && need_a &&
-            q.predicate}),
+        .i_destination_enable({dispatch && need_b && r_predicate, (dispatch && need_a &&
+            r_predicate) || (s_present && need_a)}),
         .i_select({ctx.source_b, ctx.source_a}),
         .i_capture_enable(2'b11),
         .i_flush(clear_private),
@@ -927,6 +1189,149 @@ module sft_body #(
 
     wire [D-1:0] a = selected[0+:D];
     wire [D-1:0] b = selected[D+:D];
+
+    // Spec 7.8.1: an FP16/BF16 operand (low 16 bits of a) is converted to the
+    // INPUT_WIDTH/INPUT_FRAC_BITS fixed-point format before a native FU, and a
+    // native result (OUTPUT_WIDTH/OUTPUT_FRAC_BITS) is converted back on retire.
+    localparam int OF = OUTPUT_FRAC_BITS;
+    wire [INPUT_WIDTH-1:0] fp16_in;
+    wire [INPUT_WIDTH-1:0] bf16_in;
+    wire [2:0] fp16_in_flags;
+    wire [2:0] bf16_in_flags;
+    wire [15:0] fp16_out;
+    wire [15:0] bf16_out;
+    wire [1:0] fp16_out_flags;
+    wire [1:0] bf16_out_flags;
+    logic [OUTPUT_WIDTH-1:0] post_value;
+    logic post_saturated;
+
+    if (SUPPORT_FP16) begin : g_fp16
+        float_convert #(
+            .EXP_WIDTH(5),
+            .MANTISSA_WIDTH(10),
+            .FIXED_WIDTH(INPUT_WIDTH),
+            .FRACTION_WIDTH(INPUT_FRAC_BITS)
+        ) u_input (
+            .i_enable(ctx.input_float == 2'd1),
+            .i_round(ctx.rounding),
+            .i_fixed('0),
+            .i_fixed_signed(1'b0),
+            .i_saturate(1'b0),
+            .o_float(),
+            .o_float_inexact(),
+            .o_float_overflow(),
+            .i_float(a[15:0]),
+            .o_fixed(fp16_in),
+            .o_fixed_inexact(fp16_in_flags[0]),
+            .o_fixed_saturated(fp16_in_flags[1]),
+            .o_nan(fp16_in_flags[2])
+        );
+
+        float_convert #(
+            .EXP_WIDTH(5),
+            .MANTISSA_WIDTH(10),
+            .FIXED_WIDTH(OUTPUT_WIDTH),
+            .FRACTION_WIDTH(OF)
+        ) u_output (
+            .i_enable(ctx.output_float == 2'd1),
+            .i_round(ctx.rounding),
+            .i_fixed(post_value),
+            .i_fixed_signed(ctx.signed_data || ctx.operation == SFT_POLYNOMIAL),
+            .i_saturate(ctx.saturate),
+            .o_float(fp16_out),
+            .o_float_inexact(fp16_out_flags[0]),
+            .o_float_overflow(fp16_out_flags[1]),
+            .i_float('0),
+            .o_fixed(),
+            .o_fixed_inexact(),
+            .o_fixed_saturated(),
+            .o_nan()
+        );
+    end else begin : g_no_fp16
+        assign fp16_in = '0;
+        assign fp16_in_flags = '0;
+        assign fp16_out = '0;
+        assign fp16_out_flags = '0;
+    end
+
+    if (SUPPORT_BF16) begin : g_bf16
+        float_convert #(
+            .EXP_WIDTH(8),
+            .MANTISSA_WIDTH(7),
+            .FIXED_WIDTH(INPUT_WIDTH),
+            .FRACTION_WIDTH(INPUT_FRAC_BITS)
+        ) u_input (
+            .i_enable(ctx.input_float == 2'd2),
+            .i_round(ctx.rounding),
+            .i_fixed('0),
+            .i_fixed_signed(1'b0),
+            .i_saturate(1'b0),
+            .o_float(),
+            .o_float_inexact(),
+            .o_float_overflow(),
+            .i_float(a[15:0]),
+            .o_fixed(bf16_in),
+            .o_fixed_inexact(bf16_in_flags[0]),
+            .o_fixed_saturated(bf16_in_flags[1]),
+            .o_nan(bf16_in_flags[2])
+        );
+
+        float_convert #(
+            .EXP_WIDTH(8),
+            .MANTISSA_WIDTH(7),
+            .FIXED_WIDTH(OUTPUT_WIDTH),
+            .FRACTION_WIDTH(OF)
+        ) u_output (
+            .i_enable(ctx.output_float == 2'd2),
+            .i_round(ctx.rounding),
+            .i_fixed(post_value),
+            .i_fixed_signed(ctx.signed_data || ctx.operation == SFT_POLYNOMIAL),
+            .i_saturate(ctx.saturate),
+            .o_float(bf16_out),
+            .o_float_inexact(bf16_out_flags[0]),
+            .o_float_overflow(bf16_out_flags[1]),
+            .i_float('0),
+            .o_fixed(),
+            .o_fixed_inexact(),
+            .o_fixed_saturated(),
+            .o_nan()
+        );
+    end else begin : g_no_bf16
+        assign bf16_in = '0;
+        assign bf16_in_flags = '0;
+        assign bf16_out = '0;
+        assign bf16_out_flags = '0;
+    end
+
+    wire [INPUT_WIDTH-1:0] converted_x = ctx.input_float == 2'd1 ? fp16_in :
+        ctx.input_float == 2'd2 ? bf16_in : a[0+:INPUT_WIDTH];
+    wire [2:0] input_conversion = ctx.input_float == 2'd1 ? fp16_in_flags :
+        ctx.input_float == 2'd2 ? bf16_in_flags : 3'd0;
+    wire [15:0] output_float = ctx.output_float == 2'd1 ? fp16_out : bf16_out;
+    wire [1:0] output_conversion = ctx.output_float == 2'd1 ? fp16_out_flags :
+        ctx.output_float == 2'd2 ? bf16_out_flags : 2'd0;
+
+    // Spec 7.5.7: the phase is in turns with INPUT_FRAC_BITS fractional bits.
+    // Its two leading fraction bits select the quadrant (cosine adds one), the
+    // rest is mirrored in odd quadrants, and the polynomial evaluates
+    // sin(pi/2 * u) on u = 4 * reduced phase in [0, 1]. Quadrants 2 and 3
+    // negate the polynomial result.
+    localparam int TQ = INPUT_FRAC_BITS >= 2 ? INPUT_FRAC_BITS - 2 : 0;
+    assign pend_conversion = input_conversion;
+    logic [1:0] trig_quadrant;
+    logic [INPUT_WIDTH-1:0] trig_reduced;
+    logic [INPUT_WIDTH-1:0] native_x;
+    logic trig_negate;
+    assign pend_negate = trig_negate;
+
+    always @* begin
+        trig_quadrant = 2'(converted_x >> TQ) + 2'(ctx.trig == 2'd2);
+        trig_reduced = converted_x & INPUT_WIDTH'((1 << TQ) - 1);
+        if (trig_quadrant[0]) trig_reduced = INPUT_WIDTH'(1 << TQ) - trig_reduced;
+        trig_negate = SUPPORT_TRIG == 1 && ctx.trig != 0 && trig_quadrant[1];
+        native_x = SUPPORT_TRIG == 1 && ctx.trig != 0 ? trig_reduced << 2 : converted_x;
+    end
+
     wire [D-1:0] math_data;
     wire [15:0] math_flags;
     wire [15:0] math_count;
@@ -944,7 +1349,7 @@ module sft_body #(
         .ENABLE_FORMATTER(ENABLE_FORMATTER),
         .SUPPORT_SATURATION(SUPPORT_SATURATION)
     ) u_math (
-        .i_enable(dispatch && q.predicate),
+        .i_enable(dispatch && r_predicate),
         .i_operation(ctx.operation == SFT_ACCUMULATOR ? 8'(SFT_ALU) : ctx.operation),
         .i_opcode(ctx.operation == SFT_ACCUMULATOR ? 5'd0 : ctx.opcode),
         .i_a(ctx.operation == SFT_ACCUMULATOR ? accumulator_data : a),
@@ -984,19 +1389,19 @@ module sft_body #(
     logic reduction_empty;
     reduction_state_t red;
     assign red = reduction_values[ctx.state_id*RS+:RS];
-    wire red_existing = q.reduction_phase == REDUCE_UPDATE || q.reduction_phase == REDUCE_END ||
-        q.reduction_phase == REDUCE_READ;
+    wire red_existing = r_reduction_phase == REDUCE_UPDATE || r_reduction_phase == REDUCE_END ||
+        r_reduction_phase == REDUCE_READ;
     wire [16:0] reduction_total = 17'(red_existing ? red.count : 0) +
-        17'(q.reduction_phase == REDUCE_READ || q.reduction_phase == REDUCE_CLEAR ?
+        17'(r_reduction_phase == REDUCE_READ || r_reduction_phase == REDUCE_CLEAR ?
             0 : math_count);
     wire reduction_count_limit = reduction_total > MAX_REDUCTION_ELEMENTS;
-    wire red_update = commit && q.predicate &&!q.flags[0] && ctx.operation == SFT_REDUCE &&
-        q.reduction_phase != REDUCE_BEAT && q.reduction_phase != REDUCE_READ;
+    wire red_update = commit && r_predicate &&!q.flags[0] && ctx.operation == SFT_REDUCE &&
+        r_reduction_phase != REDUCE_BEAT && r_reduction_phase != REDUCE_READ;
 
     always @* begin
         reduction_result = math_data;
         reduction_count = math_count;
-        reduction_legal = q.reduction_phase <= REDUCE_READ;
+        reduction_legal = r_reduction_phase <= REDUCE_READ;
 
         if (red_existing) begin
             reduction_legal = reduction_legal && red.valid_state &&
@@ -1005,7 +1410,7 @@ module sft_body #(
                 red.operation == ctx.reduction && red.signed_data == ctx.signed_data &&
                 red.format_id == ctx.source_format;
 
-            if (q.reduction_phase == REDUCE_READ) begin
+            if (r_reduction_phase == REDUCE_READ) begin
                 reduction_result = ctx.signed_data && ctx.reduction != REDUCE_SUMSQ ?
                     D'($signed(red.value)) : D'(red.value);
                 reduction_count = red.count;
@@ -1027,7 +1432,7 @@ module sft_body #(
             end
         end
 
-        if (q.reduction_phase == REDUCE_CLEAR) begin
+        if (r_reduction_phase == REDUCE_CLEAR) begin
             reduction_result = '0;
             reduction_count = '0;
         end
@@ -1036,55 +1441,82 @@ module sft_body #(
         reduction_empty = reduction_count == 0;
     end
 
-    for (genvar r = 0; r < RN; r++) begin : g_reduction_state
-        reduction_state_t stored;
-        reduction_state_t next_value;
-        assign reduction_values[r*RS+:RS] = stored;
+    if (ENABLE_REDUCTION) begin : g_reduction
+        for (genvar r = 0; r < RN; r++) begin : g_reduction_state
+            reduction_state_t stored;
+            reduction_state_t next_value;
+            assign reduction_values[r*RS+:RS] = stored;
 
-        always @* begin
-            next_value = stored;
+            always @* begin
+                next_value = stored;
 
-            if (clear_private || context_change && ctx.invalidate) next_value = '0;
-            else if (red_update && ctx.state_id == r) begin
-                next_value.valid_state = q.reduction_phase != REDUCE_CLEAR;
-                next_value.owner = i_owner;
-                next_value.kernel = i_kernel;
-                next_value.context_id = o_body_context_id;
-                next_value.version = o_body_context_version;
-                next_value.signed_data = ctx.signed_data;
-                next_value.operation = ctx.reduction;
-                next_value.format_id = ctx.source_format;
-                next_value.value = q.result[0+:RA];
-                next_value.count = q.count;
+                if (clear_private || context_change && ctx.invalidate) next_value = '0;
+                else if (red_update && ctx.state_id == r) begin
+                    next_value.valid_state = r_reduction_phase != REDUCE_CLEAR;
+                    next_value.owner = i_owner;
+                    next_value.kernel = i_kernel;
+                    next_value.context_id = o_body_context_id;
+                    next_value.version = o_body_context_version;
+                    next_value.signed_data = ctx.signed_data;
+                    next_value.operation = ctx.reduction;
+                    next_value.format_id = ctx.source_format;
+                    next_value.value = q.result[0+:RA];
+                    next_value.count = q.count;
+                end
             end
-        end
 
-        tile_shell_state #(
-            .WIDTH($bits(reduction_state_t)),
-            .PROTECTION(CONTROL_PROTECTION)
-        ) u_state (
-            .i_clk(i_clk),
-            .i_rstb(i_rstb !== 1'b0),
-            .i_enable(reset_known && (clear_private || context_change || red_update)),
-            .i_data(next_value),
-            .o_data(stored),
-            .o_bad(reduction_bad[r]),
-            .o_corrected()
-        );
+            tile_shell_state #(
+                .WIDTH($bits(reduction_state_t)),
+                .PROTECTION(CONTROL_PROTECTION)
+            ) u_state (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb !== 1'b0),
+                .i_enable(reset_known && (clear_private || context_change || red_update)),
+                .i_data(next_value),
+                .o_data(stored),
+                .o_bad(reduction_bad[r]),
+                .o_corrected()
+            );
+        end
+    end else begin : g_no_reduction
+        assign reduction_values = '0;
+        assign reduction_bad = '0;
     end
 
     // Native ready/valid FUs retain their own tagged result and numerical flags.
-    wire [6:0] fu_ready;
-    wire [6:0] fu_valid;
-    wire [6:0] fu_fatal;
-    wire [7*OUTPUT_WIDTH-1:0] fu_data;
-    wire [7*16-1:0] fu_flags;
-    wire [7*8-1:0] fu_context;
-    wire [7*16-1:0] fu_tag;
-    wire native_request = dispatch && q.predicate &&!fatal_now;
-    wire native_accept = native_request && ctx.operation >= SFT_LUT &&
-        ctx.operation <= SFT_EXP && fu_ready[ctx.operation];
-    wire native_consume = executing && q.phase == ENGINE_WAIT;
+    wire [15:0] fu_ready;
+    wire [15:0] fu_valid;
+    wire [15:0] fu_fatal;
+    wire [16*OUTPUT_WIDTH-1:0] fu_data;
+    wire [16*16-1:0] fu_flags;
+    wire [16*8-1:0] fu_context;
+    wire [16*16-1:0] fu_tag;
+    wire native_function = ctx.operation >= 8'd10 && ctx.operation <= 8'd15;
+    wire native_operation = ctx.operation >= SFT_LUT && ctx.operation <= SFT_EXP ||
+        native_function;
+    // Streamed requests cover LUT to EXP. Elementary functions and softmax stay serial.
+    assign s_present = executing && stream_ok && request_valid && q.phase == ENGINE_IDLE;
+    wire [15:0] fu_request_tag = request.tag;
+    wire native_request = ((dispatch && r_predicate) || (s_present && pend_ready)) &&!fatal_now;
+    wire native_accept = native_request && native_operation && fu_ready[ctx.operation[3:0]];
+    // Slots without a native FU (the ALU path, 7..9 and 15) never answer.
+    assign fu_ready[9:7] = '0;
+    assign fu_valid[9:7] = '0;
+    assign fu_fatal[9:7] = '0;
+    assign fu_data[7*OUTPUT_WIDTH+:3*OUTPUT_WIDTH] = '0;
+    assign fu_flags[7*16+:48] = '0;
+    assign fu_context[7*8+:24] = '0;
+    assign fu_tag[7*16+:48] = '0;
+
+    assign s_accept = stream_ok && native_accept;
+    wire s_head = executing && stream_ok && pend_valid && fu_valid[ctx.operation[3:0]];
+    // The offered readiness never looks at the FU response: an FU may derive its
+    // valid from this ready (a full reciprocal pipeline does), so using s_commit
+    // here closes a combinational loop.
+    wire fatal_request;
+    wire destinations_ready;
+    wire native_consume = stream_ok ? executing && pend_valid && destinations_ready &&!fatal_request :
+        executing && q.phase == ENGINE_WAIT;
     assign fu_ready[1:0] = '0;
     assign fu_valid[1:0] = '0;
     assign fu_fatal[1:0] = '0;
@@ -1125,7 +1557,7 @@ module sft_body #(
             .i_lookup_round_mode(ctx.rounding),
             .i_lookup_predicate(1'b1),
             .i_lookup_context_id(8'(q.context_id)),
-            .i_lookup_tag(q.tag),
+            .i_lookup_tag(fu_request_tag),
             .i_result_ready(native_consume),
             .i_program_valid(program_valid &&!program_poly),
             .i_program_command(program_command),
@@ -1200,11 +1632,11 @@ module sft_body #(
             .i_flush(clear_private),
             .i_error_clear('0),
             .i_request_valid(native_request && ctx.operation == SFT_POLYNOMIAL),
-            .i_request_x(a[0+:INPUT_WIDTH]),
+            .i_request_x(native_x),
             .i_request_bank(PBI'(q.context_id * PB + ctx.bank)),
             .i_request_predicate(1'b1),
             .i_request_context_id(8'(q.context_id)),
-            .i_request_tag(q.tag),
+            .i_request_tag(fu_request_tag),
             .i_result_ready(native_consume),
             .i_program_valid(program_valid && program_poly),
             .i_program_command(program_command),
@@ -1271,6 +1703,7 @@ module sft_body #(
             .OUTPUT_WIDTH(OUTPUT_WIDTH),
             .OUTPUT_FRACTION_WIDTH(OUTPUT_FRAC_BITS),
             .MAX_ITERATIONS(RECIP_MAX_ITERATIONS),
+            .EVALUATION_ARCH(RECIP_EVALUATION_ARCH),
             .CONTEXT_ID_WIDTH(8),
             .REQUEST_TAG_WIDTH(16),
             .SEED_PROTECTION(TABLE_PROTECTION),
@@ -1282,13 +1715,13 @@ module sft_body #(
             .i_flush(clear_private),
             .i_error_clear('0),
             .i_request_valid(native_request && ctx.operation == 4),
-            .i_request_operand(a[0+:INPUT_WIDTH]),
+            .i_request_operand(native_x),
             .i_request_signed(ctx.signed_data),
             .i_request_iterations(IT'(ctx.iterations)),
             .i_request_round_mode(ctx.rounding),
             .i_request_predicate(1'b1),
             .i_request_context_id(8'(q.context_id)),
-            .i_request_tag(q.tag),
+            .i_request_tag(fu_request_tag),
             .i_result_ready(native_consume),
             .o_request_ready(fu_ready[4]),
             .o_result_valid(fu_valid[4]),
@@ -1345,7 +1778,7 @@ module sft_body #(
             .i_flush(clear_private),
             .i_error_clear('0),
             .i_request_valid(native_request && ctx.operation == 5),
-            .i_request_operand(a[0+:INPUT_WIDTH]),
+            .i_request_operand(native_x),
             .i_request_input_signed(ctx.signed_data),
             .i_request_output_signed(ctx.signed_data),
             .i_request_add_epsilon(ctx.epsilon != 0),
@@ -1354,7 +1787,7 @@ module sft_body #(
             .i_request_round_mode(ctx.rounding),
             .i_request_predicate(1'b1),
             .i_request_context_id(8'(q.context_id)),
-            .i_request_tag(q.tag),
+            .i_request_tag(fu_request_tag),
             .i_result_ready(native_consume),
             .o_request_ready(fu_ready[5]),
             .o_result_valid(fu_valid[5]),
@@ -1417,9 +1850,9 @@ module sft_body #(
             .i_request_round_mode(ctx.rounding),
             .i_request_predicate(1'b1),
             .i_result_ready(native_consume),
-            .i_request_operand(a[0+:INPUT_WIDTH]),
+            .i_request_operand(native_x),
             .i_request_context_id(8'(q.context_id)),
-            .i_request_tag(q.tag),
+            .i_request_tag(fu_request_tag),
             .o_request_ready(fu_ready[6]),
             .o_result_valid(fu_valid[6]),
             .o_result_data(fu_data[6*OUTPUT_WIDTH+:OUTPUT_WIDTH]),
@@ -1446,31 +1879,159 @@ module sft_body #(
         assign fu_tag[6*16+:16] = '0;
     end
 
-    wire narrow_operation = ctx.operation == SFT_MULTIPLY ||
+    // Elementary functions (extension 2/5): one sft_function_unit per enabled function.
+    for (genvar fk = 0; fk < 5; fk++) begin : g_function
+        localparam int FSLOT = 10 + fk;
+        localparam int FFUNC = fk == 0 ? 0 : fk == 1 ? 1 : fk == 2 ? 2 : fk == 3 ? 3 : 4;
+
+        if (((SUPPORT_FUNCTIONS >> fk) & 1) == 1) begin : g_enabled
+            wire function_saturated;
+            wire function_invalid;
+            wire function_zero;
+
+            sft_function_unit #(
+                .FUNCTION(FFUNC),
+                .INPUT_WIDTH(INPUT_WIDTH),
+                .INPUT_FRACTION_WIDTH(INPUT_FRAC_BITS),
+                .OUTPUT_WIDTH(OUTPUT_WIDTH),
+                .OUTPUT_FRACTION_WIDTH(OUTPUT_FRAC_BITS),
+                .CONTEXT_ID_WIDTH(8),
+                .REQUEST_TAG_WIDTH(16),
+                .ASYNC_RESET(ASYNC_RESET)
+            ) u_function (
+                .i_clk(i_clk),
+                .i_rstb(i_rstb !== 1'b0),
+                .i_flush(clear_private),
+                .i_request_valid(native_request && ctx.operation == 8'(FSLOT)),
+                .i_request_operand(native_x),
+                .i_request_operand_b(b[0+:INPUT_WIDTH]),
+                .i_request_input_signed(1'b1),
+                .i_request_base(2'(ctx.opcode)),
+                .i_request_context_id(8'(q.context_id)),
+                .i_request_tag(fu_request_tag),
+                .i_result_ready(native_consume),
+                .o_request_ready(fu_ready[FSLOT]),
+                .o_result_valid(fu_valid[FSLOT]),
+                .o_result_data(fu_data[FSLOT*OUTPUT_WIDTH+:OUTPUT_WIDTH]),
+                .o_result_context_id(fu_context[FSLOT*8+:8]),
+                .o_result_tag(fu_tag[FSLOT*16+:16]),
+                .o_fatal_error(fu_fatal[FSLOT]),
+                .o_result_saturated(function_saturated),
+                .o_result_invalid(function_invalid),
+                .o_result_zero(function_zero)
+            );
+
+            // Flags: 0 invalid operand (LOG of a negative value), 1 saturated, 2 zero case.
+            assign fu_flags[FSLOT*16+:16] = {13'd0, function_zero, function_saturated,
+                function_invalid};
+        end else begin : g_disabled
+            assign fu_ready[FSLOT] = 1'b0;
+            assign fu_valid[FSLOT] = 1'b0;
+            assign fu_fatal[FSLOT] = 1'b0;
+            assign fu_data[FSLOT*OUTPUT_WIDTH+:OUTPUT_WIDTH] = '0;
+            assign fu_flags[FSLOT*16+:16] = '0;
+            assign fu_context[FSLOT*8+:8] = '0;
+            assign fu_tag[FSLOT*16+:16] = '0;
+        end
+    end
+
+    // Softmax primitives (operation 15), one running sum per tile.
+    if (SUPPORT_SOFTMAX != 0) begin : g_softmax
+        wire softmax_saturated;
+        wire softmax_invalid;
+        wire softmax_zero;
+
+        sft_softmax_unit #(
+            .INPUT_WIDTH(INPUT_WIDTH),
+            .INPUT_FRACTION_WIDTH(INPUT_FRAC_BITS),
+            .OUTPUT_WIDTH(OUTPUT_WIDTH),
+            .OUTPUT_FRACTION_WIDTH(OUTPUT_FRAC_BITS),
+            .CONTEXT_ID_WIDTH(8),
+            .REQUEST_TAG_WIDTH(16),
+            .ASYNC_RESET(ASYNC_RESET)
+        ) u_softmax (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb !== 1'b0),
+            .i_flush(clear_private),
+            .i_request_valid(native_request && ctx.operation == 8'd15),
+            .i_request_operand(native_x),
+            .i_request_operand_b(b[0+:INPUT_WIDTH]),
+            .i_request_mode(2'(ctx.opcode)),
+            .i_request_context_id(8'(q.context_id)),
+            .i_request_tag(fu_request_tag),
+            .i_result_ready(native_consume),
+            .o_request_ready(fu_ready[15]),
+            .o_result_valid(fu_valid[15]),
+            .o_result_data(fu_data[15*OUTPUT_WIDTH+:OUTPUT_WIDTH]),
+            .o_result_context_id(fu_context[15*8+:8]),
+            .o_result_tag(fu_tag[15*16+:16]),
+            .o_fatal_error(fu_fatal[15]),
+            .o_result_saturated(softmax_saturated),
+            .o_result_invalid(softmax_invalid),
+            .o_result_zero(softmax_zero),
+            .o_sum()
+        );
+
+        // Flags: 0 invalid (NORM before any sum), 1 saturated, 2 exp underflowed to zero.
+        assign fu_flags[15*16+:16] = {13'd0, softmax_zero, softmax_saturated, softmax_invalid};
+    end else begin : g_no_softmax
+        assign fu_ready[15] = 1'b0;
+        assign fu_valid[15] = 1'b0;
+        assign fu_fatal[15] = 1'b0;
+        assign fu_data[15*OUTPUT_WIDTH+:OUTPUT_WIDTH] = '0;
+        assign fu_flags[15*16+:16] = '0;
+        assign fu_context[15*8+:8] = '0;
+        assign fu_tag[15*16+:16] = '0;
+    end
+
+    wire response_negate = stream_ok ? pend_head.trig_negate : q.trig_negate;
+    wire [2:0] response_conversion = stream_ok ? pend_head.input_conversion : q.input_conversion;
+
+    always @* begin
+        post_value = fu_data[ctx.operation[3:0]*OUTPUT_WIDTH+:OUTPUT_WIDTH];
+        post_saturated = 1'b0;
+
+        if (response_negate) begin
+            // The most negative result has no positive counterpart.
+            if (post_value == {1'b1, {(OUTPUT_WIDTH - 1){1'b0}}}) begin
+                post_value = {1'b0, {(OUTPUT_WIDTH - 1){1'b1}}};
+                post_saturated = 1'b1;
+            end else post_value = -post_value;
+        end
+    end
+
+    wire softmax_clear = ctx.operation == 8'd15 && ctx.opcode == 3;
+    wire narrow_operation = ctx.operation == SFT_MULTIPLY || native_function && !softmax_clear ||
         ctx.operation == SFT_POLYNOMIAL || ctx.operation == SFT_RECIPROCAL ||
         ctx.operation == SFT_RSQRT || ctx.operation == SFT_EXP;
-    wire [D-1:0] canonical_a = ctx.signed_data || ctx.operation == SFT_POLYNOMIAL ||
+    wire [D-1:0] canonical_a = ctx.input_float != 0 ? D'(a[15:0]) :
+        ctx.signed_data || ctx.operation == SFT_POLYNOMIAL ||
         ctx.operation == SFT_EXP ? D'($signed(a[0+:INPUT_WIDTH])) : D'(a[0+:INPUT_WIDTH]);
     wire [D-1:0] canonical_b = ctx.signed_data ? D'($signed(b[0+:INPUT_WIDTH])) :
         D'(b[0+:INPUT_WIDTH]);
-    wire accumulator_state_error = dispatch && q.predicate && ctx.operation == SFT_ACCUMULATOR &&
+    wire accumulator_state_error = dispatch && r_predicate && ctx.operation == SFT_ACCUMULATOR &&
         (ctx.opcode == 2 || ctx.opcode == 3) &&!source_valid[4];
-    wire source_error = dispatch && q.predicate &&
+    wire source_error = ((dispatch && r_predicate) || s_present) &&
         ((need_a &&!selected_valid[0]) || (need_b &&!selected_valid[1]));
-    wire canonical_error = dispatch && q.predicate && REQUIRE_CANONICAL_FORMAT == 1 &&
+    wire canonical_error = ((dispatch && r_predicate) || s_present) &&
+        REQUIRE_CANONICAL_FORMAT == 1 &&
         ((narrow_operation && a !== canonical_a) ||
-        (ctx.operation == SFT_MULTIPLY && b !== canonical_b) ||
+        ((ctx.operation == SFT_MULTIPLY || ctx.operation == 8'd12 ||
+            ctx.operation == 8'd15 && !softmax_clear) && b !== canonical_b) ||
         (ctx.operation == SFT_LUT && a !== (ctx.signed_data ?
         D'($signed(a[0+:(1+LA+LF)])) : D'(a[0+:(1+LA+LF)]))));
-    wire response_identity_error = native_consume && fu_valid[ctx.operation] &&
+    wire response_identity_error = (stream_ok ? s_head :
+        executing && q.phase == ENGINE_WAIT && fu_valid[ctx.operation]) &&
         (fu_context[ctx.operation*8+:8] !== 8'(q.context_id) ||
-        fu_tag[ctx.operation*16+:16] !== q.tag);
-    assign fatal_now = enabled && (program_bad || (|input_bad) || predicate_bad || request_bad ||
+        fu_tag[ctx.operation*16+:16] !== (stream_ok ? pend_head.tag : request.tag));
+    assign fatal_now = fatal_request || (enabled && response_identity_error);
+    assign fatal_request = enabled && (program_bad || (|input_bad) || predicate_bad || request_bad ||
+        pend_bad ||
         (|fu_fatal) || (operands_present &&!operands_match) || accumulator_state_error ||
-            source_error || canonical_error || response_identity_error ||
+            source_error || canonical_error ||
         (executing && (header_witness !== q.header_witness ||!legal(o_body_context_image,
             o_body_context_id))) ||
-        (dispatch && q.predicate && ctx.operation == SFT_REDUCE &&!reduction_legal));
+        (dispatch && r_predicate && ctx.operation == SFT_REDUCE &&!reduction_legal));
     assign fatal_code = canonical_error ? SFT_ERR_CANONICAL : source_error ? SFT_ERR_SOURCE :
         response_identity_error ? SFT_ERR_RESPONSE :
         dispatch && ctx.operation == SFT_REDUCE && reduction_count_limit ? SFT_ERR_COUNT :
@@ -1480,27 +2041,61 @@ module sft_body #(
     // A response is offered independently of ready. All selected shell
     // destinations must reserve together before any architectural state writes.
     wire retiring = executing && q.phase == ENGINE_RETIRE;
-    wire emit_result = !q.suppress;
-    wire destinations_ready = (o_body_data_out_ready & NO'(ctx.output_mask)) ==
+    wire emit_result = stream_ok ||!q.suppress;
+    assign destinations_ready = (o_body_data_out_ready & NO'(ctx.output_mask)) ==
         NO'(ctx.output_mask);
-    assign commit = retiring && (!emit_result || destinations_ready) &&!fatal_now;
+    // Native FU response, formatted the same for the streamed head and ENGINE_WAIT.
+    logic [D-1:0] s_result;
+    logic [15:0] s_flags;
+
+    always @* begin
+        s_result = ctx.signed_data || ctx.operation == SFT_POLYNOMIAL ?
+            D'($signed(post_value)) : D'(post_value);
+
+        // Conversion flags: 10 input inexact, 11 input saturated,
+        // 12 NaN input, 13 output inexact, 14 output overflow.
+        s_flags = fu_flags[ctx.operation[3:0]*16+:16] | 16'(post_saturated) << 3 |
+            16'(response_conversion[1:0]) << 10 | 16'(output_conversion) << 13;
+
+        if (ctx.output_float != 0) s_result = D'(output_float);
+
+        if (ctx.operation == SFT_LUT && ctx.range_error && (lut_low || lut_high)) begin
+            s_result = '0;
+            s_flags = fu_flags[ctx.operation[3:0]*16+:16] | 16'd1;
+        end
+
+        // A NaN operand has no fixed-point value: an error result of zero.
+        if (response_conversion[2]) begin
+            s_result = '0;
+            s_flags = 16'h1001;
+        end
+    end
+
+    assign s_commit = s_head && destinations_ready &&!fatal_now;
+    assign commit = stream_ok ? s_commit :
+        retiring && (!emit_result || destinations_ready) &&!fatal_now;
+    wire retire_predicate = stream_ok || r_predicate;
+    wire [D-1:0] retire_result = stream_ok ? s_result : q.result;
+    wire [15:0] retire_flags = stream_ok ? s_flags : q.flags;
     logic [M-1:0] result_metadata;
 
     always @* begin
-        result_metadata = q.metadata;
-        result_metadata[CI+V] = !q.predicate;
-        result_metadata[64+:8] = ctx.operation;
-        result_metadata[72+:2] = ctx.quality;
-        result_metadata[80+:32] = ctx.model;
-        result_metadata[112+:16] = q.flags;
-        result_metadata[128+:16] = q.count;
-        result_metadata[144] = q.empty_result;
-        result_metadata[152+:8] = ctx.result_format;
+        result_metadata = stream_ok ? pend_head.metadata : request.metadata;
+        result_metadata[CI+V] = !retire_predicate;
+        if (RESULT_ANNOTATIONS == 1) begin
+            result_metadata[64+:8] = ctx.operation;
+            result_metadata[72+:2] = ctx.quality;
+            result_metadata[80+:32] = ctx.model;
+            result_metadata[112+:16] = retire_flags;
+            result_metadata[128+:16] = stream_ok ? 16'd0 : q.count;
+            result_metadata[144] =!stream_ok && q.empty_result;
+            result_metadata[152+:8] = ctx.result_format;
+        end
     end
 
     for (genvar p = 0; p < NO; p++) begin : g_output
         assign i_body_data_out_valid[p] = commit && emit_result && ctx.output_mask[p];
-        assign i_body_data_out_payload[p*D+:D] = q.result;
+        assign i_body_data_out_payload[p*D+:D] = retire_result;
         assign i_body_data_out_metadata[p*M+:M] = result_metadata;
     end
 
@@ -1541,14 +2136,7 @@ module sft_body #(
 
             if (issue != commit) n.inflight = commit ? q.inflight - 1'b1 : q.inflight + 1'b1;
 
-            if (request_pop && request_valid) begin
-                n.inputs = request.inputs;
-                n.metadata = request.metadata;
-                n.predicate = request.predicate;
-                n.reduction_phase = request.reduction_phase;
-                n.tag = request.tag;
-                n.phase = ENGINE_DISPATCH;
-            end
+            if (serial_start) n.phase = ENGINE_DISPATCH;
 
             if (dispatch) begin
                 n.flags = '0;
@@ -1556,12 +2144,14 @@ module sft_body #(
                 n.empty_result = 1'b0;
                 n.suppress = 1'b0;
 
-                if (!q.predicate) begin
+                if (!r_predicate) begin
                     n.result = '0;
                     n.flags[9] = 1'b1;
                     n.suppress = !ctx.false_token;
                     n.phase = ENGINE_RETIRE;
-                end else if (ctx.operation >= SFT_LUT && ctx.operation <= SFT_EXP) begin
+                end else if (native_operation) begin
+                    n.input_conversion = input_conversion;
+                    n.trig_negate = trig_negate;
                     if (native_accept) n.phase = ENGINE_WAIT;
                 end else begin
                     n.result = math_data;
@@ -1574,9 +2164,9 @@ module sft_body #(
                         n.empty_result = reduction_empty;
                         n.flags[8] = reduction_empty;
                         n.flags[0] = reduction_empty && ctx.empty_policy == 1 &&
-                            q.reduction_phase != REDUCE_CLEAR;
-                        n.suppress = (q.reduction_phase == REDUCE_CLEAR ||
-                            q.reduction_phase == REDUCE_BEGIN || q.reduction_phase == REDUCE_UPDATE)
+                            r_reduction_phase != REDUCE_CLEAR;
+                        n.suppress = (r_reduction_phase == REDUCE_CLEAR ||
+                            r_reduction_phase == REDUCE_BEGIN || r_reduction_phase == REDUCE_UPDATE)
                                 ||
                             (reduction_empty && ctx.empty_policy == 2);
                     end else if (ctx.operation == SFT_ACCUMULATOR) begin
@@ -1593,18 +2183,9 @@ module sft_body #(
                 end
             end
 
-            if (native_consume && fu_valid[ctx.operation]) begin
-                n.result = ctx.signed_data || ctx.operation == SFT_POLYNOMIAL ?
-                    D'($signed(fu_data[ctx.operation*OUTPUT_WIDTH+:OUTPUT_WIDTH])) :
-                    D'(fu_data[ctx.operation*OUTPUT_WIDTH+:OUTPUT_WIDTH]);
-
-                n.flags = fu_flags[ctx.operation*16+:16];
-
-                if (ctx.operation == SFT_LUT && ctx.range_error && (lut_low || lut_high)) begin
-                    n.result = '0;
-                    n.flags = fu_flags[ctx.operation*16+:16] | 16'd1;
-                end
-
+            if (native_consume && fu_valid[ctx.operation[3:0]] &&!stream_ok) begin
+                n.result = s_result;
+                n.flags = s_flags;
                 n.phase = ENGINE_RETIRE;
             end
 
@@ -1612,15 +2193,17 @@ module sft_body #(
                 n.retired = q.retired + 1'b1;
                 n.phase = ENGINE_IDLE;
 
-                if (q.predicate &&!q.flags[0]) begin
+                if (BYPASS_PROFILE == 2 && retire_predicate &&!retire_flags[0]) begin
                     n.previous_valid = 1'b1;
-                    n.previous = q.result;
+                    n.previous = retire_result;
                     n.previous_format = ctx.result_format;
                     n.previous_signed = ctx.signed_data;
                     n.previous_owner = i_owner;
                     n.previous_kernel = i_kernel;
                     n.previous_version = o_body_context_version;
+                end
 
+                if (retire_predicate &&!retire_flags[0]) begin
                     if (ctx.write_rf) begin
                         next_rf_valid[ctx.rf_write] = 1'b1;
                         n.rf_valid = next_rf_valid;
@@ -1650,8 +2233,9 @@ module sft_body #(
         end
     end
 
-    wire all_inputs_empty = input_counts == 0 && predicate_count == 0;
-    wire transport_empty = q.inflight == 0 && q.phase == ENGINE_IDLE && request_count == 0;
+    wire all_inputs_empty = input_counts == 0 && rdu_counts == 0 && predicate_count == 0;
+    wire transport_empty = q.inflight == 0 && q.phase == ENGINE_IDLE && request_count == 0 &&
+        pend_count == 0;
     assign i_body_busy = !transport_empty ||!all_inputs_empty;
     assign i_body_idle = transport_empty && all_inputs_empty;
     assign i_body_safe_point = transport_empty;
@@ -1671,10 +2255,12 @@ module sft_body #(
     // Stall reporting is independent of the shell's clock-enable decision.
     // Reserved internal work keeps activity asserted until it can retire.
     assign i_body_stall_reasons = {6'd0,
-        q.phase == ENGINE_RETIRE &&!destinations_ready,
+        (q.phase == ENGINE_RETIRE || (stream_ok && pend_valid)) &&!destinations_ready,
         q.started &&!q.complete &&!q.advance_context && q.issued < ctx.steps && transport_empty &&
             all_inputs_empty &&!operands_present};
 
+    // A streamed request reaches its FU without the dispatch phase.
+    wire operation_sent = (dispatch && r_predicate) || s_accept;
     logic [31:0] counter_events;
     logic [32*8-1:0] counter_increments;
     logic [32*5-1:0] counter_select;
@@ -1686,11 +2272,10 @@ module sft_body #(
         counter_events[0] = issue;
         counter_events[1] = commit;
 
-        for (int f = 0; f < 10; f++) counter_events[f+2] =
-            dispatch && q.predicate && ctx.operation == f;
+        for (int f = 0; f < 10; f++) counter_events[f+2] = operation_sent && ctx.operation == f;
 
         counter_events[12] = retiring &&!destinations_ready;
-        counter_events[13] = q.inflight >= MAX_INFLIGHT;
+        counter_events[13] = q.inflight >= (stream_ok ? MAX_INFLIGHT + STREAM_DEPTH : MAX_INFLIGHT);
         counter_events[14] = issue &&!offered.predicate;
         counter_events[15] = write_rf;
         counter_events[16] = write_acc;
@@ -1703,52 +2288,74 @@ module sft_body #(
         counter_events[23] = i_clock_enable;
         counter_events[24] = commit && q.flags[0];
 
+        // Spec 6.11.2 SFT counters: table lookups (LUT, EXP range table and
+        // reciprocal/rsqrt seed ROMs), polynomial Horner steps, Newton-Raphson
+        // refinement iterations and one dispatch counter per approximation
+        // quality mode.
+        counter_events[25] = operation_sent && (ctx.operation == SFT_LUT ||
+            ctx.operation == SFT_EXP || ctx.operation == SFT_RECIPROCAL ||
+            ctx.operation == SFT_RSQRT || native_function);
+        counter_events[26] = operation_sent && ctx.operation == SFT_POLYNOMIAL &&
+            ctx.degree != 0;
+        counter_events[27] = operation_sent && (ctx.operation == SFT_RECIPROCAL ||
+            ctx.operation == SFT_RSQRT) && ctx.iterations != 0;
+
+        for (int m = 0; m < 4; m++) counter_events[28+m] = operation_sent &&
+            ctx.operation >= SFT_LUT && ctx.operation <= SFT_EXP && ctx.quality == m;
+
         for (int k = 0; k < 32; k++) begin
             counter_increments[k*8+:8] = 8'd1;
             counter_select[k*5+:5] = 5'(k);
         end
+
+        counter_increments[26*8+:8] = ctx.degree;
+        counter_increments[27*8+:8] = ctx.iterations;
     end
 
-    performance_counters #(
-        .COUNTER_WIDTH(32),
-        .NUM_COUNTERS(32),
-        .NUM_EVENTS(32),
-        .INCREMENT_WIDTH(8),
-        .HAS_SNAPSHOT(0),
-        .HAS_THRESHOLD(0)
-    ) u_counters (
-        .i_clk(i_clk),
-        .i_rstb(i_rstb !== 1'b0),
-        .i_global_enable(reset_known && i_monitor_enable && ctx.monitor),
-        .i_freeze(1'b0),
-        .i_counter_enable('1),
-        .i_clear({32{clear_private}}),
-        .i_event_select(counter_select),
-        .i_event_valid(counter_events),
-        .i_event_increment(counter_increments),
-        .i_threshold_enable('0),
-        .i_threshold_value('0),
-        .i_snapshot(1'b0),
-        .i_read_enable(1'b1),
-        .i_read_snapshot(1'b0),
-        .i_read_index(i_counter_index),
-        .o_read_data(o_counter_data),
-        .o_read_valid(),
-        .o_read_overflow(),
-        .o_counter_overflow(),
-        .o_threshold_event(),
-        .o_config_error(),
-        .o_snapshot_valid()
-    );
+    if (SUPPORT_PERFORMANCE_COUNTERS == 1) begin : g_performance_counters
+        performance_counters #(
+            .COUNTER_WIDTH(32),
+            .NUM_COUNTERS(32),
+            .NUM_EVENTS(32),
+            .INCREMENT_WIDTH(8),
+            .HAS_SNAPSHOT(0),
+            .HAS_THRESHOLD(0)
+        ) u_counters (
+            .i_clk(i_clk),
+            .i_rstb(i_rstb !== 1'b0),
+            .i_global_enable(reset_known && i_monitor_enable && ctx.monitor),
+            .i_freeze(1'b0),
+            .i_counter_enable('1),
+            .i_clear({32{clear_private}}),
+            .i_event_select(counter_select),
+            .i_event_valid(counter_events),
+            .i_event_increment(counter_increments),
+            .i_threshold_enable('0),
+            .i_threshold_value('0),
+            .i_snapshot(1'b0),
+            .i_read_enable(1'b1),
+            .i_read_snapshot(1'b0),
+            .i_read_index(i_counter_index),
+            .o_read_data(o_counter_data),
+            .o_read_valid(),
+            .o_read_overflow(),
+            .o_counter_overflow(),
+            .o_threshold_event(),
+            .o_config_error(),
+            .o_snapshot_valid()
+        );
+    end else begin : g_no_performance_counters
+        assign o_counter_data = '0;
+    end
 
     // Read-only observations used by the Python ownership/retirement checker.
-    wire [D-1:0] result = q.result;
-    wire [15:0] result_flags = q.flags;
-    wire [15:0] result_count = q.count;
-    wire result_empty = q.empty_result;
-    wire result_suppress = q.suppress;
+    wire [D-1:0] result = retire_result;
+    wire [15:0] result_flags = retire_flags;
+    wire [15:0] result_count = stream_ok ? 16'd0 : q.count;
+    wire result_empty =!stream_ok && q.empty_result;
+    wire result_suppress =!stream_ok && q.suppress;
     wire [2:0] engine_phase = q.phase;
     wire [15:0] issued_tag = q.issued;
-    wire [15:0] retired_tag = q.tag;
+    wire [15:0] retired_tag = stream_ok ? pend_head.tag : request.tag;
 endmodule
 `default_nettype wire

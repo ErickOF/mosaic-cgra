@@ -26,6 +26,12 @@ class ExperimentDriver(FabricDriver):
         self.tiles = []
         self.interface = {}
         self.reset_active = False
+        self.agent = None
+        self.supply_ramp = 0
+        self.isolation_seen = {}
+        self.supply_delay = 3
+        self.stuck_peers = {}      # acknowledgement port -> value that never changes
+        self.faulted_tiles = set()  # tiles whose native fault a test provokes on purpose
         self.progress_enabled = os.getenv("THESIS_PROGRESS") == "1"
         self.reported_phase = None
 
@@ -98,16 +104,31 @@ class ExperimentDriver(FabricDriver):
             for out, inp in (("body_power_enable", "body_power_good"),
                              ("body_isolate", "body_isolation_ack")):
                 request, ack = f"o_tile_{ident}_{out}", f"i_tile_{ident}_{inp}"
-                history = self.peer_history.setdefault(request, [0, 0, 0])
+                history = self.peer_history.setdefault(request, [0] * self.supply_delay)
+                if out == "body_power_enable":
+                    # A slower supply ramp repeats the level that is settled now.
+                    # It only stretches supply_delay: zero leaves that delay as requested.
+                    while len(history) < self.supply_ramp:
+                        history.append(history[-1] if history else 0)
                 raw = getattr(self.dut, request).value
                 history.append(int(raw) if raw.is_resolvable else 0)
                 peers[ack] = history.pop(0)
+                if out == "body_isolate":
+                    self.isolation_seen[ident] = peers[ack]
             for out, inp in (("body_save", "body_save_done"),
                              ("body_restore", "body_restore_done")):
                 value = getattr(self.dut, f"o_tile_{ident}_{out}").value
                 peers[f"i_tile_{ident}_{inp}"] = int(value) if value.is_resolvable else 0
-        names = list(dict.fromkeys([*sample, *([] if self.reset_active else self.sample_ports)]))
-        observed = await super().cycle(peers | (values or {}), names)
+        peers |= self.stuck_peers
+        requests, watched = {}, []
+        if self.agent is not None:
+            requests = self.agent.drive(self.cycles)
+            watched = self.agent.names()
+        names = list(dict.fromkeys([*sample, *watched,
+                                    *([] if self.reset_active else self.sample_ports)]))
+        observed = await super().cycle(peers | requests | (values or {}), names)
+        if self.agent is not None:
+            self.agent.observe(observed, self.cycles)
         if not self.reset_active and self.phase in ("kernel", "activity_wait"):
             for tile in self.tiles:
                 prefix = f"o_thesis_tile_{tile['id']}_activity_"
@@ -161,7 +182,7 @@ class ExperimentDriver(FabricDriver):
                                 kind="transfer", tile=ident, direction=group, port=port,
                                 data=word, metadata=metadata))
                 for suffix in ("status_error", "status_fatal_error"):
-                    assert not observed[f"o_tile_{ident}_{suffix}"], (
+                    assert ident in self.faulted_tiles or not observed[f"o_tile_{ident}_{suffix}"], (
                         "Native tile error", ident, self.phase, self.cycles,
                         observed.get(f"o_tile_{ident}_status_error_code"))
                 if observed[f"o_tile_{ident}_status_power_state"] == 4:

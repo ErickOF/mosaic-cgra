@@ -5,6 +5,14 @@ from cocotb.triggers import Timer, ReadOnly
 from pyuvm import ConfigDB, uvm_driver
 from sft.transaction import INPUTS
 
+
+def control_state(body):
+    """The protected control register sits in g_control_single, the plain one in u_control."""
+    try:
+        return body.g_control_single.u_control
+    except AttributeError:
+        return body.u_control
+
 class SftDriver(uvm_driver):
     def build_phase(self):
         self.active = ConfigDB().get(self, '', 'active')
@@ -29,7 +37,7 @@ class SftDriver(uvm_driver):
                     kind, index, mask = item.fault
                     b = d.g_sft.u_body
                     self.forced = (d.o_body_context_image if kind == 'context' else
-                        b.u_control.stored if kind == 'control' else
+                        control_state(b).stored if kind == 'control' else
                         b.u_rf.g_register_file.registers[index])
                     self.forced.value = Force(int(self.forced.value) ^ mask)
             await Timer(2, unit='ns')

@@ -1,6 +1,14 @@
 """Independent integer oracle, slice-valid architectural storage and context codec."""
 from collections import deque
+from pathlib import Path
+import sys
 from bct.model import arithmetic as alu, signed
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'building_blocks'))
+from fp_dot_product.model import dot as fp_dot  # noqa: E402
+from vector_fp32.model import evaluate as fp32_evaluate  # noqa: E402
+from vector_complex.model import evaluate as complex_evaluate  # noqa: E402
+from vector_mx.model import dot as mx_dot  # noqa: E402
 from vct.layout import FIELDS
 
 
@@ -17,7 +25,11 @@ def dimensions(p):
         SA=max(1, (p['ACC_WIDTH'] // p['WRITE_SLICE_WIDTH'] - 1).bit_length()),
         LI=(p['NUM_LANES'] - 1).bit_length(),
         DW=max(1, p['RDU_TOTAL_DELAY_ENTRIES'].bit_length()),
-        SW=(p['DATA_INPUT_PORTS'] + 7).bit_length())
+        SW=(p['DATA_INPUT_PORTS'] + 7).bit_length(),
+        PW=0 if p.get('SUPPORTED_PRECISIONS', 1) == 1 else 2,
+        BRW=1 if p.get('REGISTER_BYPASS', 0) == 2 else 0,
+        RFM=p['VRF_DEPTH'] if p.get('RF_MASK_PER_REGISTER', 0) else
+            p['VRF_DEPTH'] * p['NUM_LANES'] * (p['ACC_WIDTH'] // p['WRITE_SLICE_WIDTH']))
 
 
 def layout(p):
@@ -62,8 +74,36 @@ def payload(values, width):
 
 def operands_used(ctx):
     return (not (ctx['fu'] == 0 and ctx['opcode'] == 17) and not (ctx['fu'] == 0 and ctx['opcode'] == 15 and not ctx['select_mask'] & ctx['lane_mask']),
-            ctx['fu'] == 2 or ctx['fu'] == 0 and ctx['opcode'] not in (5, 16) and (ctx['opcode'] != 15 or ctx['lane_mask'] & ~ctx['select_mask']),
-            ctx['fu'] == 0 and ctx['opcode'] == 21 or ctx['accumulate'])
+            ctx['fu'] in (2, 7) or ctx['fu'] == 6 and (ctx['opcode'] == 5 or 16 <= ctx['opcode'] <= 21 or ctx['opcode'] == 27 or 9 <= ctx['opcode'] <= 13) or ctx['fu'] == 0 and ctx['opcode'] not in (5, 16) and (ctx['opcode'] != 15 or ctx['lane_mask'] & ~ctx['select_mask']),
+            ctx['fu'] == 0 and ctx['opcode'] == 21 or ctx['accumulate'] or ctx['fu'] == 6 and (ctx['opcode'] == 19 or ctx['opcode'] == 13))
+
+
+PRECISION_NAMES = ('native', 'half', 'quarter')
+
+
+def precision_bits(p, mode):
+    """Element bits of precision mode 0 (native), 1 (half) or 2 (quarter)."""
+    return p['ELEMENT_WIDTH'] // (1, 2, 4)[mode]
+
+
+def precision_legal(p, ctx):
+    """Spec 6.5.2 datatype check for the optional precision field."""
+    mode = ctx.get('precision', 0)
+    if mode == 0:
+        return True
+    if mode > 2 or not p.get('SUPPORTED_PRECISIONS', 1) >> mode & 1:
+        return False
+    if ctx['fu'] == 0:
+        return ctx['opcode'] not in (6, 7, 8)
+    return ctx['fu'] in (1, 2)
+
+
+def extend(value, bits, sign, width):
+    """Keep the low bits and extend them to width (two's complement pattern)."""
+    value &= (1 << bits) - 1
+    if sign and value >> (bits - 1) & 1:
+        value |= ((1 << width) - 1) ^ ((1 << bits) - 1)
+    return value
 
 
 def compute(p, ctx, a, b, acc, mask):
@@ -71,6 +111,7 @@ def compute(p, ctx, a, b, acc, mask):
     ln, e, aw = p['NUM_LANES'], p['ELEMENT_WIDTH'], p['ACC_WIDTH']
     em, am = (1 << e) - 1, (1 << aw) - 1
     sign, sat, fu, op = ctx['signed_mode'], ctx['saturate'], ctx['fu'], ctx['opcode']
+    k = precision_bits(p, ctx.get('precision', 0))
     preds = overflows = saturated = value = 0
     def clip(raw, width):
         low, high = (-(1 << (width - 1)), (1 << (width - 1)) - 1) if sign else (0, (1 << width) - 1)
@@ -78,6 +119,10 @@ def compute(p, ctx, a, b, acc, mask):
         return output & ((1 << width) - 1), int(not low <= raw <= high), int(sat and output != raw)
     av = [a >> (l * e) & em for l in range(ln)]
     bv = [b >> (l * e) & em for l in range(ln)]
+    if k < e:
+        # Reduced precision: the upper element slices carry only the extension.
+        av = [extend(v, k, sign, e) for v in av]
+        bv = [extend(v, k, sign, e) for v in bv]
     aa = [signed(v, e) if sign else v for v in av]
     bb = [signed(v, e) if sign else v for v in bv]
     active = [l for l in range(ln) if mask >> l & 1]
@@ -85,8 +130,11 @@ def compute(p, ctx, a, b, acc, mask):
         values = [0] * ln
         for l in active:
             if op < 20:
-                v, flags = alu(p | dict(DATA_WIDTH=e), dict(opcode=op, signed_a=sign,
-                    saturate=sat, select_condition=ctx['select_mask'] >> l & 1), av[l], bv[l])
+                # Element operations execute exactly at k bits, then re-extend.
+                v, flags = alu(p | dict(DATA_WIDTH=k), dict(opcode=op, signed_a=sign,
+                    saturate=sat, select_condition=ctx['select_mask'] >> l & 1),
+                    av[l] & ((1 << k) - 1), bv[l] & ((1 << k) - 1))
+                v = extend(v, k, sign, e)
                 pred, ov, ss = flags[0], flags[5], flags[6]
             else:
                 raw = aa[l] * bb[l]
@@ -102,6 +150,41 @@ def compute(p, ctx, a, b, acc, mask):
             overflows |= ov << l
             saturated |= ss << l
         value = payload(values, lane_width(p, ctx['result_format']))
+    elif fu == 7:
+        # Spec 12.14 requantization: (acc * scale + 2^(shift-1)) >> shift + zero
+        # point (immediate element lane), rounded half up, then saturated or
+        # wrapped to the element width.
+        values = [0] * ln
+        low, high = (-(1 << (e - 1)), (1 << (e - 1)) - 1) if sign else (0, em)
+        for l in active:
+            accv = a >> (l * aw) & am
+            accv = signed(accv, aw) if sign else accv
+            zero = ctx['immediate'] >> (l * e) & em
+            zero = signed(zero, e) if sign else zero
+            prod = accv * bv[l]
+            rounded = prod if op == 0 else (prod + (1 << (op - 1))) >> op
+            y = rounded + zero
+            out = not low <= y <= high
+            overflows |= int(out) << l
+            if sat:
+                saturated |= int(out) << l
+                y = max(low, min(high, y))
+            values[l] = y & em
+        value = payload(values, e)
+    elif fu == 2 and p.get('SUPPORT_MX') and 3 <= op <= 8:
+        # Microscaling dot product (vector_mx): 8-bit elements, E8M0 scales in the immediate,
+        # binary32 in the low accumulator bits; invalid is reported with overflow.
+        terms = [(av[l] & 0xff, bv[l] & 0xff) for l in range(ln)]
+        value, flags = mx_dot(terms, op - 3, ctx['immediate'] & 0xff,
+                              ctx['immediate'] >> 8 & 0xff, mask, ctx['accumulate'],
+                              acc & 0xffffffff)
+        overflows = mask if flags['overflow'] or flags['invalid'] else 0
+    elif fu == 2 and op in (1, 2):
+        # FP16 (1) / BF16 (2) dot product, binary32 in the low accumulator bits;
+        # invalid is reported with overflow and nothing saturates.
+        terms = [(av[l], bv[l]) for l in range(ln)]
+        value, flags = fp_dot(terms, op - 1, mask, ctx['accumulate'], acc & 0xffffffff)
+        overflows = mask if flags['overflow'] or flags['invalid'] else 0
     elif fu in (1, 2):
         if fu == 2: raw = sum(aa[l] * bb[l] for l in active)
         elif op == 0: raw = sum(aa[l] for l in active)
@@ -131,7 +214,94 @@ def compute(p, ctx, a, b, acc, mask):
         width = lane_width(p, ctx['result_format'])
         value = a & ((1 << width) - 1) if ctx['result_format'] >= 3 else payload(
             [a >> (l * width) & ((1 << width) - 1) if l in active else 0 for l in range(ln)], width)
+    elif fu == 6 and p.get('SUPPORT_COMPLEX') and 9 <= op <= 15:
+        # Complex elements ({imaginary, real} halves); the product shift is immediate[4:0].
+        lanes = lambda x: [x >> (l * e) & em for l in range(ln)]
+        words, overflows, saturated = complex_evaluate(op, ln, e, lanes(a), lanes(b),
+            lanes(acc), mask, ctx['immediate'] & 31, ctx['saturate'])
+        value = payload(words, e)
+    elif fu == 6 and op >= 16:
+        # binary32 operations (vector_fp32); operand C is the element vector in acc.
+        vector, scalar, invalid, overflow, _ = fp32_evaluate(
+            ln, op, mask, a, b, acc, sign)
+        value = scalar if op >= 26 else vector
+        overflows = invalid | overflow
+    elif fu == 6:
+        value = extension(p, ctx, av, bv, aa, acc, mask, clip)
+        if isinstance(value, tuple):
+            value, overflows, saturated = value
     return (value if mask else 0), preds, overflows, saturated
+
+
+def output_mask(ctx, mask):
+    """Lanes that carry a result: COMPRESS packs them into the lowest lanes."""
+    if ctx['fu'] == 6 and ctx['opcode'] == 6:
+        return (1 << bin(mask).count('1')) - 1
+    return mask
+
+
+def extension_legal(p, ctx, a, b, mask):
+    """Data-dependent legality of the spec 7.4 optional operations."""
+    op, ln, e = ctx['opcode'], p['NUM_LANES'], p['ELEMENT_WIDTH']
+    if op in (1, 2):
+        return mask != 0
+    if op == 5:
+        return all(b >> (l * e) & ((1 << e) - 1) < ln for l in range(ln) if mask >> l & 1)
+    return True
+
+
+def extension(p, ctx, av, bv, aa, acc, mask, clip):
+    """Spec 7.4.2 rearrangement and 7.4.4 extended reductions (FU 6)."""
+    ln, e, aw = p['NUM_LANES'], p['ELEMENT_WIDTH'], p['ACC_WIDTH']
+    sign, sat, op = ctx['signed_mode'], ctx['saturate'], ctx['opcode']
+    active = [l for l in range(ln) if mask >> l & 1]
+    # Inactive source lanes read as zero, also for PERMUTE and EXPAND.
+    av = [v if mask >> l & 1 else 0 for l, v in enumerate(av)]
+    aa = [v if mask >> l & 1 else 0 for l, v in enumerate(aa)]
+    if op <= 3:
+        if op == 0: raw = sum(aa[l] * aa[l] for l in active)
+        elif op == 3: raw = sum(bin(av[l]).count('1') for l in active)
+        else:
+            # An empty mask is illegal: it issues, commits nothing and stops the tile.
+            if not active: return 0
+            pick = max if op == 1 else min
+            best = pick(aa[l] for l in active)
+            return min(l for l in active if aa[l] == best)
+        if ctx['accumulate']:
+            cv = acc & ((1 << aw) - 1)
+            raw += signed(cv, aw) if sign else cv
+            v, ov, ss = clip(raw, aw)
+            return v, mask if ov else 0, mask if ss else 0
+        return raw & ((1 << aw) - 1)
+    values = [0] * ln
+    overflows = saturated = 0
+    def fit(raw, width, lane):
+        nonlocal overflows, saturated
+        low, high = (-(1 << (width - 1)), (1 << (width - 1)) - 1) if sign else (0, (1 << width) - 1)
+        if not low <= raw <= high:
+            overflows |= 1 << lane
+            if sat:
+                saturated |= 1 << lane
+                raw = min(high, max(low, raw))
+        return raw
+    if op == 4:
+        total = 0
+        for l in active:
+            total += aa[l]
+            values[l] = fit(total, e, l) & ((1 << e) - 1)
+    elif op == 5:
+        for l in active: values[l] = av[bv[l]] if bv[l] < ln else 0  # illegal index: issues and stops
+    elif op == 6:
+        for j, l in enumerate(active): values[j] = av[l]
+    elif op == 7:
+        for j, l in enumerate(active): values[l] = av[j]
+    elif op == 8:
+        h = e // 2
+        for l in active:
+            values[l] = extend(fit(aa[l], h, l), h, sign, e)
+    else:
+        raise ValueError('Illegal extension operation')
+    return payload(values, e), overflows, saturated
 
 
 class Architecture:
@@ -160,7 +330,10 @@ class Architecture:
         d = dimensions(self.p)
         self.mask_valid &= ~c['invalidate_mask']
         for address in range(self.p['VRF_DEPTH']):
-            self.rf_valid[address] &= ~(c['invalidate_rf'] >> (address * d['SM']))
+            if self.p.get('RF_MASK_PER_REGISTER', 0):
+                if c['invalidate_rf'] >> address & 1: self.rf_valid[address] = 0
+            else:
+                self.rf_valid[address] &= ~(c['invalidate_rf'] >> (address * d['SM']))
         for name, storage, lanes in (('vacc', self.vacc, d['LN']), ('predicate', self.pred, d['LN'])):
             for address, state in enumerate(storage):
                 for lane in list(state):

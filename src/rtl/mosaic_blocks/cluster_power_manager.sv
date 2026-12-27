@@ -1,7 +1,11 @@
 `timescale 1ns / 1ps
 `default_nettype none
 
-// Always-on clocked-cluster sequencer. Technology-specific advanced states are guarded off.
+// Always-on clocked-cluster sequencer. Spec 11: clock gating, state retention,
+// power gating (OFF), SRAM low-power modes and DVFS operating points are each
+// enabled by a SUPPORT_* parameter; the physical cells sit outside behind
+// request/acknowledge levels (isolation, retention, power switch, SRAM mode,
+// voltage/clock sources).
 module cluster_power_manager #(
     parameter POWER_PROFILE = 0,
     parameter CLUSTER_ID = 0,
@@ -296,7 +300,10 @@ module cluster_power_manager #(
         (((^NUM_POWER_SWITCH_GROUPS == 1'b0) || (^NUM_POWER_SWITCH_GROUPS == 1'b1)) === 1'b1) &&
         ((64'(NUM_SRAM_POWER_GROUPS) >= 64'd1 && 64'(NUM_SRAM_POWER_GROUPS) <= 64'd8) === 1'b1) &&
         (((^NUM_SRAM_POWER_GROUPS == 1'b0) || (^NUM_SRAM_POWER_GROUPS == 1'b1)) === 1'b1) &&
-        ((64'(NUM_OPERATING_POINTS) >= 64'd1 && 64'(NUM_OPERATING_POINTS) <= 64'd1) === 1'b1) &&
+        ((64'(NUM_OPERATING_POINTS) >= 64'd1 && 64'(NUM_OPERATING_POINTS) <= 64'd16) === 1'b1) &&
+        ((SUPPORT_DVFS == 1 || NUM_OPERATING_POINTS == 1) === 1'b1) &&
+        ((SUPPORT_RETENTION == 0 || SUPPORT_POWER_GATING == 1) === 1'b1) &&
+        ((SUPPORT_SRAM_LOW_POWER == 0 || SUPPORT_POWER_GATING == 1) === 1'b1) &&
         (((^NUM_OPERATING_POINTS == 1'b0) || (^NUM_OPERATING_POINTS == 1'b1)) === 1'b1) &&
         ((64'(POWER_PROFILE) >= 64'd0 && 64'(POWER_PROFILE) <= 64'd4) === 1'b1) &&
         (((^POWER_PROFILE == 1'b0) || (^POWER_PROFILE == 1'b1)) === 1'b1) &&
@@ -404,13 +411,8 @@ module cluster_power_manager #(
         (ASYNC_PHYSICAL_STATUS === 0 || ASYNC_PHYSICAL_STATUS === 1) &&
         (ASYNC_ARRAY_COMMAND === 0 || ASYNC_ARRAY_COMMAND === 1) &&
         (ASYNC_RESET === 0 || ASYNC_RESET === 1) &&
-        (SUPPORT_RETENTION === 0) &&
-        (SUPPORT_POWER_GATING === 0) &&
-        (SUPPORT_DVFS === 0) &&
-        (SUPPORT_SRAM_LOW_POWER === 0) &&
         (ENABLE_TRACE === 0) &&
         (ASYNC_ARRAY_COMMAND === 0) &&
-        (POWER_PROFILE === 0 || POWER_PROFILE === 4) &&
         ((POWER_PROFILE != 4 || CONTROL_PROTECTION != 0) === 1'b1) &&
         tables_valid();
     if (!PARAMETERS_VALID) begin : g_invalid_parameters
@@ -426,6 +428,14 @@ module cluster_power_manager #(
         localparam int S = NUM_SRAM_POWER_GROUPS;
         localparam int H = NUM_RETENTION_GROUPS;
         localparam int MISC = I + R + E + S + 2 * H + 4;
+        // Stable states this profile can reach (bit n = state n).
+        localparam logic [31:0] CAPABILITIES = 32'h0000001e |
+            (SUPPORT_RETENTION ? 32'h00000200 : 32'h0) |
+            (SUPPORT_POWER_GATING ? 32'h00000400 : 32'h0);
+        // SRAM group mode encodings on o_sram_power_mode.
+        localparam logic [1:0] SRAM_ACTIVE = 2'd0;
+        localparam logic [1:0] SRAM_RETAIN = 2'd1;
+        localparam logic [1:0] SRAM_OFF = 2'd2;
         typedef struct packed {
             logic root;
             logic [G-1:0] groups;
@@ -439,6 +449,10 @@ module cluster_power_manager #(
             logic [E-1:0] endpoints;
             logic [E-1:0] injection;
             logic tile_reset;
+            logic [H-1:0] save;
+            logic [H-1:0] restore;
+            logic [P-1:0] power;
+            logic [2*S-1:0] sram;
         } controls_t;
         function automatic controls_t safe_controls();
             controls_t value;
@@ -449,6 +463,7 @@ module cluster_power_manager #(
             value.isolation = '1;
             value.resets = '1;
             value.tile_reset = 1;
+            value.power = '1;
             return value;
         endfunction
         typedef struct packed {
@@ -465,7 +480,7 @@ module cluster_power_manager #(
             value.idle_threshold = 32'(IDLE_ENTRY_CYCLES);
             value.min_residency = 32'(MIN_GATED_RESIDENCY_CYCLES);
             value.wakes = '1;
-            value.states = 32'h0000001e;
+            value.states = CAPABILITIES;
             return value;
         endfunction
         typedef struct packed {
@@ -488,7 +503,13 @@ module cluster_power_manager #(
             logic queued_wake;
             logic test_requested;
             logic reload;
+            logic [R-1:0] reload_mask;
+            logic [H-1:0] ret_mask;
             logic [2:0] outcome;
+            logic restore_pending;
+            logic dvfs;
+            logic [3:0] active_point;
+            logic [3:0] requested_point;
             logic [7:0] outcome_error;
             logic [W-1:0] wakes;
             logic [T-1:0] tile_sent;
@@ -623,7 +644,8 @@ module cluster_power_manager #(
         wire stable_state = stable(q.state) && q.phase == PH_NONE;
         wire command_fire = i_command_valid === 1'b1 && o_command_ready;
         wire response_fire = o_response_valid && i_response_ready === 1'b1;
-        wire [31:0] capabilities = 32'h0000001e;
+        wire [31:0] capabilities = CAPABILITIES;
+        wire powered_down = q.state == CPM_RETENTION || q.state == CPM_OFF;
         validation_response_t validation_response;
         logic [63:0] expected_ack;
         logic [63:0] observed_ack;
@@ -912,14 +934,16 @@ module cluster_power_manager #(
         assign o_isolation_enable = reset_b ? controls.isolation : '1;
         assign o_cluster_reset_request = reset_b ? controls.resets : '1;
         assign o_functional_rstb = functional_rstb;
-        assign o_retention_save = '0;
-        assign o_retention_restore = '0;
-        assign o_power_switch_enable = '1;
-        assign o_sram_power_mode = '0;
-        assign o_active_operating_point = 0;
-        assign o_requested_operating_point = 0;
-        assign o_requested_voltage_id = 0;
-        assign o_requested_clock_id = 0;
+        assign o_retention_save = reset_b ? controls.save : '0;
+        assign o_retention_restore = reset_b ? controls.restore : '0;
+        assign o_power_switch_enable = reset_b ? controls.power : '1;
+        assign o_sram_power_mode = reset_b ? controls.sram : '0;
+        // Spec 11.7 DVFS: the voltage and clock sources follow the requested
+        // point; the active point changes once both report ready again.
+        assign o_active_operating_point = q.active_point;
+        assign o_requested_operating_point = q.requested_point;
+        assign o_requested_voltage_id = q.requested_point;
+        assign o_requested_clock_id = q.requested_point;
         assign o_qualified_power = q.power_qualified && physical_power ? {P{1'b1}} : '0;
         assign o_qualified_clock = q.clock_qualified && physical_clock;
         assign o_qualified_voltage = q.clock_qualified && voltage_ready === 1'b1;
@@ -962,7 +986,7 @@ module cluster_power_manager #(
         assign o_wakeup_ack = wake_ack;
         assign o_state_valid = q.state_valid && !q.fatal && !integrity_bad;
         assign o_test_active = q.state == CPM_TEST;
-        assign o_idle = q.state == CPM_IDLE_ON || q.state == CPM_CLOCK_GATED;
+        assign o_idle = q.state == CPM_IDLE_ON || q.state == CPM_CLOCK_GATED || powered_down;
         assign o_quiescent = reset_b && stable_state && !command_slot.valid &&
             !response_slot.valid && events_empty && !q.request_active && q.wakes == 0 &&
             !q.queued_wake && !q.fatal && !integrity_bad && !test_requested &&
@@ -1009,6 +1033,27 @@ module cluster_power_manager #(
             return sanitized;
         endfunction
 
+        // State policy (spec 11.5). 0 keeps every retention group. On a RETENTION command bits
+        // [H-1:0] name the groups that are saved and restored; the other groups lose their state
+        // and are reinitialized by reset on wake. Bits above H are reserved.
+        function automatic logic policy_legal(input command_t value);
+            if (value.state_policy == 0) return 1'b1;
+            return value.command == CP_RETENTION && SUPPORT_RETENTION != 0 &&
+                (int'(value.state_policy) >> H) == 0;
+        endfunction
+
+        function automatic logic [H-1:0] retention_groups(input command_t value);
+            return value.state_policy == 0 ? {H{1'b1}} : H'(value.state_policy);
+        endfunction
+
+        // Groups reinitialized by reset on the next wake from a powered-down state.
+        function automatic logic [R-1:0] wake_reload_groups(input logic [4:0] state,
+            input logic [H-1:0] kept);
+            if (state == CPM_OFF) return '1;
+            if (state == CPM_RETENTION) return ~R'(kept);
+            return '0;
+        endfunction
+
         function automatic logic [7:0] command_error(input command_t value);
             if (!(^value === 1'b0 || ^value === 1'b1)) return ERR_UNKNOWN;
 
@@ -1019,8 +1064,8 @@ module cluster_power_manager #(
 
             if (!identity_known || value.identity != live_identity) return ERR_IDENTITY;
 
-            if (value.point != 0 || value.state_policy != 0 || value.flags[15:3] != 0)
-                return ERR_UNSUPPORTED;
+            if (int'(value.point) >= NUM_OPERATING_POINTS || !policy_legal(value) ||
+                value.flags[15:3] != 0) return ERR_UNSUPPORTED;
 
             if ((value.flags[2:0] != 0) && i_system_privileged !== 1'b1) return ERR_AUTHORITY;
 
@@ -1038,13 +1083,37 @@ module cluster_power_manager #(
                         i_array_execution_hold !== 1'b1))) return ERR_AUTHORITY;
                     return ERR_NONE;
                 end
-                CP_RUN: begin
-                    if (value.target != CPM_ACTIVE) return ERR_COMMAND;
+                CP_RUN, CP_IDLE_ON: begin
+                    if (value.target != (value.command == CP_RUN ? CPM_ACTIVE : CPM_IDLE_ON))
+                        return ERR_COMMAND;
                     if (q.state == CPM_CLOCK_GATED && q.residency < policy.min_residency &&
-                        !value.flags[0]) return ERR_RESIDENCY;
+                        !value.flags[0] && value.command == CP_RUN) return ERR_RESIDENCY;
+                    // Leaving a power-gated state early wastes its entry energy.
+                    if (!value.flags[0] && ((q.state == CPM_RETENTION &&
+                        q.residency < 32'(MIN_RETENTION_RESIDENCY_CYCLES)) ||
+                        (q.state == CPM_OFF && q.residency < 32'(MIN_OFF_RESIDENCY_CYCLES))))
+                        return ERR_RESIDENCY;
                 end
-                CP_IDLE_ON: if (value.target != CPM_IDLE_ON) return ERR_COMMAND;
-                CP_CLOCK_GATE: if (value.target != CPM_CLOCK_GATED) return ERR_COMMAND;
+                CP_CLOCK_GATE: if (value.target != CPM_CLOCK_GATED || powered_down)
+                    return ERR_COMMAND;
+                CP_RETENTION, CP_OFF: begin
+                    if ((value.command == CP_RETENTION ? SUPPORT_RETENTION : SUPPORT_POWER_GATING)
+                        == 0) return ERR_UNSUPPORTED;
+                    if (value.target != (value.command == CP_RETENTION ? CPM_RETENTION : CPM_OFF)
+                        || !(q.state == CPM_ACTIVE || q.state == CPM_STALLED ||
+                        q.state == CPM_IDLE_ON)) return ERR_COMMAND;
+                    // Spec 11.10 break-even: the expected idle time must cover
+                    // the state's minimum residency unless the caller forces it.
+                    if (ENABLE_BREAK_EVEN_CHECK && !value.flags[0] && value.expected_idle <
+                        48'(value.command == CP_RETENTION ? MIN_RETENTION_RESIDENCY_CYCLES :
+                        MIN_OFF_RESIDENCY_CYCLES)) return ERR_RESIDENCY;
+                end
+                CP_SET_POINT: begin
+                    if (SUPPORT_DVFS == 0) return ERR_UNSUPPORTED;
+                    if ((value.target != CPM_ACTIVE && value.target != CPM_IDLE_ON) ||
+                        !(q.state == CPM_ACTIVE || q.state == CPM_STALLED ||
+                        q.state == CPM_IDLE_ON)) return ERR_COMMAND;
+                end
                 default: return ERR_UNSUPPORTED;
             endcase
 
@@ -1289,6 +1358,7 @@ module cluster_power_manager #(
                             d.target = CPM_IDLE_ON;
                             d.phase = PH_POWER;
                             d.reload = 1;
+                            d.reload_mask = '1;
                             d.start_time = time_value;
                             controls_d = safe_controls();
                         end else if (q.state == CPM_TEST) begin
@@ -1301,6 +1371,7 @@ module cluster_power_manager #(
                                 d.phase = PH_RESET_HOLD;
                                 d.target = CPM_IDLE_ON;
                                 d.reload = 1;
+                                d.reload_mask = '1;
                                 d.start_time = time_value;
                                 controls_d.root = 1;
                                 controls_d.groups = '1;
@@ -1313,7 +1384,8 @@ module cluster_power_manager #(
                                 d.identity = live_identity;
                                 d.run_authorized = 0;
 
-                                if (q.state != CPM_CLOCK_GATED) d.state = CPM_IDLE_ON;
+                                if (q.state != CPM_CLOCK_GATED && !powered_down)
+                                    d.state = CPM_IDLE_ON;
 
                                 d.state_valid = 0;
                                 d.wakes = 0;
@@ -1323,7 +1395,12 @@ module cluster_power_manager #(
                                 if ((mandatory_wake || (ordinary_wake &&
                                     q.residency >= policy.min_residency)) && authority)
                                     begin_wake = 1;
-                            end else if (test_requested && i_test_authorized === 1'b1 &&
+                            end else if (powered_down) begin
+                                if ((mandatory_wake || (ordinary_wake && q.residency >=
+                                    32'(q.state == CPM_RETENTION ? MIN_RETENTION_RESIDENCY_CYCLES :
+                                    MIN_OFF_RESIDENCY_CYCLES))) && authority) begin_wake = 1;
+                            end else if (!powered_down && test_requested &&
+                                i_test_authorized === 1'b1 &&
                                 i_array_execution_hold === 1'b1 && authority && terminal_capacity)
                                     begin
                                 d.target = CPM_TEST;
@@ -1363,11 +1440,64 @@ module cluster_power_manager #(
 
                         if (phase_ack && q.qualification >= 32'(POWER_STABLE_CYCLES) - 1) begin
                             d.power_qualified = 1;
-                            d.phase = PH_CLOCK;
-                            d.state = CPM_CLOCK_STARTING;
-                            controls_d.root = 1;
-                            controls_d.groups = '1;
-                            controls_d.tile_reset = 0;
+
+                            if (SUPPORT_SRAM_LOW_POWER && controls.sram != '0) begin
+                                controls_d.sram = '0;
+                                d.phase = PH_SRAM_UP;
+                            end else if (q.restore_pending) begin
+                                d.phase = PH_RESTORE;
+                                d.state = CPM_RESTORING;
+                                controls_d.restore = q.ret_mask;
+                            end else begin
+                                d.phase = PH_CLOCK;
+                                d.state = CPM_CLOCK_STARTING;
+                                controls_d.root = 1;
+                                controls_d.groups = '1;
+                                controls_d.tile_reset = 0;
+                            end
+                        end
+                    end
+                    PH_SRAM_UP: begin
+                        timeout_limit = 32'(POWER_TIMEOUT_CYCLES);
+                        phase_ack = sram_ack === {S{1'b1}};
+
+                        if (phase_ack && q.qualification >= 32'(PHYSICAL_ACK_STABLE_CYCLES) - 1)
+                            begin
+                            if (q.restore_pending) begin
+                                d.phase = PH_RESTORE;
+                                d.state = CPM_RESTORING;
+                                controls_d.restore = q.ret_mask;
+                            end else begin
+                                d.phase = PH_CLOCK;
+                                d.state = CPM_CLOCK_STARTING;
+                                controls_d.root = 1;
+                                controls_d.groups = '1;
+                                controls_d.tile_reset = 0;
+                            end
+                        end
+                    end
+                    PH_RESTORE: begin
+                        // Raise restore until every retention group acknowledges,
+                        // then drop it and wait for the acknowledgements to clear.
+                        timeout_limit = 32'(RETENTION_TIMEOUT_CYCLES);
+                        phase_ack = controls.restore != '0 ? restore_ack === controls.restore :
+                            restore_ack === {H{1'b0}};
+
+                        if (phase_ack && q.qualification >= 32'(PHYSICAL_ACK_STABLE_CYCLES) - 1)
+                            begin
+                            d.qualification = 0;
+
+                            if (controls.restore != '0) controls_d.restore = '0;
+                            else begin
+                                d.restore_pending = 0;
+                                // Groups that lost their state stay in reset until reinitialized.
+                                controls_d.resets = q.reload ? q.reload_mask : '0;
+                                d.phase = PH_CLOCK;
+                                d.state = CPM_CLOCK_STARTING;
+                                controls_d.root = 1;
+                                controls_d.groups = '1;
+                                controls_d.tile_reset = 0;
+                            end
                         end
                     end
                     PH_CLOCK: begin
@@ -1380,7 +1510,7 @@ module cluster_power_manager #(
                             if (q.reload) begin
                                 d.phase = PH_RESET_HOLD;
                                 d.state = CPM_REINITIALIZING;
-                                controls_d.resets = '1;
+                                controls_d.resets = q.reload_mask;
                             end else begin
                                 d.phase = PH_TILE_CONFIG;
                                 d.configured = 0;
@@ -1389,7 +1519,7 @@ module cluster_power_manager #(
                     end
                     PH_RESET_HOLD: begin
                         timeout_limit = 32'(CLOCK_TIMEOUT_CYCLES);
-                        phase_ack = reset_ack === {R{1'b1}};
+                        phase_ack = reset_ack === controls.resets;
 
                         if (phase_ack && q.qualification >= 32'(RESET_HOLD_CYCLES) - 1) begin
                             d.phase = PH_RESET_RELEASE;
@@ -1447,7 +1577,7 @@ module cluster_power_manager #(
                                 controls_d.resets = '1;
                                 controls_d.groups = '1;
                                 d.phase = PH_TEST_ISOLATE;
-                            end else if (q.target == CPM_IDLE_ON) d.phase = PH_VALIDATE;
+                            end else if (q.target == CPM_IDLE_ON && !q.dvfs) d.phase = PH_VALIDATE;
                             else begin
                                 controls_d.root = 0;
                                 controls_d.groups = 0;
@@ -1574,8 +1704,97 @@ module cluster_power_manager #(
                         phase_ack = clock_stopped === 1'b1;
                         if (phase_ack && q.qualification >= 32'(PHYSICAL_ACK_STABLE_CYCLES) - 1 &&
                             terminal_ready) begin
-                            d.state = CPM_CLOCK_GATED;
+                            if (q.dvfs) begin
+                                d.phase = PH_VOLTAGE;
+                                d.state = CPM_DVFS_TRANSITION;
+                            end else if (q.target == CPM_RETENTION) begin
+                                d.phase = PH_SAVE;
+                                d.state = CPM_SAVING;
+                                controls_d.save = q.ret_mask;
+                            end else if (q.target == CPM_OFF) begin
+                                d.phase = PH_ISOLATE;
+                                d.state = CPM_ISOLATING;
+                                controls_d.isolation = '1;
+                            end else begin
+                                d.state = CPM_CLOCK_GATED;
+                                complete = 1;
+                            end
+                        end
+                    end
+                    PH_SAVE: begin
+                        // Spec 11.5 retention: save with the clock stopped, then
+                        // release save once every group acknowledged it.
+                        timeout_limit = 32'(RETENTION_TIMEOUT_CYCLES);
+                        phase_ack = controls.save != '0 ? save_ack === controls.save :
+                            save_ack === {H{1'b0}};
+
+                        if (phase_ack && q.qualification >= 32'(PHYSICAL_ACK_STABLE_CYCLES) - 1)
+                            begin
+                            d.qualification = 0;
+
+                            if (controls.save != '0) controls_d.save = '0;
+                            else begin
+                                d.phase = PH_ISOLATE;
+                                d.state = CPM_ISOLATING;
+                                controls_d.isolation = '1;
+                            end
+                        end
+                    end
+                    PH_ISOLATE: begin
+                        timeout_limit = 32'(DRAIN_TIMEOUT_CYCLES);
+                        phase_ack = isolation_ack === {I{1'b1}};
+
+                        if (phase_ack && q.qualification >= 32'(ISOLATION_SETUP_CYCLES) - 1) begin
+                            if (SUPPORT_SRAM_LOW_POWER) begin
+                                controls_d.sram = {S{q.target == CPM_RETENTION ? SRAM_RETAIN :
+                                    SRAM_OFF}};
+                                d.phase = PH_SRAM_DOWN;
+                            end else begin
+                                controls_d.power = '0;
+                                controls_d.tile_reset = 1;
+                                d.phase = PH_POWER_DOWN;
+                                d.state = CPM_POWERING_DOWN;
+                            end
+                        end
+                    end
+                    PH_SRAM_DOWN: begin
+                        timeout_limit = 32'(POWER_TIMEOUT_CYCLES);
+                        phase_ack = sram_ack === {S{1'b1}};
+
+                        if (phase_ack && q.qualification >= 32'(PHYSICAL_ACK_STABLE_CYCLES) - 1)
+                            begin
+                            controls_d.power = '0;
+                            controls_d.tile_reset = 1;
+                            d.phase = PH_POWER_DOWN;
+                            d.state = CPM_POWERING_DOWN;
+                        end
+                    end
+                    PH_POWER_DOWN: begin
+                        timeout_limit = 32'(POWER_TIMEOUT_CYCLES);
+                        phase_ack = power_good === {P{1'b0}} && switches === {P{1'b0}};
+
+                        if (phase_ack && q.qualification >= 32'(POWER_STABLE_CYCLES) - 1 &&
+                            terminal_ready) begin
+                            d.state = q.target;
+                            d.power_qualified = 0;
+                            d.clock_qualified = 0;
+                            d.restore_pending = q.target == CPM_RETENTION;
+                            d.reload_mask = wake_reload_groups(q.target, q.ret_mask);
+                            d.reload = d.reload_mask != '0;
+                            d.state_valid = q.target == CPM_RETENTION && q.state_valid;
                             complete = 1;
+                        end
+                    end
+                    PH_VOLTAGE: begin
+                        // Spec 11.7: the clock is stopped while the voltage and
+                        // clock sources move to the requested point.
+                        timeout_limit = 32'(VOLTAGE_TIMEOUT_CYCLES);
+                        phase_ack = voltage_ready === 1'b1 && clock_ready === 1'b1;
+
+                        if (phase_ack && q.qualification >= 32'(POWER_STABLE_CYCLES) - 1) begin
+                            d.active_point = q.requested_point;
+                            d.dvfs = 0;
+                            begin_wake = 1;
                         end
                     end
                     PH_TEST_ISOLATE: begin
@@ -1653,6 +1872,7 @@ module cluster_power_manager #(
                         d.previous = q.state;
                         d.start_time = time_value;
                         d.target = incoming.target;
+                        if (incoming.command == CP_RETENTION) d.ret_mask = retention_groups(incoming);
 
                         if (incoming.command == CP_RECOVER) begin
                             d.recovering = 1;
@@ -1661,15 +1881,23 @@ module cluster_power_manager #(
                             d.identity = live_identity;
                             d.boot_generation = i_system_reset_generation;
                             d.reload = 1;
+                            d.reload_mask = '1;
                             d.power_qualified = 0;
                             d.clock_qualified = 0;
                             d.state_valid = 0;
                             d.request_active = 0;
                             d.request_sent = 0;
                             controls_d = safe_controls();
-                        end else if (incoming.command == CP_RUN || q.state == CPM_CLOCK_GATED)
-                            begin_wake = 1;
-                        else begin_drain = 1;
+                        end else if (incoming.command == CP_RUN || q.state == CPM_CLOCK_GATED ||
+                            powered_down) begin_wake = 1;
+                        else begin
+                            if (incoming.command == CP_SET_POINT) begin
+                                d.dvfs = 1;
+                                d.requested_point = incoming.point;
+                            end
+
+                            begin_drain = 1;
+                        end
                     end
                 end
 
@@ -1679,6 +1907,7 @@ module cluster_power_manager #(
                     d.phase = PH_CLOCK;
                     d.state = CPM_CLOCK_STARTING;
                     d.reload = 0;
+                    d.reload_mask = '0;
                     d.request_active = 0;
                     d.request_sent = 0;
                     d.configured = 0;
@@ -1698,6 +1927,21 @@ module cluster_power_manager #(
                     controls_d.write_disable = 1;
                     controls_d.tile_reset = 0;
 
+                    // Spec 11: leaving retention or OFF starts from the power rail.
+                    if (powered_down) begin
+                        d.phase = PH_POWER;
+                        d.state = CPM_POWERING_UP;
+                        d.power_qualified = 0;
+                        d.clock_qualified = 0;
+                        d.reload_mask = wake_reload_groups(q.state, q.ret_mask);
+                        d.reload = d.reload_mask != '0;
+                        d.restore_pending = q.state == CPM_RETENTION;
+                        controls_d.root = 0;
+                        controls_d.groups = '0;
+                        controls_d.power = '1;
+                        controls_d.tile_reset = 1;
+                    end
+
                     if (q.phase == PH_NONE) begin
                         d.outcome = STATUS_OK;
                         d.outcome_error = ERR_NONE;
@@ -1711,6 +1955,7 @@ module cluster_power_manager #(
                 end
 
                 if (begin_drain) begin
+                    if (!command_fire || incoming.command != CP_SET_POINT) d.dvfs = 0;
                     d.previous = q.state;
                     d.start_time = time_value;
                     d.phase = PH_DRAIN;
@@ -1750,6 +1995,10 @@ module cluster_power_manager #(
                             PH_TILE_CONFIG, PH_TILE_RUN, PH_TILE_IDLE: error = ERR_TILE_TIMEOUT;
                             PH_POWER: error = ERR_POWER_TIMEOUT;
                             PH_CLOCK, PH_CLOCK_STOP: error = ERR_CLOCK_TIMEOUT;
+                            PH_SRAM_DOWN, PH_SRAM_UP, PH_POWER_DOWN, PH_VOLTAGE:
+                                error = ERR_POWER_TIMEOUT;
+                            PH_SAVE, PH_RESTORE: error = ERR_PHYSICAL_ACK;
+                            PH_ISOLATE: error = ERR_ISOLATION_TIMEOUT;
                             PH_RESET_HOLD, PH_RESET_RELEASE: error = ERR_RESET_TIMEOUT;
                             PH_VALIDATE: error = ERR_REVALIDATE_TIMEOUT;
                             PH_DEISOLATE, PH_TEST_ISOLATE: error = ERR_ISOLATION_TIMEOUT;
@@ -1824,6 +2073,11 @@ module cluster_power_manager #(
                             controls_d.operand = 1;
                             controls_d.write_disable = 1;
                         end
+                        CPM_RETENTION, CPM_OFF: begin
+                            controls_d = safe_controls();
+                            controls_d.power = '0;
+                            controls_d.sram = controls.sram;
+                        end
                         CPM_TEST: begin
                             controls_d = safe_controls();
                             controls_d.tile_reset = 0;
@@ -1839,7 +2093,7 @@ module cluster_power_manager #(
                 // timeout containment, then functional sequencing. Raw asynchronous
                 // status never drives these requests or a clock directly.
                 if (q.phase == PH_NONE && q.state != CPM_RESET && q.state != CPM_ERROR &&
-                    !physical_clock) fault = ERR_CLOCK_LOSS;
+                    !powered_down && !physical_clock) fault = ERR_CLOCK_LOSS;
 
                 if (stable_state && q.state_valid && !q.fatal &&
                     (q.state == CPM_ACTIVE || q.state == CPM_STALLED ||
@@ -1852,11 +2106,14 @@ module cluster_power_manager #(
                     if (clock_stopped !== !controls.root) fault = ERR_CLOCK_LOSS;
                 end
 
-                if (save_ack !== {H{1'b0}} || restore_ack !== {H{1'b0}}) begin
+                if ((save_ack !== {H{1'b0}} || restore_ack !== {H{1'b0}}) &&
+                    q.phase != PH_SAVE && q.phase != PH_RESTORE) begin
                     if (error == ERR_NONE) error = ERR_PHYSICAL_ACK;
                 end
 
-                if (q.state != CPM_RESET && q.state != CPM_ERROR && !physical_power)
+                if (q.state != CPM_RESET && q.state != CPM_ERROR && !physical_power &&
+                    !powered_down && q.phase != PH_POWER_DOWN && q.phase != PH_POWER &&
+                    q.phase != PH_SRAM_DOWN && q.phase != PH_SRAM_UP)
                     fault = ERR_POWER_LOSS;
 
                 if (thermal === 1'b1) fault = ERR_THERMAL;

@@ -22,12 +22,61 @@ from flavor.generate import digest as file_digest, generate as base_generate, ve
 from flavor.model import generator, resolve
 
 
+POWER_GROUP_MODULE = "building_blocks/power_group_controller"
+
+
 class ExperimentFabric(fabric.Fabric):
-    def __init__(self, activity_mask=None):
+    def __init__(self, activity_mask=None, power_group=None):
         super().__init__()
         self.activity_mask = activity_mask
+        self.power_group = power_group
+        self.power_tiles = []
+
+    def route_power_requests(self, module, prefix, bindings, expose):
+        """Send the native power request of one tile through the group controller."""
+        if module not in ("mosaic_blocks/bct", "mosaic_blocks/vct"):
+            return bindings, expose
+        bindings, expose = dict(bindings), dict(expose)
+        for name in ("i_power_request_valid", "o_power_request_ready", "i_power_request_state",
+                     "o_power_response_valid", "i_power_response_ready"):
+            expose.pop(name)
+            bindings[name] = self.wire(f"{prefix}_shell_{name[2:]}",
+                                       3 if name == "i_power_request_state" else 1)
+        self.power_tiles.append(prefix)
+        return bindings, expose
+
+    def connect_power_group(self):
+        """One request port for any set of BCT/VCT bodies; native ports keep their names."""
+        tiles = self.power_tiles
+        if not tiles:
+            raise ValueError("A power group needs at least one BCT or VCT")
+        parameters = dict(TILES=len(tiles), TAG_WIDTH=8) | self.power_group
+        catalog = self.port_catalog(POWER_GROUP_MODULE, parameters)
+        bindings = dict(i_clk="gclk", i_rstb="i_rstb")
+        expose = {name: name[:2] + "power_group_" + name[2:] for name in catalog
+                  if name.startswith(("i_request_", "o_request_", "i_response_", "o_response_"))}
+        expose["o_busy"] = "o_power_group_busy"
+        join = lambda names: "{" + ", ".join(reversed(names)) + "}"
+        for name, native in (("i_tile_request_valid", "i_power_request_valid"),
+                             ("i_tile_request_state", "i_power_request_state"),
+                             ("i_tile_response_ready", "i_power_response_ready")):
+            width = 3 if name.endswith("state") else 1
+            bindings[name] = join([self.port(f"i_{t}_{native[2:]}", "input", width)
+                                   for t in tiles])
+        for name, native in (("o_tile_request_ready", "o_power_request_ready"),
+                             ("o_tile_response_valid", "o_power_response_valid")):
+            bindings[name] = join([self.port(f"o_{t}_{native[2:]}", "output") for t in tiles])
+        for name in ("i_shell_request_ready", "i_shell_response_valid", "o_shell_request_valid",
+                     "o_shell_request_state", "o_shell_response_ready"):
+            bindings[name] = join([f"{t}_shell_power_{name[8:]}" for t in tiles])
+        bindings["i_shell_response_error"] = join([f"o_{t}_power_response_error" for t in tiles])
+        bindings["i_shell_power_state"] = join([f"o_{t}_status_power_state" for t in tiles])
+        bindings["i_shell_quiescent"] = join([f"o_{t}_status_quiescent" for t in tiles])
+        super().instance(POWER_GROUP_MODULE, "power_group", parameters, parameters, bindings, expose)
 
     def instance(self, module, prefix, aliases, parameters=None, bindings=None, expose=None):
+        if self.power_group is not None:
+            bindings, expose = self.route_power_requests(module, prefix, bindings, expose)
         if module == "mosaic_blocks/cluster_memory_bridge":
             bindings = dict(bindings)
             valid_target, ready_source = bindings["o_request_valid"], bindings["i_request_ready"]
@@ -87,8 +136,14 @@ class ExperimentFabric(fabric.Fabric):
         super().assign(left, right)
 
 
-def generate(document, output, *, power=False, activity_mask=None):
-    """Extend a verified immutable export; ordinary app exports are untouched."""
+def generate(document, output, *, power=False, activity_mask=None, power_group=None):
+    """Extend a verified immutable export; ordinary app exports are untouched.
+
+    power_group=None leaves the per-tile power requests alone. A mapping of
+    power_group_controller parameters adds one request port for a set of tiles.
+    """
+    if power_group is not None and not power:
+        raise ValueError("A power group needs the power model")
     try:
         source, base = base_generate(document, Path(output) / "base")
     except OSError as error:
@@ -108,8 +163,12 @@ def generate(document, output, *, power=False, activity_mask=None):
             native["parameters"]["SUPPORT_POWER_OFF"] = 1
     files = sorted(Path(__file__).parent.glob("*.py"))
     fingerprints = {str(p.relative_to(ROOT)): file_digest(p) for p in files}
+    if power_group is not None:
+        group_source = ROOT / f"src/rtl/{POWER_GROUP_MODULE}.sv"
+        fingerprints[str(group_source.relative_to(ROOT))] = file_digest(group_source)
     identity = digest(dict(base_build=base["build_id"], power_model=power, activity_mask=activity_mask,
-                           experiment_sources=fingerprints))
+                           experiment_sources=fingerprints) |
+                      ({} if power_group is None else dict(power_group=power_group)))
     target = Path(output) / resolved["name"] / identity
     if target.exists():
         return target, verify_bundle(target)
@@ -120,7 +179,13 @@ def generate(document, output, *, power=False, activity_mask=None):
     shutil.copytree(source, target)
     try:
         wrapper, tiles, boundaries = fabric.build(resolved["cluster"], geometry,
-                                                 wrapper=ExperimentFabric(activity_mask))
+                                                 wrapper=ExperimentFabric(activity_mask, power_group))
+        if power_group is not None:
+            wrapper.connect_power_group()
+            shutil.copyfile(group_source, target / f"rtl/{POWER_GROUP_MODULE}.sv")
+            listing = target / "sources.f"
+            listing.write_text(listing.read_text().replace("rtl/cluster.sv",
+                f"rtl/{POWER_GROUP_MODULE}.sv\nrtl/cluster.sv"))
         if activity_mask is not None:
             from integrated import apply
             apply(target, activity_mask)
@@ -133,6 +198,9 @@ def generate(document, output, *, power=False, activity_mask=None):
                 metadata="explicit per-packet native receiver metadata; data remains unmodified",
                 stalls="native output valid/ready are gated together",
                 domains=domains(resolved["cluster"])))
+        if power_group is not None:
+            manifest["experiment"]["power_group"] = dict(parameters=power_group,
+                tiles=[int(name.removeprefix("tile_")) for name in wrapper.power_tiles])
         manifest["manifest_sha256"] = digest(manifest)
         rtl = target / "rtl/cluster.sv"
         rtl.write_text(generator.format_rtl(wrapper.render(manifest["manifest_sha256"])))

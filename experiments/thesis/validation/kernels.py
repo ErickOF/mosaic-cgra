@@ -12,7 +12,7 @@ def compute_contexts(module, p, case, vector, monitor):
         s = bct_sources(p)
         base = dict(schema=1, signed_a=1, signed_b=1, output_mask=1,
                     iterations=1, terminal=1, monitor=monitor)
-        if family == "dot":
+        if family in ("dot", "matvec"):
             operations = [(0, dict(fu=0, opcode=16, source_a=0))] if vector else [
                 (0, dict(fu=1, source_a=0, source_b=1))]
             operations.append((1, dict(fu=0, opcode=0, source_a=0, source_b=1)))
@@ -28,7 +28,7 @@ def compute_contexts(module, p, case, vector, monitor):
         source_a=0, lane_mask=(1 << p["NUM_LANES"]) - 1,
         runtime_tail=(1 << p["NUM_LANES"]) - 1, tail_mask=1,
         output_mask=1, iterations=1, terminal=1, monitor=monitor)
-    if family == "dot":
+    if family in ("dot", "matvec"):
         operations = [(cid, dict(fu=2, opcode=0, source_b=1, result_format=4)) for cid in (0, 1)]
     else:
         coefficients = [case["coefficients"][0] if family == "fir" else case["coefficient"]] * 3
@@ -68,6 +68,7 @@ class NativeKernels:
             load = self.descriptor(source, address=address, element_log2=0 if byte else 2,
                                    output_log2=4)
             await self.transfer_to(source, ident, load, port=port, metadata=meta)
+            await self.probe_pending_off(ident)
         await self.store_compute(ident, store)
 
     async def dot_kernel(self, case, lanes):
@@ -83,6 +84,10 @@ class NativeKernels:
             else:
                 bct, vct = self.bct, self.vct
                 cid = self.packet_index % 2
+                if self.job.get("routes_first"):
+                    # As in AXPY: this route needs no compute body and can cover a wake-up.
+                    await self.route(self.msts[0], bct, 0)
+                    self.prepared_route = (self.msts[0], bct, 0)
                 await self.start_compute(bct, 0)
                 await self.start_compute(vct, cid)
                 store = self.descriptor(self.msts[0], store=True, destination=partial,
@@ -92,6 +97,7 @@ class NativeKernels:
                                         element_log2=0, lanes_log2=active.bit_length() - 1)
                 await self.transfer_to(self.msts[0], bct, load,
                                        metadata=self.versions[bct, 0] << 2)
+                await self.probe_pending_off(bct)
                 meta = self.vector_metadata(vct, cid, active)
                 await self.transfer_to(bct, vct, None, metadata=meta)
                 load = self.descriptor(self.msts[1], address=m["y_base"] + offset,
@@ -104,6 +110,18 @@ class NativeKernels:
                 for i in range(offset, offset + active)) & 0xFFFFFFFF
             offset += active
             self.packet_index += 1
+
+    async def matvec_kernel(self, case, lanes):
+        """Each row is one dot product; consecutive rows alternate the mapped pairs."""
+        m, columns = case["memory"], case["count"]
+        home = self.bct, self.vct
+        for row in range(case["rows"]):
+            self.bct, self.vct = self.pairs[row % len(self.pairs)]
+            stage = dict(case, workload="dot", y=case["y"][row * columns:(row + 1) * columns],
+                memory=m | dict(y_base=m["y_base"] + row * columns,
+                                output_base=m["output_base"] + 4 * row))
+            await self.dot_kernel(stage, lanes)
+        self.bct, self.vct = home
 
     async def fir_kernel(self, case, lanes):
         m = case["memory"]

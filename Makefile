@@ -23,6 +23,15 @@ PREDICATE_UNIT_TEST_DIR := $(PROJECT_ROOT)/src/val/building_blocks/predicate_uni
 VECTOR_REDUCTION_TEST_DIR := $(PROJECT_ROOT)/src/val/building_blocks/vector_reduction
 VECTOR_LANE_TEST_DIR := $(PROJECT_ROOT)/src/val/building_blocks/vector_lane
 SCALAR_ALU_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/scalar_alu))
+SCALAR_EXTENSION_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/scalar_extension))
+FP_MULTIPLIER_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/fp_multiplier))
+FP_DOT_PRODUCT_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/fp_dot_product))
+VECTOR_FP32_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/vector_fp32))
+VECTOR_COMPLEX_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/vector_complex))
+VECTOR_MX_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/vector_mx))
+SFT_FUNCTION_UNIT_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/sft_function_unit))
+SFT_SOFTMAX_UNIT_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/sft_softmax_unit))
+FLOAT_CONVERT_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/float_convert))
 NOC_ROUTER_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/noc_router))
 MULTIPLIER_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/multiplier))
 MAC_TEST_DIR := $(firstword $(wildcard $(PROJECT_ROOT)/src/val/*/mac))
@@ -249,6 +258,8 @@ _RTL_SOURCES_mst := $(PROJECT_ROOT)/src/rtl/common/ecc_pkg.sv $(PROJECT_ROOT)/sr
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/banked_scratchpad_counters.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/banked_scratchpad_state.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/mst.sv \
+    $(PROJECT_ROOT)/src/rtl/common/clock_gate.sv \
+    $(PROJECT_ROOT)/src/rtl/mosaic_blocks/body_clock_root.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/mst_body.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/mst_channel.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/mst_command_queue.sv \
@@ -276,6 +287,8 @@ _BCT_SOURCES := $(_TILE_SHELL_SOURCES) $(PROJECT_ROOT)/src/rtl/mosaic_blocks/bct
     $(PROJECT_ROOT)/src/rtl/building_blocks/mac.sv \
     $(PROJECT_ROOT)/src/rtl/building_blocks/accumulator.sv \
     $(PROJECT_ROOT)/src/rtl/building_blocks/predicate_unit.sv \
+    $(PROJECT_ROOT)/src/rtl/common/clock_gate.sv \
+    $(PROJECT_ROOT)/src/rtl/mosaic_blocks/body_clock_root.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/bct_body.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/bct.sv
 _RTL_SOURCES_bct := $(_BCT_SOURCES)
@@ -328,6 +341,8 @@ _VCT_SOURCES := $(PROJECT_ROOT)/src/rtl/common/ecc_pkg.sv $(PROJECT_ROOT)/src/rt
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/vct_pkg.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/vct_vrf.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/vct_accumulator.sv \
+    $(PROJECT_ROOT)/src/rtl/common/clock_gate.sv \
+    $(PROJECT_ROOT)/src/rtl/mosaic_blocks/body_clock_root.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/vct_body.sv \
     $(PROJECT_ROOT)/src/rtl/mosaic_blocks/vct.sv
 _RTL_SOURCES_vct := $(_VCT_SOURCES)
@@ -481,13 +496,14 @@ _RTL_SOURCES_stream_join := $(_STREAM_JOIN_SOURCES)
 SRAM_BACKEND_SOURCE ?= $(PROJECT_ROOT)/src/rtl/basic/sram_wrapper_backend.sv
 _SRAM_WRAPPER_SOURCES = $(PROJECT_ROOT)/src/rtl/common/dff.sv $(PROJECT_ROOT)/src/rtl/common/counter.sv $(PROJECT_ROOT)/src/rtl/common/decoder.sv $(PROJECT_ROOT)/src/rtl/common/operand_isolation.sv $(SRAM_BACKEND_SOURCE) $(PROJECT_ROOT)/src/rtl/basic/sram_wrapper.sv
 _RTL_SOURCES_sram_wrapper = $(_SRAM_WRAPPER_SOURCES)
-_SFT_SOURCES := $(PROJECT_ROOT)/src/rtl/common/ecc_pkg.sv $(PROJECT_ROOT)/src/rtl/common/crc_pkg.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_pkg.sv $(PROJECT_ROOT)/src/rtl/basic/context_sequencer_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/tile_power_controller_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/lut_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/scalar_alu_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_lane_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/generated/exp_unit_tables_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_reduction_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/accumulator_pkg.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft_pkg.sv $(PROJECT_ROOT)/src/rtl/common/dff.sv $(PROJECT_ROOT)/src/rtl/common/counter.sv $(PROJECT_ROOT)/src/rtl/common/decoder.sv $(PROJECT_ROOT)/src/rtl/common/operand_isolation.sv $(PROJECT_ROOT)/src/rtl/common/reset_synchronizer.sv $(PROJECT_ROOT)/src/rtl/basic/fifo.sv $(PROJECT_ROOT)/src/rtl/basic/parity.sv $(PROJECT_ROOT)/src/rtl/basic/ecc.sv $(PROJECT_ROOT)/src/rtl/basic/context_memory.sv $(PROJECT_ROOT)/src/rtl/basic/context_sequencer.sv $(PROJECT_ROOT)/src/rtl/basic/async_fifo.sv $(PROJECT_ROOT)/src/rtl/basic/performance_counters.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier_state.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier_queue.sv $(PROJECT_ROOT)/src/rtl/building_blocks/tile_power_controller.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_codec.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_state.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_queue.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell.sv $(PROJECT_ROOT)/src/rtl/building_blocks/lut_unit_bank.sv $(PROJECT_ROOT)/src/rtl/building_blocks/lut_unit.sv $(PROJECT_ROOT)/src/rtl/common/mux.sv $(PROJECT_ROOT)/src/rtl/building_blocks/multiplier.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_round.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_horner.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_scale.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit.sv $(PROJECT_ROOT)/src/rtl/common/priority_encoder.sv $(PROJECT_ROOT)/src/rtl/building_blocks/scalar_alu.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_normalize.sv $(PROJECT_ROOT)/src/rtl/building_blocks/protected_seed_rom.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_seed.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_newton.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_scale.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_normalize.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_seed.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_newton.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_interpolate.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_rom.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_stage.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit.sv $(PROJECT_ROOT)/src/rtl/common/lane_mask.sv $(PROJECT_ROOT)/src/rtl/basic/register_file.sv $(PROJECT_ROOT)/src/rtl/basic/bypass_network.sv $(PROJECT_ROOT)/src/rtl/basic/stream_join.sv $(PROJECT_ROOT)/src/rtl/basic/packer.sv $(PROJECT_ROOT)/src/rtl/building_blocks/accumulator.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_reduction_tree.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_reduction.sv $(PROJECT_ROOT)/src/rtl/common/write_gate.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_lane_pipeline.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft_datapath.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft_body.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft.sv
+_SFT_SOURCES := $(PROJECT_ROOT)/src/rtl/common/ecc_pkg.sv $(PROJECT_ROOT)/src/rtl/common/crc_pkg.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_pkg.sv $(PROJECT_ROOT)/src/rtl/basic/context_sequencer_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/tile_power_controller_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/lut_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/scalar_alu_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_lane_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/generated/exp_unit_tables_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_reduction_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/accumulator_pkg.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft_pkg.sv $(PROJECT_ROOT)/src/rtl/common/dff.sv $(PROJECT_ROOT)/src/rtl/common/counter.sv $(PROJECT_ROOT)/src/rtl/common/decoder.sv $(PROJECT_ROOT)/src/rtl/common/operand_isolation.sv $(PROJECT_ROOT)/src/rtl/common/reset_synchronizer.sv $(PROJECT_ROOT)/src/rtl/basic/fifo.sv $(PROJECT_ROOT)/src/rtl/basic/parity.sv $(PROJECT_ROOT)/src/rtl/basic/ecc.sv $(PROJECT_ROOT)/src/rtl/basic/context_memory.sv $(PROJECT_ROOT)/src/rtl/basic/context_sequencer.sv $(PROJECT_ROOT)/src/rtl/basic/async_fifo.sv $(PROJECT_ROOT)/src/rtl/basic/performance_counters.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier_state.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier_queue.sv $(PROJECT_ROOT)/src/rtl/building_blocks/tile_power_controller.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_codec.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_state.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_queue.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell.sv $(PROJECT_ROOT)/src/rtl/building_blocks/lut_unit_bank.sv $(PROJECT_ROOT)/src/rtl/building_blocks/lut_unit.sv $(PROJECT_ROOT)/src/rtl/common/mux.sv $(PROJECT_ROOT)/src/rtl/building_blocks/multiplier.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_round.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_horner.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit_scale.sv $(PROJECT_ROOT)/src/rtl/building_blocks/polynomial_unit.sv $(PROJECT_ROOT)/src/rtl/common/priority_encoder.sv $(PROJECT_ROOT)/src/rtl/building_blocks/scalar_alu.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_normalize.sv $(PROJECT_ROOT)/src/rtl/building_blocks/protected_seed_rom.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_seed.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_newton.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit_scale.sv $(PROJECT_ROOT)/src/rtl/building_blocks/reciprocal_unit.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_normalize.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_seed.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit_newton.sv $(PROJECT_ROOT)/src/rtl/building_blocks/rsqrt_unit.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_interpolate.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_rom.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit_stage.sv $(PROJECT_ROOT)/src/rtl/building_blocks/exp_unit.sv $(PROJECT_ROOT)/src/rtl/building_blocks/float_convert.sv $(PROJECT_ROOT)/src/rtl/common/lane_mask.sv $(PROJECT_ROOT)/src/rtl/basic/register_file.sv $(PROJECT_ROOT)/src/rtl/basic/bypass_network.sv $(PROJECT_ROOT)/src/rtl/basic/stream_join.sv $(PROJECT_ROOT)/src/rtl/basic/rdu.sv $(PROJECT_ROOT)/src/rtl/basic/packer.sv $(PROJECT_ROOT)/src/rtl/building_blocks/accumulator.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_reduction_tree.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_reduction.sv $(PROJECT_ROOT)/src/rtl/common/write_gate.sv $(PROJECT_ROOT)/src/rtl/building_blocks/vector_lane_pipeline.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft_datapath.sv $(PROJECT_ROOT)/src/rtl/common/clock_gate.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/body_clock_root.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft_body.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/sft.sv
 _RTL_SOURCES_sft := $(_SFT_SOURCES)
 _CPT_SOURCES := $(PROJECT_ROOT)/src/rtl/common/ecc_pkg.sv $(PROJECT_ROOT)/src/rtl/common/crc_pkg.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_pkg.sv $(PROJECT_ROOT)/src/rtl/basic/context_sequencer_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/tile_power_controller_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/predicate_unit_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/scalar_alu_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/loop_controller_pkg.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/cpt_pkg.sv $(PROJECT_ROOT)/src/rtl/common/dff.sv $(PROJECT_ROOT)/src/rtl/common/counter.sv $(PROJECT_ROOT)/src/rtl/common/decoder.sv $(PROJECT_ROOT)/src/rtl/common/operand_isolation.sv $(PROJECT_ROOT)/src/rtl/common/reset_synchronizer.sv $(PROJECT_ROOT)/src/rtl/common/priority_encoder.sv $(PROJECT_ROOT)/src/rtl/common/write_gate.sv $(PROJECT_ROOT)/src/rtl/common/lane_mask.sv $(PROJECT_ROOT)/src/rtl/common/mux.sv $(PROJECT_ROOT)/src/rtl/basic/fifo.sv $(PROJECT_ROOT)/src/rtl/basic/parity.sv $(PROJECT_ROOT)/src/rtl/basic/ecc.sv $(PROJECT_ROOT)/src/rtl/basic/context_memory.sv $(PROJECT_ROOT)/src/rtl/basic/context_sequencer.sv $(PROJECT_ROOT)/src/rtl/basic/async_fifo.sv $(PROJECT_ROOT)/src/rtl/basic/performance_counters.sv $(PROJECT_ROOT)/src/rtl/basic/register_file.sv $(PROJECT_ROOT)/src/rtl/basic/packer.sv $(PROJECT_ROOT)/src/rtl/basic/stream_join.sv $(PROJECT_ROOT)/src/rtl/basic/round_robin_arbiter.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier_state.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier_queue.sv $(PROJECT_ROOT)/src/rtl/building_blocks/event_barrier.sv $(PROJECT_ROOT)/src/rtl/building_blocks/loop_controller.sv $(PROJECT_ROOT)/src/rtl/building_blocks/tile_power_controller.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_codec.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_state.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell_queue.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/tile_shell.sv $(PROJECT_ROOT)/src/rtl/building_blocks/predicate_unit.sv $(PROJECT_ROOT)/src/rtl/building_blocks/scalar_alu.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/cpt_actions.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/cpt_egress.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/cpt_body.sv $(PROJECT_ROOT)/src/rtl/mosaic_blocks/cpt.sv
 _RTL_SOURCES_cpt := $(_CPT_SOURCES)
 _RTL_SOURCES_system = $(addprefix $(PROJECT_ROOT)/,$(file <$(PROJECT_ROOT)/src/gen/system/generated/sources.f))
 _RTL_SOURCES_array = $(addprefix $(PROJECT_ROOT)/,$(file <$(PROJECT_ROOT)/src/gen/array/generated/sources.f))
 _RTL_SOURCES_cluster = $(addprefix $(PROJECT_ROOT)/,$(file <$(PROJECT_ROOT)/src/gen/cluster/generated/sources.f))
+_RTL_SOURCES_cluster_power_domain = $(addprefix $(PROJECT_ROOT)/,$(file <$(PROJECT_ROOT)/src/gen/cluster_pg/generated/sources.f))
 _RTL_SOURCES_cluster_events = $(filter-out $(PROJECT_ROOT)/src/rtl/mosaic_blocks/cluster.sv,$(_RTL_SOURCES_cluster))
 _GLOBAL_NOC_SOURCES := $(PROJECT_ROOT)/src/rtl/common/ecc_pkg.sv $(PROJECT_ROOT)/src/rtl/common/crc_pkg.sv $(PROJECT_ROOT)/src/rtl/building_blocks/noc_router_pkg.sv \
     $(PROJECT_ROOT)/src/rtl/building_blocks/tile_network_interface_pkg.sv \
@@ -578,6 +594,9 @@ SYNTH_COMPILE_ARGS ?=
 # bottom-up maps elaborated partitions in separate DC processes.
 SYNTH_MODE ?= top-down
 SYNTH_BLOCK_CONSTRAINTS ?=
+# Optional IEEE 1801 power intent (src/upf) and its site cell/voltage setup.
+SYNTH_UPF ?=
+SYNTH_UPF_SETUP ?=
 SYNTH_CAMPAIGN_BUILD ?= $(PROJECT_ROOT)/build/synth/campaign
 SYNTH_CAMPAIGN_JOBS ?= 1
 SYNTH_CAMPAIGN_ARGS ?=
@@ -597,6 +616,9 @@ POWER_SHELL ?= pt_shell
 POWER_ARGS ?=
 POWER_TECH_SETUP_TCL ?= $(TECH_SETUP_TCL)
 POWER_TOOL_SETUP_TCL ?=
+# A UPF synthesis hands its netlist UPF to power analysis by default.
+POWER_UPF ?= $(if $(strip $(SYNTH_UPF)),$(SYNTH_BUILD)/netlist/$(COCOTB_TOPLEVEL).upf)
+POWER_UPF_SETUP ?= $(SYNTH_UPF_SETUP)
 POWER_SCRIPT := $(PROJECT_ROOT)/flows/power/run.tcl
 POWER_SUMMARY_SCRIPT := $(PROJECT_ROOT)/flows/power/summarize.py
 POWER_BUILD ?= $(PROJECT_ROOT)/build/power/$(COCOTB_TOPLEVEL)/$(if $(strip $(SDF_FILE)),timing,functional)
@@ -655,6 +677,33 @@ SCALAR_ALU_RANDOM_CYCLES ?= 2000
 export SCALAR_ALU_HDL_ASSERTIONS ?= 1
 _SCALAR_ALU_MAKE := $(MAKE)
 _SCALAR_ALU_SIM_BIN_DIR := $(if $(filter vcs,$(SIM)),$(VCS_BIN_DIR),$(ICARUS_BIN_DIR))
+SCALAR_EXTENSION_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/scalar_extension/regression
+SCALAR_EXTENSION_SEED ?= 20261215
+SCALAR_EXTENSION_RANDOM_CYCLES ?= 2000
+FP_MULTIPLIER_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/fp_multiplier/regression
+FP_MULTIPLIER_SEED ?= 20261216
+FP_MULTIPLIER_RANDOM_CYCLES ?= 20000
+FP_DOT_PRODUCT_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/fp_dot_product/regression
+FP_DOT_PRODUCT_SEED ?= 20261218
+FP_DOT_PRODUCT_RANDOM_CYCLES ?= 5000
+VECTOR_FP32_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/vector_fp32/regression
+VECTOR_FP32_SEED ?= 20261219
+VECTOR_FP32_RANDOM_CYCLES ?= 3000
+VECTOR_COMPLEX_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/vector_complex/regression
+VECTOR_COMPLEX_SEED ?= 20261219
+VECTOR_COMPLEX_RANDOM_CYCLES ?= 3000
+VECTOR_MX_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/vector_mx/regression
+VECTOR_MX_SEED ?= 20261219
+VECTOR_MX_RANDOM_CYCLES ?= 3000
+SFT_FUNCTION_UNIT_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/sft_function_unit/regression
+SFT_FUNCTION_UNIT_SEED ?= 20261219
+SFT_FUNCTION_UNIT_RANDOM_CYCLES ?= 2000
+SFT_SOFTMAX_UNIT_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/sft_softmax_unit/regression
+SFT_SOFTMAX_UNIT_SEED ?= 20261220
+SFT_SOFTMAX_UNIT_RANDOM_CYCLES ?= 1000
+FLOAT_CONVERT_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/float_convert/regression
+FLOAT_CONVERT_SEED ?= 20261216
+FLOAT_CONVERT_RANDOM_CYCLES ?= 20000
 NOC_ROUTER_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/noc_router/regression
 NOC_ROUTER_MESH_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/noc_router/mesh
 NOC_ROUTER_TOPOLOGY_BUILD ?= $(PROJECT_ROOT)/build/noc_router/topology
@@ -1475,7 +1524,108 @@ scalar-alu-regression:
 		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(_SCALAR_ALU_MAKE)" \
 		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
 
-.PHONY: noc-router-regression noc-router-mesh-regression noc-router-topology
+.PHONY: scalar-extension-regression
+scalar-extension-regression:
+	@"$(PYTHON_BIN)" "$(SCALAR_EXTENSION_TEST_DIR)/run_scalar_extension_regression.py" \
+		--sim "$(SIM)" --build-dir "$(SCALAR_EXTENSION_REGRESSION_BUILD)" \
+		--seed "$(SCALAR_EXTENSION_SEED)" --random-cycles "$(SCALAR_EXTENSION_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: fp-dot-product-regression
+fp-dot-product-regression:
+	@"$(PYTHON_BIN)" "$(FP_DOT_PRODUCT_TEST_DIR)/run_fp_dot_product_regression.py" \
+		--sim "$(SIM)" --build-dir "$(FP_DOT_PRODUCT_REGRESSION_BUILD)" \
+		--seed "$(FP_DOT_PRODUCT_SEED)" --random-cycles "$(FP_DOT_PRODUCT_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: vector-fp32-regression
+vector-fp32-regression:
+	@"$(PYTHON_BIN)" "$(VECTOR_FP32_TEST_DIR)/run_vector_fp32_regression.py" \
+		--sim "$(SIM)" --build-dir "$(VECTOR_FP32_REGRESSION_BUILD)" \
+		--seed "$(VECTOR_FP32_SEED)" --random-cycles "$(VECTOR_FP32_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: vector-complex-regression
+vector-complex-regression:
+	@"$(PYTHON_BIN)" "$(VECTOR_COMPLEX_TEST_DIR)/run_vector_complex_regression.py" \
+		--sim "$(SIM)" --build-dir "$(VECTOR_COMPLEX_REGRESSION_BUILD)" \
+		--seed "$(VECTOR_COMPLEX_SEED)" --random-cycles "$(VECTOR_COMPLEX_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: vector-mx-regression
+vector-mx-regression:
+	@"$(PYTHON_BIN)" "$(VECTOR_MX_TEST_DIR)/run_vector_mx_regression.py" \
+		--sim "$(SIM)" --build-dir "$(VECTOR_MX_REGRESSION_BUILD)" \
+		--seed "$(VECTOR_MX_SEED)" --random-cycles "$(VECTOR_MX_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: sft-function-unit-regression sft-softmax-unit-regression sft-math-images
+sft-math-images:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/tools/generate_sft_math.py" --check
+
+sft-function-unit-regression: sft-math-images
+	@"$(PYTHON_BIN)" "$(SFT_FUNCTION_UNIT_TEST_DIR)/test_model.py"
+	@"$(PYTHON_BIN)" "$(SFT_FUNCTION_UNIT_TEST_DIR)/run_sft_function_unit_regression.py" \
+		--sim "$(SIM)" --build-dir "$(SFT_FUNCTION_UNIT_REGRESSION_BUILD)" \
+		--seed "$(SFT_FUNCTION_UNIT_SEED)" --random-cycles "$(SFT_FUNCTION_UNIT_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+sft-softmax-unit-regression: sft-math-images
+	@"$(PYTHON_BIN)" "$(SFT_SOFTMAX_UNIT_TEST_DIR)/test_model.py"
+	@"$(PYTHON_BIN)" "$(SFT_SOFTMAX_UNIT_TEST_DIR)/run_sft_softmax_unit_regression.py" \
+		--sim "$(SIM)" --build-dir "$(SFT_SOFTMAX_UNIT_REGRESSION_BUILD)" \
+		--seed "$(SFT_SOFTMAX_UNIT_SEED)" --random-cycles "$(SFT_SOFTMAX_UNIT_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: fp-multiplier-regression
+fp-multiplier-regression:
+	@"$(PYTHON_BIN)" "$(FP_MULTIPLIER_TEST_DIR)/run_fp_multiplier_regression.py" \
+		--sim "$(SIM)" --build-dir "$(FP_MULTIPLIER_REGRESSION_BUILD)" \
+		--seed "$(FP_MULTIPLIER_SEED)" --random-cycles "$(FP_MULTIPLIER_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: float-convert-regression
+float-convert-regression:
+	@"$(PYTHON_BIN)" "$(FLOAT_CONVERT_TEST_DIR)/run_float_convert_regression.py" \
+		--sim "$(SIM)" --build-dir "$(FLOAT_CONVERT_REGRESSION_BUILD)" \
+		--seed "$(FLOAT_CONVERT_SEED)" --random-cycles "$(FLOAT_CONVERT_RANDOM_CYCLES)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)" \
+		$(if $(strip $(_SCALAR_ALU_SIM_BIN_DIR)),--sim-bin-dir "$(_SCALAR_ALU_SIM_BIN_DIR)")
+
+.PHONY: link-width-adapter-regression
+link-width-adapter-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/val/building_blocks/link_width_adapter/run_link_width_adapter_regression.py" \
+		--sim "$(SIM)" --build-dir "$(PROJECT_ROOT)/build/$(SIM)/link_width_adapter/regression" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)"
+
+.PHONY: power-group-regression
+power-group-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/val/building_blocks/power_group_controller/run_power_group_controller_regression.py" \
+		--sim "$(SIM)" --build-dir "$(PROJECT_ROOT)/build/$(SIM)/power_group_controller/regression" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)"
+
+.PHONY: noc-router-regression noc-router-mesh-regression noc-router-topology noc-router-bypass-regression \
+	noc-router-reduction-regression
+noc-router-reduction-regression:
+	@"$(PYTHON_BIN)" "$(NOC_ROUTER_TEST_DIR)/run_noc_router_reduction.py" \
+		--sim "$(SIM)" --build-dir "$(NOC_ROUTER_REGRESSION_BUILD)/../noc_router_reduction" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(_NOC_ROUTER_MAKE)" \
+		$(if $(strip $(_NOC_ROUTER_SIM_BIN_DIR)),--sim-bin-dir "$(_NOC_ROUTER_SIM_BIN_DIR)")
+
+noc-router-bypass-regression:
+	@"$(PYTHON_BIN)" "$(NOC_ROUTER_TEST_DIR)/run_noc_router_bypass.py" \
+		--sim "$(SIM)" --build-dir "$(NOC_ROUTER_REGRESSION_BUILD)/../noc_router_bypass" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(_NOC_ROUTER_MAKE)" \
+		$(if $(strip $(_NOC_ROUTER_SIM_BIN_DIR)),--sim-bin-dir "$(_NOC_ROUTER_SIM_BIN_DIR)")
+
 noc-router-regression:
 	@"$(PYTHON_BIN)" "$(NOC_ROUTER_TEST_DIR)/run_noc_router_regression.py" \
 		--sim "$(SIM)" --build-dir "$(NOC_ROUTER_REGRESSION_BUILD)" \
@@ -1904,9 +2054,13 @@ synth: export MOSAIC_SYNTH_CPUS = $(SYNTH_CPUS)
 synth: export MOSAIC_SYNTH_PARAMETERS = $(SYNTH_PARAMETERS)
 synth: export MOSAIC_SYNTH_COMPILE_ARGS = $(SYNTH_COMPILE_ARGS)
 synth: export MOSAIC_SYNTH_BLOCK_CONSTRAINTS = $(if $(strip $(SYNTH_BLOCK_CONSTRAINTS)),$(abspath $(SYNTH_BLOCK_CONSTRAINTS)))
+synth: export MOSAIC_SYNTH_UPF = $(if $(strip $(SYNTH_UPF)),$(abspath $(SYNTH_UPF)))
+synth: export MOSAIC_SYNTH_UPF_SETUP = $(if $(strip $(SYNTH_UPF_SETUP)),$(abspath $(SYNTH_UPF_SETUP)))
 synth:
 	@test "$(SYNTH_MODE)" = top-down || test "$(SYNTH_MODE)" = bottom-up || { \
 		echo 'SYNTH_MODE must be top-down or bottom-up.' >&2; exit 2; }
+	@test -z "$(strip $(SYNTH_UPF))" || test "$(SYNTH_MODE)" = top-down || { \
+		echo 'SYNTH_UPF is supported only with SYNTH_MODE=top-down.' >&2; exit 2; }
 	@test -n "$(TECH_SETUP_TCL)" && test -r "$(TECH_SETUP_TCL)" || { \
 		echo 'Set TECH_SETUP_TCL to a readable technology/library setup script.' >&2; exit 2; }
 	@command -v "$(DC_SHELL)" >/dev/null || { \
@@ -1941,6 +2095,73 @@ synth-check-integration:
 synth-retry-integration:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/flows/synth/retry_integration.py" \
 		--build "$(abspath $(SYNTH_BUILD))"
+
+# Open-source synthesis and PPA characterization (Yosys + yosys-slang +
+# OpenROAD/OpenSTA on the ASAP7 predictive 7 nm kit). See flows/open/README.md.
+OPEN_ROOT ?= $(PROJECT_ROOT)/build/open
+OPEN_TOOLS ?= $(OPEN_ROOT)/tools
+OPEN_PDK_ROOT ?= $(OPEN_ROOT)/pdk
+OPEN_VT ?= RVT
+OPEN_CORNER ?= TT
+OPEN_PDK ?= $(OPEN_PDK_ROOT)/asap7_$(OPEN_VT)_$(OPEN_CORNER)
+OPEN_BUILD ?= $(OPEN_ROOT)/$(COCOTB_TOPLEVEL)
+OPEN_STAGES ?= synth,sta
+OPEN_ACTIVITY ?= 0.1
+OPEN_OUTPUT_LOAD ?= 0.004
+OPEN_ARGS ?=
+OPEN_CAMPAIGN_TOPS ?= bct,sft,cpt,vct,mst
+OPEN_CAMPAIGN_BUILD ?= $(OPEN_ROOT)/campaign
+OPEN_CAMPAIGN_JOBS ?= 1
+OPEN_CAMPAIGN_ARGS ?=
+
+.PHONY: open-tools open-pdk open-sources open-ppa open-synth open-sta open-place \
+	open-ppa-campaign open-ppa-summary open-ppa-test clean-open
+open-tools:
+	@bash "$(PROJECT_ROOT)/flows/open/tools.sh" "$(abspath $(OPEN_TOOLS))"
+
+open-pdk:
+	@bash "$(PROJECT_ROOT)/flows/open/fetch_asap7.sh" "$(abspath $(OPEN_PDK_ROOT))" "$(OPEN_VT)" "$(OPEN_CORNER)"
+
+# One absolute source path per line, in compilation order.
+open-sources:
+	@$(foreach source,$(VERILOG_SOURCES),echo "$(abspath $(source))";)
+
+open-ppa:
+	@mkdir -p "$(abspath $(OPEN_BUILD))"
+	@$(MAKE) --no-print-directory -s -C "$(PROJECT_ROOT)" -f Makefile open-sources \
+		COCOTB_TOPLEVEL="$(COCOTB_TOPLEVEL)" > "$(abspath $(OPEN_BUILD)).sources"
+	@"$(PYTHON)" "$(PROJECT_ROOT)/flows/open/ppa.py" run --top "$(COCOTB_TOPLEVEL)" \
+		--sources-file "$(abspath $(OPEN_BUILD)).sources" \
+		$(foreach path,$(VERILOG_INCLUDE_DIRS),--include "$(abspath $(path))") \
+		$(if $(strip $(SYNTH_PARAMETERS)),--parameter "$(SYNTH_PARAMETERS)") \
+		--build "$(abspath $(OPEN_BUILD))" --pdk "$(abspath $(OPEN_PDK))" \
+		--tools "$(abspath $(OPEN_TOOLS))" --stages "$(OPEN_STAGES)" \
+		--period "$(SYNTH_CLOCK_PERIOD)" --clock-port "$(SYNTH_CLOCK_PORT)" \
+		--activity "$(OPEN_ACTIVITY)" --output-load "$(OPEN_OUTPUT_LOAD)" $(OPEN_ARGS)
+
+open-synth:
+	@$(MAKE) --no-print-directory -C "$(PROJECT_ROOT)" -f Makefile open-ppa OPEN_STAGES=synth
+
+open-sta:
+	@$(MAKE) --no-print-directory -C "$(PROJECT_ROOT)" -f Makefile open-ppa OPEN_STAGES=sta
+
+open-place:
+	@$(MAKE) --no-print-directory -C "$(PROJECT_ROOT)" -f Makefile open-ppa OPEN_STAGES=place
+
+open-ppa-campaign:
+	@"$(PYTHON)" "$(PROJECT_ROOT)/flows/open/ppa.py" campaign --tops "$(OPEN_CAMPAIGN_TOPS)" \
+		--output "$(abspath $(OPEN_CAMPAIGN_BUILD))" --jobs "$(OPEN_CAMPAIGN_JOBS)" \
+		--stages "$(OPEN_STAGES)" $(OPEN_CAMPAIGN_ARGS)
+
+open-ppa-summary:
+	@"$(PYTHON)" "$(PROJECT_ROOT)/flows/open/ppa.py" summary "$(abspath $(OPEN_CAMPAIGN_BUILD))" \
+		--output "$(abspath $(OPEN_CAMPAIGN_BUILD))"
+
+open-ppa-test:
+	@cd "$(PROJECT_ROOT)/flows/open" && "$(PYTHON)" -m unittest -v test_ppa.py
+
+clean-open:
+	$(RM) -r -- "$(OPEN_BUILD)" "$(OPEN_BUILD).sources"
 
 .PHONY: rtl-forward-reference-check rtl-forward-reference-test \
 	rtl-presto-parameter-check rtl-presto-parameter-test \
@@ -2073,6 +2294,8 @@ power-report: export MOSAIC_POWER_SDC = $(abspath $(POWER_SDC_FILE))
 power-report: export MOSAIC_POWER_SPEF = $(if $(strip $(SPEF_FILE)),$(abspath $(SPEF_FILE)))
 power-report: export MOSAIC_POWER_SAIF = $(abspath $(POWER_SAIF_FILE))
 power-report: export MOSAIC_POWER_STRIP_PATH = $(POWER_SAIF_STRIP_PATH)
+power-report: export MOSAIC_POWER_UPF = $(if $(strip $(POWER_UPF)),$(abspath $(POWER_UPF)))
+power-report: export MOSAIC_POWER_UPF_SETUP = $(if $(strip $(POWER_UPF_SETUP)),$(abspath $(POWER_UPF_SETUP)))
 power-report: export MOSAIC_POWER_BUILD = $(abspath $(POWER_BUILD))
 power-report: power-invalidate
 	+$(MAKE) --no-print-directory -C "$(PROJECT_ROOT)" -f Makefile power-check
@@ -2139,6 +2362,7 @@ help:
 		'make thesis-rtl      Run all implemented functional cases and export thesis data' \
 		'make thesis-export   Snapshot validated evidence into CSV/LaTeX tables' \
 		'make thesis-estimate Export separate architectural area/power model estimates' \
+		'make thesis-power-group  Bad cases of one power request per domain (real tiles)' \
 		'make thesis-test     Check references, evidence and composition selection' \
 		'make setup           Install pinned PyUVM and cocotb into .venv' \
 		'make [pyuvm|sim]     Run PyUVM with VCS (default: counter)' \
@@ -2187,7 +2411,24 @@ help:
 		'make scalar-alu-static  Lint and synthesize combinational ALU profiles' \
 		'make scalar-alu-formal  Prove ALU profiles with Yosys/slang' \
 		'make scalar-alu-regression  Check scalar operations, flags and feature modes' \
+		'make scalar-extension-regression  Check optional bit-manipulation and fused scalar operations' \
+		'make fp-multiplier-regression     Check the FP16/BF16 IEEE multiplier' \
+		'make fp-dot-product-regression    Check the FP16/BF16 dot product with binary32 result' \
+		'make vector-fp32-regression       Check the binary32 vector unit of the VCT' \
+		'make vector-complex-regression    Check the complex vector unit of the VCT' \
+		'make vector-mx-regression         Check the microscaling dot product of the VCT' \
+		'make sft-function-unit-regression Check the SFT log, erf, atan2, sigmoid and tanh unit' \
+		'make sft-softmax-unit-regression  Check the SFT fused softmax primitives' \
+		'make float-convert-regression     Check FP16/BF16 to fixed-point conversion' \
+		'make bct-generate                 Publish the machine-readable BCT contracts' \
+		'make vct-generate                 Publish the machine-readable VCT contracts' \
+		'make mst-generate                 Publish the machine-readable MST contract' \
+		'make tile-contracts               Publish every tile contract (spec 6.12)' \
 		'make noc-router-regression  Check routes, wormhole ownership, credits and protection' \
+		'make noc-router-bypass-regression Check the router bypass wrapper (spec 9.22)' \
+		'make noc-router-reduction-regression Check optional in-network reduction (spec 9.14)' \
+		'make link-width-adapter-regression Check link serialization (spec 9.6)' \
+		'make power-group-regression  Check one power request for a set of tiles' \
 		'make noc-router-mesh-regression  Check end-to-end delivery in 2x2 and 4x4 meshes' \
 		'make noc-router-topology  Analyze dimension-order channel dependencies' \
 		'make multiplier-regression  Check exact scalar products, mixed modes and pipeline holds' \
@@ -2223,6 +2464,8 @@ help:
 		'make sram-wrapper-regression  Check masked 1RW memory, latency, credits and backends' \
 		'make saif            Run PyUVM with VCS and write switching activity' \
 		'make synth           Synthesize RTL with Design Compiler' \
+		'make open-ppa        Open synthesis (Yosys) and PPA (OpenROAD) in ASAP7' \
+		'make open-ppa-campaign  Open PPA for BCT, SFT, CPT, VCT and MST' \
 		'make gate-sim        Run PyUVM on NETLIST_FILE with CELL_MODELS' \
 		'make gate-saif       Run the gate simulation and write its SAIF' \
 		'make power           Run a gate test, capture SAIF, report power and energy' \
@@ -2240,13 +2483,19 @@ help:
 		'Synthesis: DC_SHELL, DC_ARGS, TECH_SETUP_TCL, DC_SETUP_TCL,' \
 		'           SYNTH_BUILD, SYNTH_CONSTRAINTS, SYNTH_CLOCK_PORT,' \
 		'           SYNTH_CLOCK_PERIOD, SYNTH_CPUS, SYNTH_PARAMETERS,' \
-		'           SYNTH_COMPILE_ARGS, SYNTH_MODE, SYNTH_BLOCK_CONSTRAINTS' \
+		'           SYNTH_COMPILE_ARGS, SYNTH_MODE, SYNTH_BLOCK_CONSTRAINTS,' \
+		'           SYNTH_UPF, SYNTH_UPF_SETUP (top-down mode only)' \
+		'Open PPA:  OPEN_TOOLS, OPEN_PDK, OPEN_VT, OPEN_CORNER, OPEN_BUILD,' \
+		'           OPEN_STAGES, OPEN_ACTIVITY, OPEN_OUTPUT_LOAD, OPEN_ARGS,' \
+		'           OPEN_CAMPAIGN_TOPS, OPEN_CAMPAIGN_JOBS' \
 		'Gate sim:  NETLIST_FILE, CELL_MODELS, SDF_FILE, SDF_SCOPE, SDF_CORNER,' \
 		'           GATE_SIM_BUILD, GATE_RESULTS_FILE, GATE_SAIF_FILE,' \
 		'           GATE_SETTLE_NS, TEST_CLOCK_PERIOD_NS' \
 		'Power:     POWER_SHELL, POWER_ARGS, POWER_TECH_SETUP_TCL,' \
 		'           POWER_TOOL_SETUP_TCL, POWER_SDC_FILE, SPEF_FILE,' \
-		'           POWER_SAIF_FILE, POWER_SAIF_STRIP_PATH, POWER_BUILD' \
+		'           POWER_SAIF_FILE, POWER_SAIF_STRIP_PATH, POWER_BUILD,' \
+		'           POWER_UPF, POWER_UPF_SETUP' \
+		'UPF:       make upf-check, upf-pa-regression, upf-cluster-pa-regression, cluster-pg-generate' \
 		'Counter:   COUNTER_REGRESSION_BUILD, COUNTER_RANDOM_CYCLES, COUNTER_SEED' \
 		'Clock gate: CLOCK_GATE_REGRESSION_BUILD, CLOCK_GATE_RANDOM_CYCLES, CLOCK_GATE_SEED' \
 		'Decoder:   DECODER_REGRESSION_BUILD, DECODER_RANDOM_CYCLES, DECODER_SEED' \
@@ -2432,6 +2681,8 @@ sft-regression:
 .PHONY: sft-generate
 sft-generate:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/sft/generate.py"
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/sft/generate.py" --profile 3 --functions 31 --softmax 1 \
+		--output "$(PROJECT_ROOT)/src/gen/sft/generated/functions.json"
 
 CPT_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/cpt/regression
 CPT_SEED ?= 20261027
@@ -2445,6 +2696,31 @@ cpt-regression:
 
 cpt-generate:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/cpt/generate.py"
+
+.PHONY: bct-generate
+bct-generate:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/bct/generate.py" --preset default
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/bct/generate.py" --preset formats_all
+
+.PHONY: vct-generate mst-generate tile-contracts
+vct-generate:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset default
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset precision_all
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset extension_all
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset fp_dot
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset requant
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset fp32
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset complex
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/vct/generate.py" --preset mx
+
+mst-generate:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/mst/generate.py"
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/mst/generate.py" --set SUPPORT_ATOMICS=1 \
+		--set SUPPORT_SCATTER=1 --set SUPPORT_MULTICAST=1 --set SUPPORT_DIRECT_MEMORY_PROXY=1 \
+		--set NUM_SCRATCHPAD_CLIENTS=2 \
+		--output "$(PROJECT_ROOT)/src/gen/mst/generated/memory_features.json"
+
+tile-contracts: bct-generate vct-generate sft-generate mst-generate cpt-generate
 
 GLOBAL_NOC_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/global_noc/regression
 GLOBAL_NOC_SEED ?= 20261027
@@ -2474,6 +2750,20 @@ runtime-controller-regression:
 		--make "$(MAKE)" $(if $(filter vcs,$(SIM)),$(if $(VCS_BIN_DIR),--sim-bin-dir "$(VCS_BIN_DIR)"),$(if $(ICARUS_BIN_DIR),--sim-bin-dir "$(ICARUS_BIN_DIR)")) \
 		$(RUNTIME_CONTROLLER_REGRESSION_ARGS)
 
+# Array + runtime_controller + adapter (multi-kernel, controller-launched). Python config peer.
+ARRAY_RUNTIME_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/array_runtime/regression
+.PHONY: array-runtime-generate array-runtime-regression mst-cdc-regression
+array-runtime-generate:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/array_runtime/generate.py"
+array-runtime-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/val/mosaic_blocks/array_runtime/run_array_runtime_regression.py" \
+		--sim "$(SIM)" --build-dir "$(ARRAY_RUNTIME_REGRESSION_BUILD)"
+
+# Two-clock checks of the MST scratchpad/DMA clock-domain bridge channel (Icarus).
+mst-cdc-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/val/mosaic_blocks/mst_cdc/run_mst_cdc_regression.py" \
+		--build-dir "$(PROJECT_ROOT)/build/$(SIM)/mst_cdc"
+
 # AON sequencing, released tile controllers and physical Python peers only.
 CLUSTER_POWER_MANAGER_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/cluster_power_manager/regression
 CLUSTER_POWER_MANAGER_SEED ?= 20261028
@@ -2494,7 +2784,39 @@ ARRAY_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/array/regression
 ARRAY_SEED ?= 20261028
 ARRAY_RANDOM_CYCLES ?= 1000
 ARRAY_REGRESSION_ARGS ?=
-.PHONY: array-generate array-regression
+# Static check of the tile power intent against the elaborated RTL, the
+# generated intent JSON, and the power-aware emulation regression (src/upf).
+UPF_PA_REGRESSION_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/upf/pa_regression
+UPF_PA_SEED ?= 1
+.PHONY: upf-check upf-generate upf-pa-regression cluster-pg-generate upf-cluster-pa-regression
+cluster-pg-generate:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/cluster_pg/generate.py"
+upf-check:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/check_upf.py"
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/check_cluster_upf.py"
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/check_array_upf.py"
+upf-generate:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/check_upf.py" --write
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/check_cluster_upf.py" --write
+# Needs VCS with NLP; prints NOT_RUN and fails without it.
+.PHONY: upf-vcs-nlp
+upf-vcs-nlp:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/run_vcs_nlp.py" cluster
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/run_vcs_nlp.py" array
+UPF_CLUSTER_PA_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/upf/cluster_pa_regression
+upf-cluster-pa-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/run_cluster_upf_pa_regression.py" \
+		--build-dir "$(UPF_CLUSTER_PA_BUILD)"
+upf-pa-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/upf/run_upf_pa_regression.py" \
+		--sim "$(SIM)" --build-dir "$(UPF_PA_REGRESSION_BUILD)" --seed "$(UPF_PA_SEED)" \
+		--compile-args="$(COMPILE_ARGS)" --make "$(MAKE)"
+
+.PHONY: array-generate array-regression array-power-regression
+ARRAY_POWER_BUILD ?= $(PROJECT_ROOT)/build/$(SIM)/array/power_regression
+array-power-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/val/mosaic_blocks/array_power/run_array_power_regression.py" \
+		--build-dir "$(ARRAY_POWER_BUILD)"
 array-generate:
 	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/gen/array/generate.py" --descriptor "$(ARRAY_DESCRIPTOR)"
 array-regression:
@@ -2606,9 +2928,21 @@ thesis-rtl:
 		$(MAKE) --no-print-directory thesis-run THESIS_ARGS="$(THESIS_RTL_ARGS)" || status=$$?; \
 		$(MAKE) --no-print-directory thesis-export || exit $$?; \
 		exit $$status
+.PHONY: thesis-power-group
+thesis-power-group:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/experiments/thesis/power_group_checks.py" \
+		--output "$(PROJECT_ROOT)/build/thesis-power-group" --sim "$(SIM)" --make "$(MAKE)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" $(THESIS_ARGS)
 thesis-test:
 	@"$(PYTHON_BIN)" -m unittest discover -s "$(PROJECT_ROOT)/experiments/thesis/checks" -v
 
 .PHONY: synth-bottom-up-test
 synth-bottom-up-test:
 	@cd "$(PROJECT_ROOT)/flows/synth" && "$(PYTHON_BIN)" -m unittest -v test_hierarchical.py
+
+# Kernel suite: algorithm kernels on the real SFT/VCT/BCT/MST RTL (see src/val/mosaic_blocks/kernels/README.md).
+.PHONY: kernels-regression
+kernels-regression:
+	@"$(PYTHON_BIN)" "$(PROJECT_ROOT)/src/val/mosaic_blocks/kernels/run_kernels.py" \
+		--sim "$(SIM)" --build-dir "$(if $(KERNELS_BUILD),$(KERNELS_BUILD),build/$(SIM)/kernels)" \
+		--compile-args="$(COMPILE_ARGS)" --sim-args="$(SIM_ARGS)" --make "$(MAKE)"

@@ -18,6 +18,8 @@
 #   MOSAIC_POWER_SAIF         Activity captured over the test interval.
 #   MOSAIC_POWER_STRIP_PATH   SAIF hierarchy corresponding to the design root.
 #   MOSAIC_POWER_BUILD        Directory containing reports and power.log.
+#   MOSAIC_POWER_UPF          Optional netlist UPF written by make synth.
+#   MOSAIC_POWER_UPF_SETUP    Optional site script with set_voltage per supply.
 
 # Convert tool/Tcl errors into a failing exit status for the Make target.
 if {[catch {
@@ -58,6 +60,15 @@ set_app_var power_enable_clock_scaling false
 if {![read_verilog $::env(MOSAIC_POWER_NETLIST)]} { error "Netlist read failed." }
 current_design $DESIGN_NAME
 if {![link_design $DESIGN_NAME]} { error "Netlist link failed; check the technology libraries." }
+# A UPF design (SYNTH_UPF) is analyzed with the UPF that DC saved for the
+# netlist, so switched domains, isolation and retention cells use their own
+# supplies. POWER_UPF_SETUP holds the site set_voltage for every supply net.
+if {[info exists ::env(MOSAIC_POWER_UPF)] && $::env(MOSAIC_POWER_UPF) ne ""} {
+    load_upf $::env(MOSAIC_POWER_UPF)
+    if {[info exists ::env(MOSAIC_POWER_UPF_SETUP)] && $::env(MOSAIC_POWER_UPF_SETUP) ne ""} {
+        source $::env(MOSAIC_POWER_UPF_SETUP)
+    }
+}
 if {![read_sdc $::env(MOSAIC_POWER_SDC)]} { error "Constraint read failed." }
 # SPEF supplies extracted interconnect loads for a physical power analysis.
 # SDF is used by the VCS timing simulation; it does not replace these loads.

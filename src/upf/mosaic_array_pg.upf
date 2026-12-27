@@ -1,0 +1,67 @@
+# =============================================================
+# mosaic_array_pg.upf
+# MOSAIC array: one power-gated cluster per cluster slot (IEEE 1801-2013, UPF 2.1)
+# =============================================================
+# Spec 11.12 and 11.23 at array level. Load it with an array generated with
+# power_gating = true as the current scope. Each u_cluster<i> is an
+# array_cluster_<i>_pg wrapper (always-on cluster_power_manager next to the
+# switchable cluster); this file loads mosaic_cluster_pg.upf in that scope, so
+# the cluster intent (switches, isolation, retention, SRAM modes, level
+# shifters, PST) is the one verified by check_cluster_upf.py, replicated.
+#
+#   PD_ARRAY    always-on: array_control, array_events, array_power_control,
+#               the global NoC and the gateways. Supply set SS_ARRAY (VDD).
+#   u_cluster<i>/PD_AON, PD_CLUSTER, PD_SRAM   as in mosaic_cluster_pg.upf.
+#
+# Each cluster takes the DVFS rail named by dvfs_rail in the array descriptor
+# (default: its own, one regulator each). Clusters on one rail move together:
+# array_power_control only accepts a SET_POINT that names every cluster of a rail.
+# Clusters on different rails run at different operating points or are off independently. The
+# array logic and the cluster wrappers share VDD, hence the cluster outputs
+# cross from the cluster scope into PD_ARRAY at the same voltage.
+#
+# Inputs, as Tcl or environment variables:
+#   MOSAIC_ARRAY_CLUSTERS  number of clusters (default 2)
+#   the inputs of mosaic_cluster_pg.upf (MOSAIC_VDD_NOMINAL, MOSAIC_OP_VOLTAGES, ...)
+# =============================================================
+
+upf_version 2.1
+
+proc mosaic_upf_input {name default} {
+    upvar 1 $name value
+    if {[info exists value]} { return }
+    if {[info exists ::env($name)] && $::env($name) ne ""} {
+        set value $::env($name)
+    } else {
+        set value $default
+    }
+}
+mosaic_upf_input MOSAIC_ARRAY_CLUSTERS 2
+# DVFS rail index of each cluster; clusters with the same index share one regulator
+# (descriptor key dvfs_rail). Default: one rail per cluster.
+set MOSAIC_DEFAULT_RAILS {}
+for {set c 0} {$c < $MOSAIC_ARRAY_CLUSTERS} {incr c} { lappend MOSAIC_DEFAULT_RAILS $c }
+mosaic_upf_input MOSAIC_ARRAY_RAILS $MOSAIC_DEFAULT_RAILS
+mosaic_upf_input MOSAIC_CLUSTER_UPF [file join [file dirname [info script]] mosaic_cluster_pg.upf]
+
+create_supply_port VDD -direction in
+create_supply_port VSS -direction in
+create_supply_net VDD
+create_supply_net VSS
+connect_supply_net VDD -ports VDD
+connect_supply_net VSS -ports VSS
+create_supply_set SS_ARRAY -function {power VDD} -function {ground VSS}
+create_power_domain PD_ARRAY -include_scope -supply {primary SS_ARRAY}
+
+foreach r [lsort -unique -integer $MOSAIC_ARRAY_RAILS] {
+    create_supply_port VDD_DVFS$r -direction in
+    create_supply_net VDD_DVFS$r
+    connect_supply_net VDD_DVFS$r -ports VDD_DVFS$r
+}
+for {set c 0} {$c < $MOSAIC_ARRAY_CLUSTERS} {incr c} {
+    set r [lindex $MOSAIC_ARRAY_RAILS $c]
+    load_upf $MOSAIC_CLUSTER_UPF -scope u_cluster$c
+    connect_supply_net VDD -ports u_cluster$c/VDD
+    connect_supply_net VSS -ports u_cluster$c/VSS
+    connect_supply_net VDD_DVFS$r -ports u_cluster$c/VDD_DVFS
+}

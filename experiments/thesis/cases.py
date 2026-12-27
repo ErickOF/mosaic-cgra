@@ -87,6 +87,12 @@ def reference(workload, x, y=(), *, coefficient=-3, coefficients=(2, -1, 3)):
     if workload == "fir":
         return [wrap(sum(k * x[i - j] for j, k in enumerate(coefficients) if i >= j), 32)
                 for i in range(len(x))]
+    if workload == "matvec":
+        columns = len(x)
+        if not columns or len(y) % columns:
+            raise ValueError("Matrix-vector product requires complete rows")
+        return [wrap(sum(a * b for a, b in zip(y[i:i + columns], x, strict=True)), 32)
+                for i in range(0, len(y), columns)]
     raise ValueError(f"Unknown workload: {workload}")
 
 
@@ -114,6 +120,118 @@ def workload(family, count, *, role="characterization", seed=None, lanes=4,
     return result
 
 
+def matvec(rows, columns, *, seed, role="reserved", lanes=4):
+    """Row-major matrix-vector product; count is the length of one row.
+
+    It is a held-out workload only, so it has no characterization sizes in the
+    campaign table. The bounds are those of the native scratchpad layout.
+    """
+    if not 1 <= rows <= 32 or not 1 <= columns <= 64 or rows * columns > 256:
+        raise ValueError("The matrix must fit its scratchpad region")
+    rng = random.Random(seed)
+    x = [rng.randrange(-16, 16) for _ in range(columns)]
+    y = [rng.randrange(-16, 16) for _ in range(rows * columns)]
+    result = dict(case_id=f"matvec_{rows}x{columns}", workload="matvec", case_role=role, seed=seed,
+        count=columns, rows=rows, x=x, y=y, lanes=lanes, element_width=8, signed=True,
+        accumulator_width=32, overflow="wrap", coefficient=-3, coefficients=[2, -1, 3],
+        memory=dict(x_base=64, y_base=512, output_base=1024, sentinel=0xA5,
+                    source_stride=8, destination_stride=12))
+    result["expected"] = reference("matvec", x, y)
+    result["input_sha256"] = digest(result)
+    return result
+
+
+def characterization_pairs(document):
+    """Place each compute kernel of the coactivity study on its own body pair.
+
+    AXPY stays on the first BCT and VCT, as in D0. Every later kernel takes the
+    free pair with the fewest route hops, then the lowest BCT and VCT identities.
+    An optional [coactivity.pairs] table overrides it to study another placement.
+    """
+    tiles = document["cluster"]["tiles"]
+    where = {t["id"]: (t["row"], t["col"]) for t in tiles}
+    kinds = {kind: [t["id"] for t in tiles if t["class"] == kind] for kind in ("BCT", "VCT", "MST")}
+    first, second = kinds["MST"]
+    hops = lambda *path: sum(abs(where[a][0] - where[b][0]) + abs(where[a][1] - where[b][1])
+                             for a, b in path)
+    placed = {}
+    for family in campaign()["coactivity"]["order"]:
+        if family == "copy":
+            continue
+        used = {i for pair in placed.values() for i in pair.values()}
+        def cost(pair):
+            b, v = pair
+            total = hops((first, b), (b, v), (second, v), (v, first))
+            if family == "dot":
+                total += hops((first, b), (second, b), (b, first))
+            return total, b, v
+        chosen = campaign()["coactivity"].get("pairs", {}).get(family)
+        b, v = chosen if chosen else ((kinds["BCT"][0], kinds["VCT"][0]) if family == "axpy" else
+                min(((b, v) for b in kinds["BCT"] for v in kinds["VCT"]
+                     if not used & {b, v}), key=cost))
+        placed[family] = dict(bct=b, vct=v)
+    return placed
+
+
+def wake_scenarios(lanes):
+    """D0W: one always-on reference per batch, then every policy on the same arrival."""
+    settings = campaign()["wakeup"]
+    axpy = workload("axpy", 2 * lanes + 1, lanes=lanes)
+    others = [workload(family, 2 * lanes, lanes=lanes) for family in ("fir", "dot", "copy")]
+    result = []
+
+    def batch(name, case, options, policies):
+        base = settings | dict(case=case, backpressure=True, batch=name) | options
+        result.extend(deepcopy(base | policy) for policy in (dict(policy="always_on"), *policies))
+
+    demand = dict(policy="demand_wake")
+    early = dict(policy="early_wake")
+    policies = [demand | dict(partition="all", parallel=1), demand | dict(partition="all"),
+                demand | dict(partition="simultaneous_dependencies"), demand | dict(partition="tile"),
+                early | dict(partition="all", parallel=1), early | dict(partition="all"),
+                early | dict(partition="resource_proximity"),
+                early | dict(partition="simultaneous_dependencies"), early | dict(partition="tile")]
+    cold = dict(scenario="cold", memory_first=True)
+    batch("axpy_cold", axpy, cold, policies)
+    batch("axpy_cold_compute_first", axpy, dict(scenario="cold"), policies)
+    batch("axpy_resident", axpy, dict(scenario="resident"), policies)
+    batch("axpy_resident_routes_first", axpy, dict(scenario="resident", routes_first=True), policies)
+    batch("axpy_resident_twice", axpy, dict(scenario="resident", routes_first=True, repetitions=2),
+          policies[4:])
+    for case in others:
+        batch(case["workload"] + "_cold", case, cold, policies)
+    # The same calendar with one request per domain instead of one per tile.
+    single = dict(power_request="group", wake_latency=settings["wake_latency"] + 3)
+    for name, options in (("cold", cold), ("resident_routes_first",
+                                           dict(scenario="resident", routes_first=True))):
+        batch(f"axpy_{name}_group", axpy, options | single,
+              [policy | dict(partition=partition) for policy in (demand, early)
+               for partition in ("simultaneous_dependencies", "tile")])
+    # Fewer bodies waking at once need an earlier request for the same deadline.
+    batch("axpy_cold_staggered", axpy, cold, [
+        early | dict(partition="simultaneous_dependencies", parallel=limit) for limit in (1, 2, 4)])
+    # A calendar that is wrong may cost cycles, never results.
+    tile = early | dict(partition="tile")
+    batch("axpy_wrong_calendar", axpy, cold, [
+        tile | dict(wake_shift=40), tile | dict(wake_shift=400), tile | dict(wake_shift=-60),
+        tile | dict(off_shift=-20), tile | dict(minimum_off=0), tile | dict(minimum_off=100000)])
+    foreign = cold | dict(backpressure=False)
+    batch("axpy_foreign_calendar", axpy, foreign, [tile, tile | dict(
+        backpressure=True, calendar_backpressure=False)])
+    # Slower supplies: the same calendar rule with a longer measured latency.
+    for delay in (24, 48):
+        slow = dict(supply_ramp=delay, wake_latency=settings["wake_latency"] + delay - 3,
+                    off_latency=settings["off_latency"] + delay - 3, prelude_cycles=192)
+        for name, options in (("cold", cold), ("resident_routes_first",
+                                               dict(scenario="resident", routes_first=True))):
+            batch(f"axpy_{name}_supply_{delay}", axpy, options | slow, [
+                demand | dict(partition="simultaneous_dependencies"),
+                early | dict(partition="simultaneous_dependencies"), tile])
+    for alignment in range(1, 11):
+        batch(f"axpy_cold_alignment_{alignment}", axpy, cold | dict(alignment=alignment), [tile])
+    return result
+
+
 def scenarios(experiment, *, lanes=4):
     full = workload("axpy", 2 * lanes, lanes=lanes)
     tail = workload("axpy", 2 * lanes + 1, lanes=lanes)
@@ -123,12 +241,27 @@ def scenarios(experiment, *, lanes=4):
                    for n in (2 * lanes, 2 * lanes + 1)]
         return [dict(case=deepcopy(case), policy="always_on", backpressure=stalled)
                 for case in (full, tail, copy, *kernels) for stalled in (False, True)]
+    if experiment == "D0W":
+        return wake_scenarios(lanes)
     if experiment == "D0":
         base = [dict(case=deepcopy(case), policy=policy, backpressure=True)
                 for case in (copy, tail) for policy in ("always_on", "phase_aware")]
         return base + [dict(case=deepcopy(case), policy="phase_aware", backpressure=True,
                            grouping=grouping) for case in (copy, tail) for grouping in
                        ("resource_proximity", "simultaneous_dependencies")]
+    if experiment == "Y1":
+        from schedule import grouping_candidates
+        document = architecture()
+        pairs = characterization_pairs(document)
+        plan = campaign()["coactivity"]
+        jobs = [dict(case=workload(family, plan["sizes"][family], lanes=lanes), backpressure=True)
+                | (dict(mapping=pairs[family]) if family in pairs else {})
+                for family in plan["order"]]
+        criteria = [g["criterion"] for g in grouping_candidates(document["cluster"])]
+        # Before the partition is frozen only its characterization can run.
+        return [job | dict(policy="always_on") for job in jobs] + [
+            deepcopy(job) | dict(policy="phase_aware", grouping=criterion)
+            for job in jobs for criterion in criteria if "coactivity" in criteria]
     if experiment in ("E1", "E2"):
         return [dict(case=deepcopy(tail), policy="always_on", backpressure=True,
                      activity_mask=mask, activity_pattern=pattern,

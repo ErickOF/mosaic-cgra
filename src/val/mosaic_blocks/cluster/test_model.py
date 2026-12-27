@@ -8,7 +8,8 @@ import tempfile
 import tomllib
 import unittest
 
-from cluster.model import (crc32c, images, expected_results, mesh_parameters,
+from cluster.model import (crc32c, images, expected_results, stage_classes,
+                           mesh_parameters,
                            MST_PARAMETERS, mst_pack, envelope)
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT/'src/gen/cluster'))
@@ -27,16 +28,105 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(g['capacity'], 65536)
 
     def test_missing_dependencies_rejected(self):
-        for name in ('SFT','CPT','VCT','EMPTY','unknown'):
+        for name in ('EMPTY','unknown'):
             d=deepcopy(self.d)
             d['tiles'][0]['class']=name
             with self.subTest(name=name), self.assertRaises(ValueError): generate.validate(d)
 
+    def test_cpt_control_tile_accepted(self):
+        # Spec 5.4/9.2: the CPT is a qualified control tile; it has no lane in the
+        # 16-bit predicate network and its ID must name one of its 16 event sources.
+        d=deepcopy(self.d)
+        d['tiles'][0]['class']='CPT'
+        g=generate.validate(d)
+        self.assertEqual(g['cpt']['N'], generate.CPT_WORDS)
+        self.assertEqual(g['cpt']['IM'], 64*generate.CPT_WORDS)
+        d['predicate_network']=True
+        with self.assertRaises(ValueError): generate.validate(d)
+        d['predicate_network']=False
+        d['tiles'][0]['id']=40
+        with self.assertRaises(ValueError): generate.validate(d)
+
+    def test_sft_tile_accepted(self):
+        # Spec 9.2: the SFT has a qualified cluster adapter with a fixed slot.
+        d=deepcopy(self.d)
+        d['tiles'][0]['class']='SFT'
+        g=generate.validate(d)
+        self.assertEqual(g['sft']['N'], generate.SFT_WORDS)
+        d['tiles'][0]['parameters']=dict(FU_PROFILE=2, TABLE_PROTECTION=1)
+        generate.validate(d)
+        for bad in (dict(RF_DEPTH=8), dict(FU_PROFILE=3), dict(RESULT_QUEUE_DEPTH=4)):
+            d['tiles'][0]['parameters']=bad
+            with self.subTest(parameters=bad), self.assertRaises(ValueError): generate.validate(d)
+
+    def test_vct_tile_accepted(self):
+        # Spec 9.2: the VCT adapter has a fixed slot and passes common metadata.
+        d=deepcopy(self.d)
+        d['tiles'][0]['class']='VCT'
+        g=generate.validate(d)
+        self.assertEqual((g['vct']['N'], g['vct']['D'], g['vct']['P']), (generate.VCT_WORDS, 64, 2))
+        self.assertEqual(generate.VCT_ADAPTER['NUM_LANES']*generate.VCT_ADAPTER['ACC_WIDTH'], 64)
+        d['tiles'][0]['parameters']=dict(FU_PROFILE=1, VRF_PROTECTION=2)
+        generate.validate(d)
+        for bad in (dict(FU_PROFILE=2), dict(VRF_DEPTH=16), dict(RESULT_QUEUE_DEPTH=1)):
+            d['tiles'][0]['parameters']=bad
+            with self.subTest(parameters=bad), self.assertRaises(ValueError): generate.validate(d)
+        d['tiles'][0].pop('parameters')
+        with self.assertRaises(ValueError): generate.validate(d|dict(predicate_network=True))
+        from vct.model import layout
+        from cluster.model import VCT_ADAPTER, vct_parameters
+        p=vct_parameters(d['tiles'][0])
+        self.assertEqual({k: v for k, v in VCT_ADAPTER.items() if k in generate.VCT_ADAPTER},
+                         generate.VCT_ADAPTER)
+        self.assertLessEqual(sum(w for _, w in layout(p).values()), 64*generate.VCT_WORDS)
+
+    def test_vct_sources_match_validation_closure(self):
+        from vct.dependencies import DEPENDENCIES
+        self.assertEqual(generate.VCT_SOURCES, DEPENDENCIES)
+
+    def test_vct_stage_is_lane_wise(self):
+        values=[0, 0xffff, 0x1234fffe, 0xffffffff]
+        self.assertEqual(expected_results(values, classes=['BCT','VCT','BCT']),
+            [6, 0x10005, 0x12340004, 5])
+        d=deepcopy(self.d)
+        d['tiles'][0]['class']='VCT'
+        self.assertEqual(stage_classes(d), ['BCT','VCT','BCT'])
+        raw,_=images(d,owner=5,kernel=3,package=11,allocation=1,context=0,count=12)
+        self.assertEqual(len(raw),6)
+
     def test_optional_features_rejected(self):
-        for feature in ('express_links','predicate_network','power_gating','retention','dvfs',
+        for feature in ('express_links','power_gating','retention','dvfs',
                         'async_memory_clock','partitioning','global_noc'):
             with self.subTest(feature=feature), self.assertRaises(ValueError):
                 generate.validate(self.d|{feature: True})
+
+    def test_mesh_topology_geometry_matches_static_mesh(self):
+        from static_mesh.topology import dimensions
+        from cluster.model import mesh_parameters
+        for rows, cols, extra in ((2, 2, {}), (2, 2, dict(topology_wrap=3, diagonal_links=1)),
+                                  (4, 4, dict(express_span=2)), (4, 4, dict(direction_profile=2)),
+                                  (3, 4, dict(topology_wrap=1, diagonal_links=1, express_span=3))):
+            d = deepcopy(self.d) | dict(rows=rows, cols=cols) | extra
+            with self.subTest(rows=rows, cols=cols, **extra):
+                mine = generate.geometry(d)['mesh']
+                theirs = dimensions(mesh_parameters(d))
+                for key in ('I', 'O', 'S', 'OS', 'RW', 'AW', 'IL', 'B', 'L', 'LB', 'LI',
+                            'IMAGE', 'WORDS', 'WI', 'COUNTERS', 'CW'):
+                    self.assertEqual(mine[key], theirs[key], key)
+
+    def test_mesh_topology_validation(self):
+        generate.validate(self.d | dict(topology_wrap=3, diagonal_links=1))
+        for key, value in (('topology_wrap', 4), ('diagonal_links', True), ('express_span', 1),
+                           ('express_span', 8), ('direction_profile', 3)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                generate.validate(self.d | {key: value})
+
+    def test_predicate_network_option(self):
+        generate.validate(self.d|{'predicate_network': True})
+        generate.validate(self.d|{'predicate_network': False})
+        for value in (1, 'yes', None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                generate.validate(self.d|{'predicate_network': value})
 
     def test_duplicate_namespaces(self):
         for name in ('id', 'row', 'col'):

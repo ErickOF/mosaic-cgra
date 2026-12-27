@@ -37,6 +37,33 @@ def graph(p):
         scope='router dimension-order channels only; external protocol proof deferred')
 
 
+def hop_model(p):
+    """Spec 9.11/9.12 per-hop timing and reliability fields (structural, cycles).
+
+    Router cycles are the zero-load figure checked by the router reduction
+    regression (one input-buffer edge plus the optional output register).
+    Energy and wire delay need characterization and stay NOT_CHARACTERIZED."""
+    router=1+p['ROUTER_OUTPUT_PIPELINE']
+    link=p['LINK_PIPELINE_STAGES']+p['ENABLE_LINK_PARITY']
+    return dict(
+        router_zero_load_cycles=router, link_flit_cycles=link,
+        zero_load_cycles_per_hop=router+link,
+        credit_return_extra_stages=p['CREDIT_RETURN_PIPELINE_STAGES'],
+        scope=('router traversal plus registered link stages for one hop; TNI '
+               'injection/ejection, fragmentation and contention are not included'),
+        routing='dimension-order XY' if p['ROUTING_ALGORITHM']==0 else 'dimension-order YX',
+        max_hops=p['NOC_X']-1+p['NOC_Y']-1,
+        reliability=dict(
+            link_protection='parity per flit' if p['ENABLE_LINK_PARITY'] else 'none',
+            buffer_protection=('none','parity','SECDED')[p['BUFFER_PROTECTION']],
+            stuck_link_detection_cycles=p['STUCK_LINK_CYCLES'] or None,
+            end_to_end=('16-bit flow sequence (metadata [48+:16]) checked at injection '
+                        'and ejection; a mismatch raises NOC_ERROR_SEQUENCE'),
+            retransmission='none (errors are reported and contained, not retried)'),
+        energy='NOT_CHARACTERIZED', wire_delay='NOT_CHARACTERIZED',
+        evidence='router zero-load cycles: noc-router-reduction-regression')
+
+
 def generate(p,output):
     p=validate(p)
     if p['NUM_ROUTERS']!=p['NOC_X']*p['NOC_Y'] or p['NUM_ENDPOINTS']!=p['NUM_ROUTERS']:
@@ -52,6 +79,7 @@ def generate(p,output):
             requested_extra_flit_stages=p['LINK_PIPELINE_STAGES'],
             protection_boundary_stages=p['ENABLE_LINK_PARITY'],credit_stages=p['CREDIT_RETURN_PIPELINE_STAGES'],
             clock_domain='noc',flow_control=p['FLOW_CONTROL']) for i,(s,port,d) in enumerate(links)],
+        hop_model=hop_model(p),
         ports=PORTS,dependency_graph=graph(p),
         components=['noc_router','tile_network_interface','skid_buffer','dff',
                     'event_barrier_queue','fifo','counter','round_robin_arbiter','parity','ecc'],

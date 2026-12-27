@@ -143,6 +143,24 @@ def run(output, *, run_pyuvm=False):
                     page.locator("#" + name).press("Tab")
                 expect(page.locator(".tile-cell")).to_have_count(4)
 
+                # Interconnect controls write only non-default descriptor keys.
+                page.locator("details.advanced-settings > summary", has_text="Interconnect").click()
+                expect(page.locator("#link-width-field")).to_be_hidden()
+                page.locator("#switch-connectivity").select_option("minimal")
+                page.locator("#link-width-policy").select_option("serialized")
+                expect(page.locator("#link-width-field")).to_be_visible()
+                expect(page.locator("#interconnect-guidance")).to_contain_text("9.10.1")
+                expect(page.locator("#validation-status")).to_have_text("Layout is valid")
+                page.locator("#toml-tab").click()
+                expect(page.locator("#toml-source")).to_have_value(re.compile('"switch_connectivity" = "minimal"'))
+                expect(page.locator("#toml-source")).to_have_value(re.compile('"link_width_policy" = "serialized"'))
+                page.locator("#layout-tab").click()
+                page.locator("#switch-connectivity").select_option("balanced")
+                page.locator("#link-width-policy").select_option("uniform")
+                page.locator("#toml-tab").click()
+                expect(page.locator("#toml-source")).not_to_have_value(re.compile("switch_connectivity|link_width"))
+                page.locator("#layout-tab").click()
+
                 # Bad TOML leaves the current architecture intact. Valid source
                 # changes use exactly the same model as the visual controls.
                 page.locator("#toml-tab").click()
@@ -192,7 +210,7 @@ def run(output, *, run_pyuvm=False):
                 assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
                 page.locator("#tile-slot-1-1").click()
                 expect(page.locator("#tile-class")).to_have_value("MST")
-                expect(page.locator('#parameter-SUPPORT_CIRCULAR option[value="1"]')).to_be_disabled()
+                expect(page.locator('#parameter-SUPPORT_CIRCULAR option[value="1"]')).to_be_enabled()
                 page.locator("#parameter-SUPPORT_WIDTH_CONVERSION-implications summary").click()
                 expect(page.locator("#parameter-SUPPORT_WIDTH_CONVERSION-implications")).to_contain_text("must remain enabled")
                 page.screenshot(path=output / "mobile.png", full_page=True)

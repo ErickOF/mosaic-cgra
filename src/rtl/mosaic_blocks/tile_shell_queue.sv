@@ -5,7 +5,14 @@
 module tile_shell_queue #(
     parameter int WIDTH = 32,
     parameter int DEPTH = 1,
-    parameter int PROTECTION = 0
+    parameter int PROTECTION = 0,
+    // Ready cut (prototype): 1 takes o_ready from the registered occupancy only,
+    // so ready no longer crosses the queue combinationally. A one-entry queue
+    // gets a second entry to keep one transfer per cycle.
+    parameter bit REGISTERED_READY = 1,
+    // Input queue cut (prototype): 0 keeps a one-entry queue at one entry even with a
+    // registered ready, so the port takes a word at most every other cycle.
+    parameter bit DOUBLE_SINGLE = 1
 ) (
     input logic i_clk,
     input logic i_rstb,
@@ -31,6 +38,7 @@ module tile_shell_queue #(
         assign o_corrected = 1'b0;
     end else begin : g_buffer
         localparam int CODE = ecc_pkg::code_width(WIDTH, PROTECTION);
+        localparam int STORAGE = REGISTERED_READY && DEPTH == 1 && DOUBLE_SINGLE ? 2 : DEPTH;
         wire [CODE-1:0] encoded;
         wire [CODE-1:0] received;
         wire [WIDTH-1:0] decoded;
@@ -39,7 +47,7 @@ module tile_shell_queue #(
         wire raw_bad;
         wire bad;
         wire corrected;
-        wire [$clog2(DEPTH+1)-1:0] occupancy;
+        wire [$clog2(STORAGE+1)-1:0] occupancy;
 
         tile_shell_codec #(.WIDTH(WIDTH), .PROTECTION(PROTECTION)) u_codec (
             .i_data(i_data),
@@ -50,7 +58,8 @@ module tile_shell_queue #(
             .o_corrected(corrected)
         );
 
-        event_barrier_queue #(.WIDTH(CODE), .DEPTH(DEPTH), .PROTECTED(PROTECTION != 0)) u_queue (
+        event_barrier_queue #(.WIDTH(CODE), .DEPTH(STORAGE), .PROTECTED(PROTECTION != 0),
+            .REGISTERED_READY(REGISTERED_READY)) u_queue (
             .i_clk(i_clk),
             .i_rstb(i_rstb),
             .i_flush(i_flush),

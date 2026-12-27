@@ -358,7 +358,14 @@ module reciprocal_unit #(
             wire newton_inexact;
             if (!UNROLLED ||
                 (lane >= 2 && lane < LATENCY - 1)) begin : g_newton
-                reciprocal_unit_newton #(.WIDTH(W), .FRACTION(F)) u_newton (
+                // Normalized < 2^F, estimate < 2^(F+2) and correction < 2^(F+1).
+                localparam int NB = F < W ? F : W;
+                localparam int EB = F + 2 < W ? F + 2 : W;
+                localparam int CB = F + 1 < W ? F + 1 : W;
+                localparam bit SECOND = UNROLLED && lane[0];
+                reciprocal_unit_newton #(.WIDTH(W), .FRACTION(F),
+                    .A_BITS(!UNROLLED ? EB : SECOND ? EB : NB),
+                    .B_BITS(!UNROLLED ? EB : SECOND ? CB : EB)) u_newton (
                     .i_enable(multiply_enable[lane]),
                     .i_second(phase[lane][0]),
                     .i_nearest(q.nearest),

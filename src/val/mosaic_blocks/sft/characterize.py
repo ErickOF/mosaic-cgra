@@ -7,7 +7,7 @@ an application function, interval and independent characterization of their own.
 from decimal import Decimal, localcontext
 import hashlib
 import json
-from sft.model import Architecture, context, native_config
+from sft.model import Architecture, context, native_config, sine_coefficients
 
 
 def characterize(parameters, output):
@@ -47,6 +47,8 @@ def characterize(parameters, output):
                     mean_absolute_error=str(sum(row[0] for row in errors)/len(errors)),
                     p99_absolute_error=str(ordered[(len(ordered)-1)*99//100]),
                     worst_witness=dict(input_integer=worst[2],actual=str(worst[3]),reference=str(worst[4]))))
+        if p.get('SUPPORT_TRIG'):
+            rows += trig_rows(p)
     result=dict(schema='mosaic-sft-accuracy-samples-v1',reference='Python Decimal, precision 80',
         strategy='256 deterministic integer samples for reciprocal/rsqrt; 1/32 steps on [-4,0] for exp(e)',
         scope='sample characterization, not full-range or composite error signoff',parameters=p,rows=rows)
@@ -54,3 +56,34 @@ def characterize(parameters, output):
     output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text(json.dumps(result,indent=2)+'\n')
     return result
+
+
+def trig_rows(p):
+    """Spec 7.5.7 sine/cosine with the reference sine bank, over every phase code."""
+    from math import cos, pi, sin
+    degree, fit = sine_coefficients(p)
+    f, width = p['INPUT_FRAC_BITS'], p['INPUT_WIDTH']
+    rows = []
+    for trig, function in ((1, sin), (2, cos)):
+        c = context(p, operation=3, trig=trig, degree=degree, signed_data=1, rounding=1,
+                    x_min=0, x_max=1 << f)
+        c['coefficients'] = [fit] * p['POLY_BANKS']
+        errors = []
+        for integer in range(1 << f):
+            result = Architecture(p).evaluate(c, {0: (integer, 0)}, True, 0)
+            value = result['data'] & ((1 << p['SHELL_DATA_WIDTH']) - 1)
+            if value >> (p['SHELL_DATA_WIDTH'] - 1):
+                value -= 1 << p['SHELL_DATA_WIDTH']
+            actual = Decimal(value) / Decimal(1 << f)
+            ideal = Decimal(function(2 * pi * integer / (1 << f)))
+            errors.append((abs(actual - ideal), integer, actual, ideal))
+        worst = max(errors)
+        rows.append(dict(operation=3, function='sin' if trig == 1 else 'cos', degree=degree,
+            phase_unit='turns', tested_input_integer_interval=[0, (1 << f) - 1],
+            samples=len(errors), max_absolute_error=str(worst[0]),
+            mean_absolute_error=str(sum(row[0] for row in errors) / len(errors)),
+            worst_witness=dict(input_integer=worst[1], actual=str(worst[2]),
+                               reference=str(worst[3])),
+            note=f'reference bank of {width}-bit inputs with {f} phase fraction bits; '
+                 'result in the polynomial input fraction'))
+    return rows

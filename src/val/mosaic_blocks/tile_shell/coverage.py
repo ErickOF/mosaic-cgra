@@ -41,8 +41,14 @@ class TileShellCoverage(CoverageCollector):
                          'metadata', 'unknowns', 'reset_epoch', 'power_sequence', 'ownership', 'duplicate_completion', 'stall_reasons',
                          'gated_wakeup', 'reset_phases', 'validation_cancel', 'committed_validity'):
             goals[scenario] = scenario in self.scenarios
+        if c.SUPPORT_POWER_OFF:
+            goals['start_when_off'] = 'start_when_off' in self.scenarios
         if c.CONTEXT_VERSION_WIDTH <= 4:
             goals['version_wrap'] = 'version_wrap' in self.scenarios
+        if c.CHANNEL_TIMEOUT_CYCLES:
+            goals['channel_timeout'] = 'channel_timeout' in self.scenarios
+        if c.ERROR_DISABLE_THRESHOLD:
+            goals['tile_disable'] = 'tile_disable' in self.scenarios
         if c.SUPPORT_TRACE:
             goals['trace'] = self.counts['trace'] > 0
         if c.CONTROL_PROTECTION or c.CONTEXT_PROTECTION:

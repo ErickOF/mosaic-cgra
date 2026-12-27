@@ -18,7 +18,9 @@ def domains(descriptor):
 
 
 def grouping_candidates(descriptor):
-    """Two frozen grouping rules on the same composition, not VCT-count changes.
+    """Frozen grouping rules on the same composition, not VCT-count changes.
+
+    The coactivity partition is present only on the composition it was formed on.
 
     D0 jobs execute each criterion with independent group wake decisions. The
     descriptors alone do not certify execution; functional.json records it.
@@ -31,16 +33,40 @@ def grouping_candidates(descriptor):
     used = [next(t["id"] for t in compute if t["class"] == "BCT")]
     used += [t["id"] for t in compute if t["class"] == "VCT"][:1]
     activity = sorted(compute, key=lambda t: (t["id"] not in used, t["id"]))
-    return [dict(criterion=name, status="NOT_RUN", energy_status="BLOCKED",
-                 groups=[[t["id"] for t in ordered[:size]], [t["id"] for t in ordered[size:]]],
-                 active_dependency_tiles=used, rule=rule)
+    result = [dict(criterion=name, status="NOT_RUN", energy_status="BLOCKED",
+                      groups=[[t["id"] for t in ordered[:size]], [t["id"] for t in ordered[size:]]],
+                      active_dependency_tiles=used, rule=rule)
             for name, ordered, rule in (
                 ("resource_proximity", resource, "class, nearest MST distance, row, column"),
                 ("simultaneous_dependencies", activity,
                  "co-locate the mapped BCT/VCT pair, then fill by tile ID"))]
+    from coactivity import candidate
+    if frozen := candidate(descriptor):
+        result.append(dict(criterion="coactivity", status="NOT_RUN", energy_status="BLOCKED",
+            groups=frozen["groups"], active_dependency_tiles=used, rule=frozen["rule"]))
+    return result
 
 
-def schedule(case, policy, mapping):
+def wake_schedule(case, policy, mapping, job):
+    """One common arrival per scenario, so every policy is measured from it.
+
+    cold: bodies are off and contexts arrive with the work. resident: contexts are
+    already loaded and bodies are off. The interval before the arrival is the same
+    for every policy, also for the always-on reference, which only waits.
+    """
+    load = dict(action="configure", domain="always_on")
+    prelude = [dict(action="prelude", domain="compute", cycles=job["prelude_cycles"]),
+               dict(action="arrival", domain="compute")]
+    actions = [*prelude, load] if job["scenario"] == "cold" else [load, *prelude]
+    actions += [dict(action="execute_" + case["workload"], domain="compute"),
+                dict(action="verify_committed_output", domain="always_on")]
+    return dict(policy=policy, decision_mode="offline_calendar_v1" if policy == "early_wake"
+                else "on_first_use", mapping=mapping, actions=actions)
+
+
+def schedule(case, policy, mapping, job=None):
+    if job and job.get("scenario"):
+        return wake_schedule(case, policy, mapping, job)
     if policy not in ("always_on", "phase_aware"):
         raise ValueError(f"Unknown scheduling policy: {policy}")
     actions = [dict(action="configure", domain="always_on")]

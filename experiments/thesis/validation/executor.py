@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 from cases import ROOT, digest
 from schedule import schedule, grouping_candidates
+import wakeup
 sys.path[:0] = [str(ROOT / "src/val/mosaic_blocks"), str(ROOT / "src/val/lib")]
 from validation.driver import ExperimentDriver
 from bct.model import pack as bct_pack, sources as bct_sources
@@ -21,6 +22,11 @@ from vct.model import pack as vct_pack, sources as vct_sources, payload
 from mst.model import pack as mst_pack, stream_beats
 from tile_shell.model import crc32c
 from validation.kernels import NativeKernels, compute_contexts
+
+
+# Cycles from the ACTIVE answer until the shell sees the isolation open: the supply
+# peer answers after three cycles and the shell registers it once.
+ISOLATION_RELEASE = 4
 
 
 class ThesisExecutor(NativeKernels, uvm_component):
@@ -37,6 +43,7 @@ class ThesisExecutor(NativeKernels, uvm_component):
         self.tag = 0
         self.command = 0
         self.current = None
+        self.calendars = {}
 
     async def run_phase(self):
         self.raise_objection()
@@ -112,7 +119,130 @@ class ThesisExecutor(NativeKernels, uvm_component):
         raise AssertionError(f"{label} timed out in {self.driver.phase}; "
                              f"pending={self.driver.pending_outputs}; cycle={self.driver.cycles}")
 
+    def wake_domain(self, ident):
+        """Tiles that share the supply domain of this body."""
+        return next(d for d in self.wake_domains if ident in d)
+
+    async def need_body(self, ident):
+        """Mark the first need of a body and hold the program until it is on.
+
+        The always-on reference passes in the same cycle. With a right calendar the
+        anticipated policy does too. If the domain is off, or still waking, the
+        program waits here, so a wrong calendar costs cycles and never a result.
+        """
+        d = self.driver
+        start = d.cycles
+        d.trace.append(dict(kind="body_use", tile=ident, cycle=start, phase=d.phase))
+        if d.agent is None:
+            return
+        d.agent.hold(ident)
+        members = self.wake_domain(ident)
+        for tile in members:
+            d.agent.cancel_off(tile, d.cycles)
+        while True:
+            state = {t: int(getattr(cocotb.top, f"o_tile_{t}_status_power_state").value)
+                     for t in members}
+            # The shell answers ACTIVE when it drops the isolation request, but it rejects
+            # a start until the acknowledgement has dropped too.
+            if all(state[t] in wakeup.SETTLED and not d.isolation_seen[t] for t in members):
+                break
+            for tile in members:
+                if state[tile] != wakeup.OFF:
+                    continue
+                if d.agent.pending(tile, wakeup.ACTIVE):
+                    d.agent.hurry(tile, d.cycles)
+                else:
+                    d.agent.add(tile, wakeup.ACTIVE, d.cycles, origin="demand")
+            await d.cycle()
+            d.agent.postpone()
+        if d.cycles != start:
+            self.current.setdefault("wake_stalls", []).append(
+                self.window(start, d.cycles) | dict(tile=ident))
+
+    async def prelude(self, cycles):
+        """Switch every compute body off, or only wait, for the same number of cycles."""
+        d, job = self.driver, self.job
+        d.phase = "prelude"
+        start = d.cycles
+        assert not d.pending_outputs
+        d.supply_ramp = job["supply_ramp"]
+        if job["policy"] != "always_on":
+            if job.get("power_request") == "group":
+                d.agent = wakeup.GroupPowerAgent(
+                    self.manifest["experiment"]["power_group"]["tiles"], self.wake_domains)
+            else:
+                d.agent = wakeup.PowerAgent(self.wake_domains, job.get("parallel", 0))
+            for ident in self.compute:
+                d.agent.add(ident, wakeup.OFF, d.cycles + 4, origin="prelude")
+        # The memory hold pattern repeats every 11 cycles. Every policy starts the
+        # work in the same position of that pattern.
+        await self.idle(cycles + (job.get("alignment", 0) - start - cycles) % 11)
+        if job["policy"] != "always_on":
+            for ident in self.compute:
+                assert int(getattr(cocotb.top, f"o_tile_{ident}_status_power_state").value) == 4
+                assert int(getattr(cocotb.top, f"o_tile_{ident}_body_power_enable").value) == 0
+
+    def calendar_key(self, **changes):
+        job = self.job | changes
+        return json.dumps([job["case"]["input_sha256"]] + [job.get(k) for k in (
+            "scenario", "backpressure", "alignment", "repetitions", "memory_first",
+            "routes_first", "mapping")])
+
+    def arrive(self):
+        """Work becomes visible. Only from here on can a policy react to it."""
+        d, job = self.driver, self.job
+        self.arrival = d.cycles
+        if job["policy"] != "early_wake":
+            return
+        key = self.calendar_key(**({"backpressure": job["calendar_backpressure"]}
+                                   if "calendar_backpressure" in job else {}))
+        if key not in self.calendars:
+            raise ValueError("The anticipated policy needs its always-on reference first")
+        prepared = wakeup.plan(self.calendars[key], self.wake_domains, notice=0,
+            parallel=job.get("parallel", 0), **{k: job[k] for k in (
+                "wake_latency", "off_latency", "margin", "minimum_off")},
+            wake_shift=job.get("wake_shift", 0), off_shift=job.get("off_shift", 0))
+        self.current["calendar"] = dict(uses=self.calendars[key], **prepared)
+        for item in prepared["requests"]:
+            d.agent.add(item["tile"], item["state"], self.arrival + item["cycle"],
+                        origin="calendar", domain=item["domain"])
+
+    def wake_metrics(self, end):
+        """Two measures from the same run, plus supply cycles and sequence checks."""
+        d, job = self.driver, self.job
+        results = max(e["cycle"] for e in d.trace if e["kind"] == "completion")
+        on = wakeup.powered(d.trace, self.compute, self.arrival, end)
+        transitions = wakeup.check_sequence(d.trace, self.compute)
+        log = [] if d.agent is None else d.agent.log
+        self.current["wake_requests"] = log
+        # Usable: supply answered, reset released and isolation acknowledged as open.
+        latency = {name: [op["done"] - op["requested"] + wait for op in log
+                          if op["state"] == state and not op["error"]
+                          and op.get("origin") != "prelude"]
+                   for name, state, wait in (("wake", 0, ISOLATION_RELEASE), ("off", 4, 0))}
+        switched_off = max((op["done"] for op in log if op["state"] == wakeup.OFF
+                            and not op["error"] and op.get("origin") != "prelude"), default=end)
+        stalls = [w["end_cycle"] - w["start_cycle"] for w in self.current.get("wake_stalls", [])]
+        self.current["metrics"].update(scenario=job["scenario"],
+            arrival_cycle=self.arrival, arrival_to_results=results - self.arrival,
+            arrival_to_end=end - self.arrival, off_after_end=max(0, switched_off - end),
+            wake_stall_cycles=sum(stalls),
+            wake_stalls=len(stalls),
+            powered_cycles={str(t): c for t, c in on.items()}, powered_cycles_total=sum(on.values()),
+            domains=[dict(tiles=list(g), powered_cycles=max((on[t] for t in g), default=0))
+                     for g in self.wake_domains],
+            off_rejected=sum(op["error"] for op in log), transitions=transitions,
+            wake_latency_max=max(latency["wake"], default=None),
+            off_latency_max=max(latency["off"], default=None))
+        if latency["wake"] and max(latency["wake"]) > job["wake_latency"]:
+            raise AssertionError(("Wake latency exceeds the calendar", latency["wake"]))
+
     async def request(self, ident, channel, command, *, context=0, **fields):
+        # The shell refuses to allocate, validate, select or start during a power
+        # transition. Context words are written in the always-on shell at any time.
+        if self.job.get("scenario") and ident in self.compute and (
+                channel == "runtime" or command in (2, 3)):
+            await self.need_body(ident)
         self.tag = (self.tag + 1) % 256
         prefix = f"tile_{ident}"
         values = dict(command=command, context_id=context, owner_id=5, tag=self.tag)
@@ -140,6 +270,8 @@ class ThesisExecutor(NativeKernels, uvm_component):
                 self.current["configuration_responses"].append(record)
                 assert observed[response + "tag"] == self.tag
                 assert not observed[response + "error"], record
+                if self.driver.agent is not None and channel == "runtime" and command == 1:
+                    self.driver.agent.started(ident)
                 return observed.get(response + "context_version")
         raise AssertionError((ident, channel, command, "response timeout"))
 
@@ -345,7 +477,10 @@ class ThesisExecutor(NativeKernels, uvm_component):
     async def transfer_to(self, source, dest, descriptor, *, port=0, metadata=0):
         before = self.transfers(dest, "input", port)
         await self.adapt(dest, port, metadata)
-        await self.route(source, dest, port)
+        if self.prepared_route == (source, dest, port):
+            self.prepared_route = None
+        else:
+            await self.route(source, dest, port)
         await self.idle(1, **{f"i_thesis_tile_{source}_stall": 0})
         if descriptor is not None:
             await self.submit(source, descriptor)
@@ -354,8 +489,88 @@ class ThesisExecutor(NativeKernels, uvm_component):
                         "Receiver packet")
         await self.idle(3)
 
+    def record_power(self, start, accepted, answered, tiles, state, **extra):
+        """Keep each request's own cycles: offered, accepted, answered and released."""
+        self.current.setdefault("power_requests", []).append(dict(phase=self.driver.phase,
+            offered_cycle=start, accepted_cycle=accepted, answered_cycle=answered,
+            released_cycle=self.driver.cycles, tiles=list(tiles), state=state) | extra)
+
+    async def power_parallel(self, tiles, state):
+        """Offer the native request of every tile in the same cycle; no extra RTL."""
+        start, accepted, answered = self.driver.cycles, {}, {}
+        values = {}
+        for ident in tiles:
+            values |= {f"i_tile_{ident}_power_request_valid": 1,
+                       f"i_tile_{ident}_power_request_state": state}
+        for _ in range(800):
+            names = [f"o_tile_{i}_power_request_ready" for i in tiles if i not in accepted]
+            names += [f"o_tile_{i}_power_response_{n}" for i in tiles
+                      if i in accepted and i not in answered for n in ("valid", "error")]
+            offering = set(tiles) - set(accepted)
+            observed = await self.driver.cycle(values, names)
+            values = {}
+            for ident in tiles:
+                prefix = f"o_tile_{ident}_power_"
+                if ident in offering:
+                    if observed[prefix + "request_ready"]:
+                        accepted[ident] = self.driver.cycles
+                        values[f"i_tile_{ident}_power_request_valid"] = 0
+                elif ident not in answered and observed[prefix + "response_valid"]:
+                    assert not observed[prefix + "response_error"], (ident, state)
+                    answered[ident] = self.driver.cycles
+            if len(answered) == len(tiles):
+                await self.idle(5)
+                self.record_power(start, max(accepted.values()), max(answered.values()),
+                                  tiles, state, mode="parallel")
+                return
+        raise AssertionError(("Parallel power requests timed out", state, tiles, answered))
+
+    async def power_group(self, tiles, state, *, error=0, failed=()):
+        """One request for the whole set; power_group_controller fans it out."""
+        order = self.manifest["experiment"]["power_group"]["tiles"]
+        mask = lambda items: sum(1 << order.index(i) for i in items)
+        self.tag = (self.tag + 1) % 256
+        port = "power_group_"
+        start = self.driver.cycles
+        values = {f"i_{port}request_valid": 1, f"i_{port}request_mask": mask(tiles),
+                  f"i_{port}request_state": state, f"i_{port}request_tag": self.tag}
+        for _ in range(800):
+            observed = await self.driver.cycle(values, [f"o_{port}request_ready"])
+            if observed[f"o_{port}request_ready"]:
+                break
+        else:
+            raise AssertionError(("Group power request timeout", tiles, state))
+        accepted = self.driver.cycles
+        names = [f"o_{port}response_{n}" for n in ("valid", "error_code", "failed_mask", "tag")]
+        for _ in range(1200):
+            observed = await self.driver.cycle({f"i_{port}request_valid": 0}, names)
+            if observed[names[0]]:
+                answered = self.driver.cycles
+                assert observed[names[3]] == self.tag, observed
+                assert (observed[names[1]], observed[names[2]]) == (error, mask(failed)), (
+                    tiles, state, observed)
+                await self.idle(5)
+                self.record_power(start, accepted, answered, tiles, state, mode="group",
+                                  error=error, failed=list(failed))
+                return
+        raise AssertionError(("Group power response timeout", tiles, state))
+
+    async def power_tiles(self, tiles, state):
+        """Move a set of tiles with the request style selected by the job."""
+        mode = self.job.get("power_request", "serial")
+        if mode == "serial":
+            for ident in tiles:
+                await self.power(ident, state)
+            return
+        request = dict(parallel=self.power_parallel, group=self.power_group)[mode]
+        for group in self.power_groups:
+            members = [ident for ident in group if ident in tiles]
+            if members:
+                await request(members, state)
+
     async def power(self, ident, state, *, error=False):
         prefix = f"tile_{ident}"
+        start = self.driver.cycles
         for _ in range(300):
             observed = await self.driver.cycle({f"i_{prefix}_power_request_valid": 1,
                 f"i_{prefix}_power_request_state": state}, [f"o_{prefix}_power_request_ready"])
@@ -363,21 +578,24 @@ class ThesisExecutor(NativeKernels, uvm_component):
                 break
         else:
             raise AssertionError(("Power request timeout", ident, state))
+        accepted = self.driver.cycles
         for _ in range(500):
             names = [f"o_{prefix}_power_response_{n}" for n in ("valid", "error", "error_code")]
             observed = await self.driver.cycle({f"i_{prefix}_power_request_valid": 0}, names)
             if observed[names[0]]:
                 assert bool(observed[names[1]]) == error, (ident, state, observed)
+                answered = self.driver.cycles
                 await self.idle(5)
+                self.record_power(start, accepted, answered, [ident], state, mode="serial",
+                                  error=int(error))
                 return
         raise AssertionError(("Power response timeout", ident, state))
 
     async def off(self, tiles=None):
         self.driver.phase = "power_off"
         tiles = self.compute if tiles is None else tiles
-        for ident in tiles:
-            if int(getattr(cocotb.top, f"o_tile_{ident}_status_power_state").value) != 4:
-                await self.power(ident, 4)
+        await self.power_tiles([ident for ident in tiles if int(getattr(cocotb.top,
+            f"o_tile_{ident}_status_power_state").value) != 4], 4)
         for ident in tiles:
             assert int(getattr(cocotb.top, f"o_tile_{ident}_body_power_enable").value) == 0
             assert int(getattr(cocotb.top, f"o_tile_{ident}_body_isolate").value) == 1
@@ -404,7 +622,8 @@ class ThesisExecutor(NativeKernels, uvm_component):
         if not reload:
             self.versions = {}
         monitor = int(self.job.get("monitor", True))
-        for ident in (self.bct, *self.msts, *([self.vct] if self.vct is not None else [])):
+        order = (*self.msts, self.bct) if self.job.get("memory_first") else (self.bct, *self.msts)
+        for ident in (*order, *self.active_compute[1:]):
             if reload and ident in self.msts:
                 continue
             if not reload:
@@ -427,6 +646,8 @@ class ThesisExecutor(NativeKernels, uvm_component):
                     if reload and cid == 0:
                         await self.request(ident, "cfg", 3, context=0)
             await self.request(ident, "cfg", 3)
+            if self.driver.agent is not None:
+                self.driver.agent.release(ident)
             if ident in self.msts:
                 await self.request(ident, "runtime", 1)
                 await self.idle(1, **{f"i_tile_{ident}_completion_ready": 0})
@@ -438,22 +659,55 @@ class ThesisExecutor(NativeKernels, uvm_component):
     async def execute(self, job):
         self.job = job
         self.driver.backpressure = job["backpressure"]
+        self.driver.supply_delay = job.get("supply_delay", 3)
         self.driver.activity = {}
         self.driver.activity_previous = {}
         case = job["case"]
+        self.driver.agent, self.driver.supply_ramp = None, 0
+        self.prepared_route = None
         await self.reset()
         self.compute = [i for i, t in self.tiles.items() if t["module"] in ("bct", "vct")]
         self.msts = [i for i, t in self.tiles.items() if t["module"] == "mst"]
         self.bct = next(i for i, t in self.tiles.items() if t["module"] == "bct")
         self.vct = next((i for i, t in self.tiles.items() if t["module"] == "vct"), None)
+        if job.get("mapping"):
+            # An explicit body pair moves the kernel; the default stays the first BCT/VCT.
+            self.bct, self.vct = job["mapping"]["bct"], job["mapping"]["vct"]
+            if (self.tiles[self.bct]["module"], self.tiles[self.vct]["module"]) != ("bct", "vct"):
+                raise ValueError(f"Mapping needs one BCT and one VCT: {job['mapping']}")
         lanes = self.tiles[self.vct]["parameters"]["NUM_LANES"] if self.vct is not None else 1
         self.current["schedule"] = schedule(case, job["policy"], dict(
-            bct=self.bct, vct=self.vct, msts=self.msts, lanes=lanes))
-        self.active_compute = [self.bct, *([self.vct] if self.vct is not None else [])]
+            bct=self.bct, vct=self.vct, msts=self.msts, lanes=lanes), job)
+        self.pairs = [(self.bct, self.vct)]
+        if job.get("mapping", {}).get("more_pairs"):
+            # Additional body pairs of a multi-pair kernel; only matvec uses them.
+            if case["workload"] != "matvec":
+                raise ValueError("Only the matrix-vector kernel spans several body pairs")
+            self.pairs += [tuple(pair) for pair in job["mapping"]["more_pairs"]]
+            for bct, vct in self.pairs:
+                if (self.tiles[bct]["module"], self.tiles[vct]["module"]) != ("bct", "vct"):
+                    raise ValueError(f"Mapping needs one BCT and one VCT: {(bct, vct)}")
+            self.current["schedule"]["mapping"]["pairs"] = [list(p) for p in self.pairs]
+        self.active_compute = [i for pair in self.pairs for i in pair if i is not None]
+        if len(set(self.active_compute)) != len(self.active_compute):
+            raise ValueError("Mapped pairs must not share a body")
         self.power_groups = [self.compute]
+        if job.get("scenario"):
+            candidates = {g["criterion"]: g["groups"] for g in
+                          grouping_candidates(self.manifest["descriptor"])}
+            self.wake_domains = job.get("groups") or dict(candidates, all=[self.compute],
+                tile=[[i] for i in self.compute])[job.get("partition", "all")]
+            assert sorted(i for g in self.wake_domains for i in g) == sorted(self.compute)
         if job.get("grouping"):
-            selected = next(g for g in grouping_candidates(self.manifest["descriptor"])
-                            if g["criterion"] == job["grouping"])
+            if job.get("groups"):
+                # Frozen partition supplied by the caller; it is never derived here.
+                if sorted(i for group in job["groups"] for i in group) != sorted(self.compute):
+                    raise ValueError("A partition must cover every BCT/VCT body exactly once")
+                selected = dict(criterion=job["grouping"], groups=job["groups"],
+                                rule="frozen partition of the job")
+            else:
+                selected = next(g for g in grouping_candidates(self.manifest["descriptor"])
+                                if g["criterion"] == job["grouping"])
             self.power_groups = selected["groups"]
             self.current["grouping"] = selected | dict(status="RUNNING", crossings=[])
         self.capacity = self.manifest["geometry"]["capacity"]
@@ -467,16 +721,19 @@ class ThesisExecutor(NativeKernels, uvm_component):
             for index, value in enumerate(case["x"]):
                 initial[m["x_base"] + index] = value & 255
             for index, value in enumerate(case["y"]):
-                size = 1 if case["workload"] == "dot" else 4
+                size = 1 if case["workload"] in ("dot", "matvec") else 4
                 start = m["y_base"] + size * index
                 initial[start:start + size] = (value & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
             # Padding is input-only; guards surrounding output must stay untouched.
-            for index in range(case["count"], ((case["count"] + lanes - 1) // lanes) * lanes):
+            # Matrix rows are contiguous and tails read exact lanes: no padding there.
+            for index in range(case["count"], case["count"] if case["workload"] == "matvec" else
+                               ((case["count"] + lanes - 1) // lanes) * lanes):
                 initial[m["x_base"] + index] = 0
                 start = m["y_base"] + 4 * index
                 initial[start:start + 4] = bytes(4)
-            if case["workload"] == "dot":
-                initial[m["output_base"]:m["output_base"] + 4] = bytes(4)
+            if case["workload"] in ("dot", "matvec"):
+                size = 4 * len(case["expected"])
+                initial[m["output_base"]:m["output_base"] + size] = bytes(size)
                 initial[896:900] = bytes(4)
             elif case["workload"] == "fir":
                 padded = ((case["count"] + lanes - 1) // lanes) * lanes
@@ -506,6 +763,10 @@ class ThesisExecutor(NativeKernels, uvm_component):
                 assert not self.driver.pending_outputs
             elif command == "power_off":
                 await self.off()
+            elif command == "prelude":
+                await self.prelude(action["cycles"])
+            elif command == "arrival":
+                self.arrive()
             elif command == "idle":
                 self.driver.phase = "scheduled_idle"
                 await self.idle(action["cycles"])
@@ -516,8 +777,7 @@ class ThesisExecutor(NativeKernels, uvm_component):
                 wake_tiles = self.compute if not job.get("grouping") else [
                     i for group in self.power_groups if needed.intersection(group) for i in group]
                 self.current["schedule"]["wake_tiles"] = wake_tiles
-                for ident in wake_tiles:
-                    await self.power(ident, 0)
+                await self.power_tiles(wake_tiles, 0)
             elif command != "restart_external_operand_contexts":
                 raise AssertionError(f"Unknown schedule action: {command}")
         repetitions = job.get("repetitions", 1)
@@ -529,7 +789,7 @@ class ThesisExecutor(NativeKernels, uvm_component):
             self.driver.trace.append(dict(kind="schedule", action="execute_" + case["workload"],
                 cycle=self.driver.cycles, phase=self.driver.phase, repetition=repetition))
             start = self.wake_start if (not repetition and job["policy"] == "phase_aware"
-                and case["workload"] == "axpy") else self.driver.cycles
+                and case["workload"] != "copy") else self.driver.cycles
             if case["workload"] == "copy":
                 desc = self.descriptor(self.msts[0], copy=True, address=m["x_base"],
                     destination=m["output_base"], count=case["count"], stride=m["source_stride"],
@@ -538,6 +798,8 @@ class ThesisExecutor(NativeKernels, uvm_component):
                 await self.completion(self.msts[0], desc)
             elif case["workload"] == "dot":
                 await self.dot_kernel(case, lanes)
+            elif case["workload"] == "matvec":
+                await self.matvec_kernel(case, lanes)
             elif case["workload"] == "fir":
                 await self.fir_kernel(case, lanes)
             else:
@@ -549,14 +811,21 @@ class ThesisExecutor(NativeKernels, uvm_component):
                         await self.activity_pause()
                     await self.axpy_group(case, offset, active)
                     offset += active
-                if job["policy"] == "phase_aware":
-                    assert self.current.get("pending_off_rejected")
-                    self.driver.phase = "drain"
-                    drain_start = self.driver.cycles
-                    assert not self.driver.pending_outputs
-                    await self.off()
-                    self.current["metrics"]["drain_cycles"] = self.driver.cycles - drain_start
+            if case["workload"] != "copy" and job["policy"] == "phase_aware":
+                assert self.current.get("pending_off_rejected")
+                self.driver.phase = "drain"
+                drain_start = self.driver.cycles
+                assert not self.driver.pending_outputs
+                await self.off()
+                self.current["metrics"]["drain_cycles"] = self.driver.cycles - drain_start
             end = self.driver.cycles
+            if job.get("scenario") and repetition == repetitions - 1:
+                self.script_end = end
+                # Whatever the calendar did not switch off goes off after the kernel.
+                for ident in self.compute if self.driver.agent is not None else ():
+                    state = int(getattr(cocotb.top, f"o_tile_{ident}_status_power_state").value)
+                    if state != wakeup.OFF and not self.driver.agent.pending(ident, wakeup.OFF):
+                        self.driver.agent.add(ident, wakeup.OFF, end + 4, origin="end")
             # Runtime route loads are configuration, not useful execution.
             cursor = start
             for window in self.current["windows"]["configuration_segments"]:
@@ -572,7 +841,7 @@ class ThesisExecutor(NativeKernels, uvm_component):
             kernel=segments[0] if len(segments) == 1 else None)
         transfers = [e for e in self.driver.trace if e["kind"] == "transfer"]
         if case["workload"] != "copy":
-            for ident in (self.bct, *([self.vct] if self.vct is not None else [])):
+            for ident in self.active_compute:
                 assert any(e["tile"] == ident and e["direction"] == "output" for e in transfers)
         cycles = sum(w["end_cycle"] - w["start_cycle"] for w in segments)
         configuration_cycles = sum(w["end_cycle"] - w["start_cycle"] for w in
@@ -629,6 +898,27 @@ class ThesisExecutor(NativeKernels, uvm_component):
             self.current["metrics"].update(grouping=job["grouping"], power_groups=self.power_groups,
                 group_crossings=self.current["grouping"]["crossings"],
                 group_wake_tiles=self.current["schedule"].get("wake_tiles", []))
+        if job.get("scenario"):
+            self.wake_metrics(self.script_end)
+            if job["policy"] == "always_on":
+                self.calendars[self.calendar_key()] = wakeup.uses(self.driver.trace,
+                    self.compute, self.arrival, self.script_end)
+            else:
+                agent = self.driver.agent
+                assert not agent.queue and not agent.active and not getattr(agent, "group", None)
+                assert all(int(getattr(cocotb.top, f"o_tile_{i}_body_power_enable").value) == 0
+                           for i in self.compute)
+        if self.current.get("power_requests"):
+            totals = {}
+            for r in self.current["power_requests"]:
+                if r.get("error"):
+                    continue
+                row = totals.setdefault(r["phase"], dict(requests=0, tiles=0, cycles=0))
+                row["requests"] += 1
+                row["tiles"] += len(r["tiles"])
+                row["cycles"] += r["released_cycle"] - r["offered_cycle"]
+            self.current["metrics"].update(power_request=job.get("power_request", "serial"),
+                                           power_transition_cycles=totals)
         if job["policy"] == "phase_aware":
             if case["workload"] == "copy":
                 assert all(int(getattr(cocotb.top, f"o_tile_{i}_body_power_enable").value) == 0
@@ -680,7 +970,7 @@ class ThesisExecutor(NativeKernels, uvm_component):
             expected_memory[address:address + 4] = value.to_bytes(4, "little")
             observed.append(int.from_bytes(actual[address:address + 4], "little"))
         # Dot's partial sum is an intentional scratch write, checked separately.
-        if case["workload"] == "dot":
+        if case["workload"] in ("dot", "matvec"):
             expected_memory[896:900] = self.dot_last_partial.to_bytes(4, "little")
         self.current.update(expected=case["expected"], observed=observed,
             memory_sha256=dict(expected=digest(list(expected_memory)), actual=digest(list(actual))))
@@ -689,10 +979,28 @@ class ThesisExecutor(NativeKernels, uvm_component):
         assert not self.driver.pending_outputs, self.driver.pending_outputs
         self.current.setdefault("verified_repetitions", []).append(observed)
 
+    async def probe_pending_off(self, ident):
+        """An active tile with accepted work must refuse OFF, preserving the packet."""
+        if self.job["policy"] == "phase_aware" and not self.current.get("pending_off_rejected"):
+            if self.job.get("power_request") == "group":
+                # The whole domain stays on and the answer names every started tile.
+                members = next(g for g in self.power_groups if ident in g)
+                await self.power_group(members, 4, error=2,
+                    failed=[i for i in (self.bct, self.vct) if i in members])
+                assert all(int(getattr(cocotb.top,
+                    f"o_tile_{i}_body_power_enable").value) for i in members)
+            else:
+                await self.power(ident, 4, error=True)
+            self.current["pending_off_rejected"] = True
+
     async def axpy_group(self, case, offset, active, context=None):
         bct, vct = self.bct, self.vct
         group = self.packet_index
         bcid = group % 2
+        if self.job.get("routes_first"):
+            # The first route needs no compute body, so it can cover a wake-up.
+            await self.route(self.msts[0], bct, 0)
+            self.prepared_route = (self.msts[0], bct, 0)
         cid = (1 if active == 1 else (0, 2)[group % 2]) if vct is not None else 0
         if context is not None:
             bcid = cid = context
@@ -712,10 +1020,7 @@ class ThesisExecutor(NativeKernels, uvm_component):
         xp = self.descriptor(self.msts[0], address=m["x_base"] + offset,
             element_log2=0, output_log2=0 if vct is not None else 4, lanes_log2=lane_log2)
         await self.transfer_to(self.msts[0], bct, xp, metadata=bmeta)
-        if (self.job["policy"] == "phase_aware" and offset == 0):
-            # An active tile with accepted work must refuse OFF, preserving the packet.
-            await self.power(bct, 4, error=True)
-            self.current["pending_off_rejected"] = True
+        await self.probe_pending_off(bct)
         if vct is not None:
             p = self.tiles[vct]["parameters"]
             full = (1 << p["NUM_LANES"]) - 1

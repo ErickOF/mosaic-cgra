@@ -37,7 +37,9 @@ package runtime_controller_pkg;
         CMD_SUSPEND = 5'd11,
         CMD_RESUME = 5'd12,
         CMD_ABORT = 5'd13,
-        CMD_IDLE = 5'd14
+        CMD_IDLE = 5'd14,
+        CMD_RESIZE = 5'd15,
+        CMD_MIGRATE = 5'd16
     } command_t;
     typedef enum logic [3:0] {
         POL_QUERY = 4'd0,
@@ -125,7 +127,8 @@ package runtime_controller_pkg;
         PH_ARRAY_RELEASE = 5'd20,
         PH_POWER_IDLE = 5'd21,
         PH_FINISH = 5'd22,
-        PH_CONTAINED = 5'd23
+        PH_CONTAINED = 5'd23,
+        PH_ARRAY_RESIZE = 5'd24
     } phase_t;
     typedef struct packed {
         logic [7:0] epoch;

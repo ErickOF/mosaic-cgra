@@ -1,0 +1,1041 @@
+{
+  "schema": "mosaic-vct-contract-v1",
+  "tile_class": "VCT",
+  "tile_id": 0,
+  "variant": "VCT-R",
+  "parameters": {
+    "TILE_ID": 0,
+    "TILE_ID_WIDTH": 16,
+    "ARCH_VERSION_WIDTH": 16,
+    "CAPABILITY_ID_WIDTH": 32,
+    "DATA_METADATA_WIDTH": 64,
+    "DATA_INPUT_PORTS": 2,
+    "DATA_OUTPUT_PORTS": 2,
+    "INPUT_BUFFER_DEPTH": 1,
+    "OUTPUT_BUFFER_DEPTH": 1,
+    "PREDICATE_METADATA_WIDTH": 16,
+    "PREDICATE_INPUT_PORTS": 1,
+    "PREDICATE_OUTPUT_PORTS": 1,
+    "EVENT_WIDTH": 32,
+    "EVENT_INPUT_PORTS": 1,
+    "EVENT_OUTPUT_PORTS": 1,
+    "CONTEXT_DEPTH": 4,
+    "CONFIG_DATA_WIDTH": 64,
+    "CONFIG_WORD_COUNT": 32,
+    "CONTEXT_CHECKSUM_WIDTH": 32,
+    "SUPPORT_CONTEXT_CHECKSUM": 1,
+    "CONFIG_ASYNC": 0,
+    "CONFIG_QUEUE_DEPTH": 4,
+    "OWNER_ID_WIDTH": 16,
+    "KERNEL_ID_WIDTH": 16,
+    "CONTEXT_VERSION_WIDTH": 16,
+    "RUNTIME_TAG_WIDTH": 8,
+    "STALL_REASON_WIDTH": 8,
+    "ERROR_CODE_WIDTH": 8,
+    "TRACE_WIDTH": 64,
+    "SUPPORT_TRACE": 0,
+    "SUPPORT_RETENTION": 0,
+    "SUPPORT_POWER_OFF": 0,
+    "CONTEXT_PROTECTION": 0,
+    "CONTROL_PROTECTION": 0,
+    "ASYNC_RESET": 0,
+    "NUM_LANES": 4,
+    "ELEMENT_WIDTH": 16,
+    "ACC_WIDTH": 40,
+    "FU_PROFILE": 1,
+    "LANE_LATENCY": 1,
+    "MUL_LATENCY": 1,
+    "MAC_LATENCY": 1,
+    "REDUCTION_LATENCY": 1,
+    "DOT_LATENCY": 2,
+    "VRF_DEPTH": 8,
+    "VRF_READ_PORTS": 2,
+    "VRF_WRITE_PORTS": 1,
+    "WRITE_SLICE_WIDTH": 8,
+    "PREDICATE_DEPTH": 4,
+    "VECTOR_ACC_DEPTH": 2,
+    "SCALAR_ACC_DEPTH": 2,
+    "BYPASS_PROFILE": 1,
+    "REGISTER_BYPASS": 0,
+    "SYNC_PROFILE": 1,
+    "RDU_TOTAL_DELAY_ENTRIES": 8,
+    "INPUT_FIFO_DEPTH": 2,
+    "RESULT_QUEUE_DEPTH": 2,
+    "SUPPORT_SPATIAL_TEMPORAL": 1,
+    "SUPPORT_MUL": 1,
+    "SUPPORT_MAC": 1,
+    "SUPPORT_SATURATION": 1,
+    "SUPPORT_MINMAX": 1,
+    "SUPPORT_BROADCAST": 1,
+    "SUPPORT_LANE_SELECT": 1,
+    "SUPPORT_PREDICATED_TOKEN": 1,
+    "REQUIRE_CANONICAL_FORMAT": 1,
+    "METADATA_PASSTHROUGH": 0,
+    "VRF_PROTECTION": 0,
+    "SUPPORTED_PRECISIONS": 1,
+    "RDU_ALLOCATION": 0,
+    "CHANNEL_TIMEOUT_CYCLES": 0,
+    "ERROR_DISABLE_THRESHOLD": 0,
+    "ENABLE_LANE_ALU": 1,
+    "ENABLE_REDUCTION": 1,
+    "ENABLE_DOT_PRODUCT": 0,
+    "VECTOR_EXTENSION_PROFILE": 0,
+    "SUPPORT_FP_DOT": 0,
+    "SUPPORT_REQUANT": 0,
+    "SUPPORT_FP32": 0,
+    "SUPPORT_COMPLEX": 1,
+    "SUPPORT_MX": 0,
+    "INPUT_ELASTIC_MASK": 3,
+    "OUTPUT_ELASTIC_MASK": 3
+  },
+  "fu_inventory": [
+    {
+      "id": "vector_lane",
+      "fu": 0,
+      "unit": "vector_lane",
+      "instances": 4,
+      "operations": [
+        "ADD",
+        "SUB",
+        "AND",
+        "OR",
+        "XOR",
+        "NOT",
+        "SLL",
+        "SRL",
+        "SRA",
+        "EQ",
+        "NE",
+        "LT",
+        "LE",
+        "GT",
+        "GE",
+        "SELECT",
+        "PASS_A",
+        "PASS_B",
+        "MIN",
+        "MAX",
+        "MUL",
+        "MAC"
+      ],
+      "latency": {
+        "alu": 1,
+        "mul": 1,
+        "mac": 1
+      },
+      "initiation_interval": 1,
+      "saturation": [
+        "ADD",
+        "SUB",
+        "MAC"
+      ],
+      "result_formats": {
+        "ADD..MAX": "element_vector",
+        "MUL": "product_vector",
+        "MAC": "accumulator_vector"
+      },
+      "timing_class": {
+        "alu": "C1",
+        "mul": "C1",
+        "mac": "C1"
+      }
+    },
+    {
+      "id": "vector_reduction",
+      "fu": 1,
+      "unit": "vector_reduction",
+      "operations": [
+        "SUM",
+        "MIN",
+        "MAX",
+        "AND",
+        "OR"
+      ],
+      "latency": 1,
+      "initiation_interval": 1,
+      "accumulate": "optional scalar accumulator feedback",
+      "timing_class": "C1"
+    },
+    {
+      "id": "broadcast",
+      "fu": 3,
+      "operations": [
+        "BROADCAST"
+      ],
+      "latency": 0,
+      "initiation_interval": 1,
+      "timing_class": "C0"
+    },
+    {
+      "id": "extract",
+      "fu": 4,
+      "operations": [
+        "EXTRACT"
+      ],
+      "latency": 0,
+      "initiation_interval": 1,
+      "timing_class": "C0"
+    },
+    {
+      "id": "pass",
+      "fu": 5,
+      "operations": [
+        "PASS"
+      ],
+      "latency": 0,
+      "initiation_interval": 1,
+      "timing_class": "C0"
+    },
+    {
+      "id": "vector_complex",
+      "fu": 6,
+      "unit": "vector_complex",
+      "spec": "7.4.2 element arithmetic on complex elements, kernel catalog (signal processing)",
+      "operations": {
+        "9": "CADD",
+        "10": "CSUB",
+        "11": "CMUL",
+        "12": "CMULC",
+        "13": "CMAC",
+        "14": "CABSQ",
+        "15": "CCONJ"
+      },
+      "latency": 0,
+      "initiation_interval": 1,
+      "element": "{imaginary, real} signed halves of ELEMENT_WIDTH / 2 bits; the fixed-point format is the program's",
+      "operands": {
+        "a": "element vector",
+        "b": "element vector (all but CABSQ and CCONJ)",
+        "c": "element vector addend (CMAC)"
+      },
+      "shift": "context immediate[4:0], at most ELEMENT_WIDTH; products are exact and rounded half up after the shift (CMUL, CMULC, CMAC, CABSQ)",
+      "semantics": {
+        "CMUL": "(a * b) >> shift",
+        "CMULC": "(a * conj(b)) >> shift",
+        "CMAC": "((a * b) >> shift) + c",
+        "CABSQ": "re = (ar^2 + ai^2) >> shift, im = 0",
+        "CADD/CSUB": "component-wise",
+        "CCONJ": "(ar, -ai)"
+      },
+      "result_formats": {
+        "all": "element_vector"
+      },
+      "flags": "overflow when a component leaves the signed half range; saturated when clamped (saturate), otherwise the low bits are kept",
+      "requires": "even ELEMENT_WIDTH >= 4; no accumulate",
+      "timing_class": "C0"
+    }
+  ],
+  "datatypes": [
+    {
+      "encoding": 0,
+      "name": "native",
+      "element_bits": 16,
+      "signedness": "per context (signed_mode)",
+      "legal_fus": [
+        "vector_lane",
+        "vector_reduction",
+        "broadcast",
+        "extract",
+        "pass",
+        "vector_complex"
+      ]
+    }
+  ],
+  "element_formats": {
+    "0": "element_vector",
+    "1": "product_vector",
+    "2": "accumulator_vector",
+    "3": "scalar_element",
+    "4": "scalar_accumulator"
+  },
+  "storage": {
+    "vector_register_file": {
+      "depth": 8,
+      "width": 160,
+      "write_slice_width": 8,
+      "logical_read_ports": 2,
+      "logical_write_ports": 1,
+      "physical_read_ports": 2,
+      "physical_write_ports": 1,
+      "read_during_write": "slice validity interlocks until commit",
+      "reset": "payload not reset; slice validity cleared",
+      "protection": 0
+    },
+    "predicates": {
+      "depth": 4,
+      "width": 4
+    },
+    "vector_accumulators": {
+      "depth": 2,
+      "width": 160
+    },
+    "scalar_accumulators": {
+      "depth": 2,
+      "width": 40
+    },
+    "context_depth": 4,
+    "result_queue_depth": 2
+  },
+  "operand_sources": {
+    "indexes": [
+      "input_0",
+      "input_1",
+      "vrf_read_a",
+      "vrf_read_b",
+      "immediate",
+      "zero",
+      "vector_accumulator",
+      "scalar_accumulator",
+      "bypass",
+      "previous_result"
+    ],
+    "legal": {
+      "A": [
+        "input_0",
+        "input_1",
+        "vrf_read_a",
+        "immediate",
+        "zero",
+        "vector_accumulator",
+        "bypass",
+        "previous_result"
+      ],
+      "B": [
+        "input_0",
+        "input_1",
+        "vrf_read_b",
+        "immediate",
+        "zero",
+        "vector_accumulator",
+        "bypass",
+        "previous_result"
+      ],
+      "C": [
+        "zero",
+        "vector_accumulator",
+        "scalar_accumulator"
+      ]
+    }
+  },
+  "result_destinations": [
+    "output ports (mask)",
+    "vrf slices",
+    "predicate register",
+    "predicate output",
+    "execution mask",
+    "vector accumulator",
+    "scalar accumulator",
+    "bypass register"
+  ],
+  "ports": {
+    "data_in": {
+      "count": 2,
+      "width": 160,
+      "metadata": 64,
+      "backpressure": true
+    },
+    "data_out": {
+      "count": 2,
+      "width": 160,
+      "metadata": 64,
+      "backpressure": true,
+      "multicast": "output_mask"
+    },
+    "predicate_in": {
+      "count": 1,
+      "width": 4
+    },
+    "predicate_out": {
+      "count": 1,
+      "width": 4
+    },
+    "event_in": {
+      "count": 1,
+      "width": 32
+    },
+    "event_out": {
+      "count": 1,
+      "width": 32
+    },
+    "configuration": {
+      "width": 64,
+      "shared_with_data": false
+    },
+    "routing": "static, compiler-visible; multicast via output mask"
+  },
+  "synchronization": {
+    "profile": "shared RDU",
+    "rdu_total_entries": 8,
+    "input_fifo_depth": 2,
+    "delay_per_context": true,
+    "rdu": {
+      "organization": "shared RDU per tile",
+      "allocation": "equal split",
+      "total_entries": 8,
+      "channel_capacity": [
+        4,
+        4
+      ],
+      "delay_unit": "tile issue steps; zero delay bypasses the RDU",
+      "rule": "a context delay above its operand capacity is rejected at validation",
+      "integrity": "per-channel token count checked against valid stages (spec 8.15)"
+    }
+  },
+  "execution_modes": [
+    "static spatial",
+    "spatial temporal",
+    "predicated",
+    "vector lane-masked"
+  ],
+  "context_fields": {
+    "schema": {
+      "offset": 0,
+      "width": 8
+    },
+    "fu": {
+      "offset": 8,
+      "width": 3
+    },
+    "opcode": {
+      "offset": 11,
+      "width": 5
+    },
+    "signed_mode": {
+      "offset": 16,
+      "width": 1
+    },
+    "saturate": {
+      "offset": 17,
+      "width": 1
+    },
+    "format_a": {
+      "offset": 18,
+      "width": 3
+    },
+    "format_b": {
+      "offset": 21,
+      "width": 3
+    },
+    "format_c": {
+      "offset": 24,
+      "width": 3
+    },
+    "result_format": {
+      "offset": 27,
+      "width": 3
+    },
+    "source_a": {
+      "offset": 30,
+      "width": 4
+    },
+    "source_b": {
+      "offset": 34,
+      "width": 4
+    },
+    "source_c": {
+      "offset": 38,
+      "width": 4
+    },
+    "rf_read_a": {
+      "offset": 42,
+      "width": 3
+    },
+    "rf_read_b": {
+      "offset": 45,
+      "width": 3
+    },
+    "read_slice_a": {
+      "offset": 48,
+      "width": 3
+    },
+    "read_slice_b": {
+      "offset": 51,
+      "width": 3
+    },
+    "lane_mask": {
+      "offset": 54,
+      "width": 4
+    },
+    "metadata_mask": {
+      "offset": 58,
+      "width": 1
+    },
+    "tail_mask": {
+      "offset": 59,
+      "width": 1
+    },
+    "runtime_tail": {
+      "offset": 60,
+      "width": 4
+    },
+    "predicate_mode": {
+      "offset": 64,
+      "width": 2
+    },
+    "predicate_read": {
+      "offset": 66,
+      "width": 2
+    },
+    "predicate_invert": {
+      "offset": 68,
+      "width": 1
+    },
+    "false_token": {
+      "offset": 69,
+      "width": 1
+    },
+    "select_mask": {
+      "offset": 70,
+      "width": 4
+    },
+    "extract_lane": {
+      "offset": 74,
+      "width": 2
+    },
+    "output_mask": {
+      "offset": 76,
+      "width": 2
+    },
+    "write_rf": {
+      "offset": 78,
+      "width": 1
+    },
+    "rf_write": {
+      "offset": 79,
+      "width": 3
+    },
+    "write_slice": {
+      "offset": 82,
+      "width": 3
+    },
+    "slice_mask": {
+      "offset": 85,
+      "width": 20
+    },
+    "write_predicate": {
+      "offset": 105,
+      "width": 1
+    },
+    "predicate_write": {
+      "offset": 106,
+      "width": 2
+    },
+    "predicate_output": {
+      "offset": 108,
+      "width": 1
+    },
+    "write_mask": {
+      "offset": 109,
+      "width": 1
+    },
+    "write_vacc": {
+      "offset": 110,
+      "width": 1
+    },
+    "vacc_write": {
+      "offset": 111,
+      "width": 1
+    },
+    "write_sacc": {
+      "offset": 112,
+      "width": 1
+    },
+    "sacc_write": {
+      "offset": 113,
+      "width": 1
+    },
+    "write_bypass": {
+      "offset": 114,
+      "width": 1
+    },
+    "accumulate": {
+      "offset": 115,
+      "width": 1
+    },
+    "trap_overflow": {
+      "offset": 116,
+      "width": 1
+    },
+    "iterations": {
+      "offset": 117,
+      "width": 16
+    },
+    "advance_mode": {
+      "offset": 133,
+      "width": 2
+    },
+    "next_context": {
+      "offset": 135,
+      "width": 2
+    },
+    "terminal": {
+      "offset": 137,
+      "width": 1
+    },
+    "required_rf": {
+      "offset": 138,
+      "width": 160
+    },
+    "invalidate_rf": {
+      "offset": 298,
+      "width": 160
+    },
+    "invalidate_predicate": {
+      "offset": 458,
+      "width": 16
+    },
+    "clear_vacc": {
+      "offset": 474,
+      "width": 8
+    },
+    "invalidate_vacc": {
+      "offset": 482,
+      "width": 8
+    },
+    "clear_sacc": {
+      "offset": 490,
+      "width": 2
+    },
+    "invalidate_sacc": {
+      "offset": 492,
+      "width": 2
+    },
+    "invalidate_bypass": {
+      "offset": 494,
+      "width": 1
+    },
+    "delays": {
+      "offset": 495,
+      "width": 8
+    },
+    "immediate": {
+      "offset": 503,
+      "width": 160
+    },
+    "monitor": {
+      "offset": 663,
+      "width": 1
+    },
+    "required_predicate": {
+      "offset": 664,
+      "width": 16
+    },
+    "required_vacc": {
+      "offset": 680,
+      "width": 8
+    },
+    "required_sacc": {
+      "offset": 688,
+      "width": 2
+    },
+    "local_mask": {
+      "offset": 690,
+      "width": 1
+    },
+    "required_mask": {
+      "offset": 691,
+      "width": 4
+    },
+    "invalidate_mask": {
+      "offset": 695,
+      "width": 4
+    }
+  },
+  "context_bits": 699,
+  "context_image_bits": 2048,
+  "timing": {
+    "issue_to_commit": "FU latency + registered bypass stage (if selected; with REGISTER_BYPASS=2 the per-context bypass_registered bit selects it)",
+    "latency": {
+      "lane": 1,
+      "multiply": 1,
+      "mac": 1,
+      "reduction": 1,
+      "dot": 2,
+      "broadcast/extract/pass": 0
+    },
+    "initiation_interval": 1,
+    "precision_dependent_latency": false,
+    "context_switch": "drains outstanding results before activation"
+  },
+  "low_power": {
+    "clock_gating": "shell body/monitor clock enables; enabled pipeline records",
+    "operand_isolation": "inactive input lanes isolated before shell buffering",
+    "lane_gating": "lane_mask, metadata/tail/predicate masks disable lanes and writes",
+    "precision_gating": "not configured",
+    "writeback_gating": "false predicates and masked lanes suppress VRF slice, predicate and accumulator writes"
+  },
+  "counters": {
+    "0x80": "issue",
+    "0x81": "commit",
+    "0x82": "active_lanes",
+    "0x83": "masked_lanes",
+    "0x84": "vector_lane_ops",
+    "0x85": "multiply",
+    "0x86": "mac",
+    "0x87": "reductions",
+    "0x88": "dot_products",
+    "0x89": "vrf_slice_reads",
+    "0x8a": "vrf_slice_writes",
+    "0x8b": "missing_source",
+    "0x8c": "predicated_issue",
+    "0x8d": "predicate_writes",
+    "0x8e": "empty_mask_issue",
+    "0x8f": "vector_accumulator_writes",
+    "0x90": "scalar_accumulator_writes",
+    "0x91": "bypass_writes",
+    "0x92": "broadcast",
+    "0x93": "extract",
+    "0x94": "rdu_advance",
+    "0x95": "input_stall",
+    "0x96": "output_stall",
+    "0x97": "context_change",
+    "0x98": "advance",
+    "0x99": "overflow",
+    "0x9a": "saturation",
+    "0x9b": "format_error",
+    "0x9c": "corrected_state",
+    "0x9d": "error_cycles",
+    "0x9e": "idle_cycles",
+    "0x9f": "completed_cycles"
+  },
+  "legal_configuration": [
+    "schema == 1 and unused image bits above the context are zero",
+    "fu present in the profile; opcode legal for that FU",
+    "operand/result formats consistent with the FU",
+    "precision supported by SUPPORTED_PRECISIONS and defined for the operation (spec 6.5.2)",
+    "operand sources inside the generated graph; VRF/predicate/accumulator indexes in range",
+    "VRF write/read slice groups inside the accumulator lane",
+    "required and invalidated live-in masks disjoint",
+    "delays within RDU capacity (RDU profile) or zero otherwise"
+  ],
+  "reference_model": "src/val/mosaic_blocks/vct/model.py",
+  "rtl_generation": {
+    "top": "src/rtl/mosaic_blocks/vct.sv",
+    "sources": [
+      "src/rtl/common/ecc_pkg.sv",
+      "src/rtl/common/crc_pkg.sv",
+      "src/rtl/mosaic_blocks/tile_shell_pkg.sv",
+      "src/rtl/basic/context_sequencer_pkg.sv",
+      "src/rtl/building_blocks/tile_power_controller_pkg.sv",
+      "src/rtl/common/dff.sv",
+      "src/rtl/common/counter.sv",
+      "src/rtl/common/decoder.sv",
+      "src/rtl/common/operand_isolation.sv",
+      "src/rtl/common/reset_synchronizer.sv",
+      "src/rtl/basic/fifo.sv",
+      "src/rtl/basic/parity.sv",
+      "src/rtl/basic/ecc.sv",
+      "src/rtl/basic/context_memory.sv",
+      "src/rtl/basic/context_sequencer.sv",
+      "src/rtl/basic/async_fifo.sv",
+      "src/rtl/basic/performance_counters.sv",
+      "src/rtl/building_blocks/event_barrier_state.sv",
+      "src/rtl/building_blocks/event_barrier_queue.sv",
+      "src/rtl/building_blocks/tile_power_controller.sv",
+      "src/rtl/mosaic_blocks/tile_shell_codec.sv",
+      "src/rtl/mosaic_blocks/tile_shell_state.sv",
+      "src/rtl/mosaic_blocks/tile_shell_queue.sv",
+      "src/rtl/mosaic_blocks/tile_shell.sv",
+      "src/rtl/building_blocks/scalar_alu_pkg.sv",
+      "src/rtl/building_blocks/predicate_unit_pkg.sv",
+      "src/rtl/building_blocks/accumulator_pkg.sv",
+      "src/rtl/common/write_gate.sv",
+      "src/rtl/common/lane_mask.sv",
+      "src/rtl/common/mux.sv",
+      "src/rtl/basic/register_file.sv",
+      "src/rtl/basic/bypass_network.sv",
+      "src/rtl/basic/rdu.sv",
+      "src/rtl/basic/stream_join.sv",
+      "src/rtl/building_blocks/scalar_alu.sv",
+      "src/rtl/building_blocks/multiplier.sv",
+      "src/rtl/building_blocks/dot_product.sv",
+      "src/rtl/building_blocks/vector_extension.sv",
+      "src/rtl/building_blocks/fp_dot_product.sv",
+      "src/rtl/building_blocks/vector_requant.sv",
+      "src/rtl/building_blocks/vector_fp32.sv",
+      "src/rtl/building_blocks/vector_complex.sv",
+      "src/rtl/building_blocks/vector_mx.sv",
+      "src/rtl/building_blocks/mac.sv",
+      "src/rtl/building_blocks/accumulator.sv",
+      "src/rtl/building_blocks/predicate_unit.sv",
+      "src/rtl/basic/vector_register_file.sv",
+      "src/rtl/basic/packer.sv",
+      "src/rtl/building_blocks/vector_lane_pkg.sv",
+      "src/rtl/building_blocks/vector_reduction_pkg.sv",
+      "src/rtl/building_blocks/vector_lane_pipeline.sv",
+      "src/rtl/building_blocks/vector_lane.sv",
+      "src/rtl/building_blocks/vector_reduction_tree.sv",
+      "src/rtl/building_blocks/vector_reduction.sv",
+      "src/rtl/mosaic_blocks/vct_pkg.sv",
+      "src/rtl/mosaic_blocks/vct_vrf.sv",
+      "src/rtl/mosaic_blocks/vct_accumulator.sv",
+      "src/rtl/mosaic_blocks/vct_body.sv"
+    ]
+  },
+  "verification": {
+    "regression": "make vct-regression"
+  },
+  "characterization": {
+    "area": "NOT_RUN",
+    "timing": "NOT_RUN",
+    "power": "NOT_RUN",
+    "synthesis": "Design Compiler (deferred)"
+  },
+  "timing_classes": {
+    "spec": "7.9",
+    "classes": {
+      "C0": "combinational within the tile cycle",
+      "C1": "fixed one-cycle operation",
+      "CM": "fixed multi-cycle latency",
+      "CI": "iterative variable or configured latency",
+      "CE": "elastic or data-dependent latency"
+    },
+    "mapper_rule": "A mapping may assume only the timing behavior of an FU class; the exact latency comes from characterization, and a mapping that assumes a fixed latency for a CI or CE unit must be rejected (spec 7.9).",
+    "units": {
+      "vector_lane": {
+        "alu": "C1",
+        "mul": "C1",
+        "mac": "C1"
+      },
+      "vector_reduction": "C1",
+      "broadcast": "C0",
+      "extract": "C0",
+      "pass": "C0",
+      "vector_complex": "C0"
+    }
+  },
+  "reliability": {
+    "channel_timeout_cycles": 0,
+    "channel_timeout": "disabled",
+    "error_disable_threshold": 0,
+    "tile_disable": "disabled",
+    "rdu_integrity": "per-channel token count (BCT, VCT, SFT RDUs)",
+    "fifo_integrity": "occupancy/pointer check in basic FIFOs; parity/ECC per CONTROL_PROTECTION"
+  },
+  "buffers": [
+    {
+      "name": "shell data input (per port)",
+      "depth": 1,
+      "data_width": 64,
+      "metadata_width": 64,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell data output (per port)",
+      "depth": 1,
+      "data_width": 64,
+      "metadata_width": 64,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell predicate input (per port)",
+      "depth": 1,
+      "data_width": 1,
+      "metadata_width": 16,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell predicate output (per port)",
+      "depth": 1,
+      "data_width": 1,
+      "metadata_width": 16,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell event input (per port)",
+      "depth": 1,
+      "data_width": 32,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "shell event output (per port)",
+      "depth": 1,
+      "data_width": 32,
+      "metadata_width": 0,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "elastic operand FIFO (per input)",
+      "depth": 0,
+      "data_width": 64,
+      "metadata_width": 64,
+      "write_latency": 0,
+      "read_latency": 0,
+      "write_to_read_latency": 0,
+      "output": "combinational pass-through (no storage)",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "not applicable",
+      "overflow_underflow": "not applicable",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": false,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "RDU holding slot (per input)",
+      "depth": 1,
+      "data_width": 64,
+      "metadata_width": 64,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    },
+    {
+      "name": "result queue",
+      "depth": 2,
+      "data_width": 64,
+      "metadata_width": 64,
+      "write_latency": 1,
+      "read_latency": 0,
+      "write_to_read_latency": 1,
+      "output": "registered storage, read combinationally from the head entry",
+      "full_empty": "o_ready low only when full and not popping; o_valid low when empty",
+      "almost_thresholds": null,
+      "simultaneous_read_write": "allowed in every state, including full (the pop frees the slot in the same cycle)",
+      "overflow_underflow": "prevented by the ready/valid handshake; a corrupt pointer or occupancy record raises the queue error (spec 8.15)",
+      "flush": "synchronous flush clears pointers and occupancy without resetting payloads",
+      "occupancy_counter": true,
+      "clock_gating": "entries load only on push; the body clock enable gates idle queues",
+      "error_detection": "none"
+    }
+  ],
+  "rtl_sha256": {
+    "src/rtl/common/ecc_pkg.sv": "16b496a92d3d47cf2943e452aaa1232eae92fd0ab7f679df212a731bd41235f8",
+    "src/rtl/common/crc_pkg.sv": "d876f4f2ab9c63e935eae6e9ca81222d4e0fe4648a974f62fd2263a0b5fb9b22",
+    "src/rtl/mosaic_blocks/tile_shell_pkg.sv": "ca6b06cec44840f77c64dfb2645c20fa71b524f7d3d27ff0c7cb891620f1fd0d",
+    "src/rtl/basic/context_sequencer_pkg.sv": "367638a64c1a3796b37acdf53c3ab59a9d65cebefccdb40939bc625a9feba070",
+    "src/rtl/building_blocks/tile_power_controller_pkg.sv": "b4a598f47e491ca7689bb098597c33c9a05b68a6463e8471e6a7e20913963dd6",
+    "src/rtl/common/dff.sv": "578b511eedf04e100d039f14c35998d8079653fd2006c33baad432ea4622fd38",
+    "src/rtl/common/counter.sv": "d02f311941ef1fc913b80ab2bb5d66cdc35c817dddacb459e7400b9597d8806f",
+    "src/rtl/common/decoder.sv": "ed39d268ad87f931ada335a517e850a0c300f6275d3ffce969150e5422c836cf",
+    "src/rtl/common/operand_isolation.sv": "738b8b2c4e242a301338d9821bdd46dc69974eee05c91afb21d209774a7fd779",
+    "src/rtl/common/reset_synchronizer.sv": "0147ddb6d8fbce8c27e2c498eb1a9d837a6a44c34cd28e04044cc7a572d4de0d",
+    "src/rtl/basic/fifo.sv": "567a853e32b96d72b4f0613d21b6778a5c5e6c44094f8bf706e8ddf34214b05c",
+    "src/rtl/basic/parity.sv": "eeae94e0c039b1206f70d388bea0683d4a2b9c2d3a16ce3dfe01681e2c3a9428",
+    "src/rtl/basic/ecc.sv": "59d3cd0d34b482b431a58abb366a76b144d3117574c826bdc716a5a82fc9ce9c",
+    "src/rtl/basic/context_memory.sv": "e1942504fbc138299d964aae264c0f53d91609e0bf8f56d1f736d7050d3d029c",
+    "src/rtl/basic/context_sequencer.sv": "0e3acbd1f99ba282048cf603a74cbb5125ef0092a30045a69d83382458f012dd",
+    "src/rtl/basic/async_fifo.sv": "f1ff5695a5f69916c9ee0bd9d98f0aad2f0b3173390f848378b5cfc21b4fe29a",
+    "src/rtl/basic/performance_counters.sv": "9fb38dec3a933caeaa5491f8d83e4f865654c07691278afd6096325c9c3c9013",
+    "src/rtl/building_blocks/event_barrier_state.sv": "0b04b66385ce678b62d08ad6b4db0a4b27f21f41c7affdb315fc855a3ff85a51",
+    "src/rtl/building_blocks/event_barrier_queue.sv": "c53b2ecbf9d5f68ebef2f22b587715aabeb754b6f843a75d405630303fc5f95e",
+    "src/rtl/building_blocks/tile_power_controller.sv": "b92627e79301fe08684e773e2c31b563bc67cf387a07f64f3acfc5fda74bc524",
+    "src/rtl/mosaic_blocks/tile_shell_codec.sv": "0fbc28115e26d7c2fb0ecab888c1d0acbefaaaf771931f02414a14f810ca2299",
+    "src/rtl/mosaic_blocks/tile_shell_state.sv": "b93b8685f3deb50d39f01f28828fee60fbab91503984d9befea9475dd2983f4e",
+    "src/rtl/mosaic_blocks/tile_shell_queue.sv": "6008d3817c7c5f117ab371b67d4b28401161d51d1ade28ee26032a49bb00ed49",
+    "src/rtl/mosaic_blocks/tile_shell.sv": "95a913ebb2c620d7b3d87120a46e40e524603e801e725220c2db416436bc0d1d",
+    "src/rtl/building_blocks/scalar_alu_pkg.sv": "e43b2a6b2934ece630f0b95a179696adbb1b5647f6c4893a8d1859abdf4f4e6b",
+    "src/rtl/building_blocks/predicate_unit_pkg.sv": "8efbedace49cfad4dec5a7a04fe184ba91a8bdc7fb7079b748fa37979ceb7d5c",
+    "src/rtl/building_blocks/accumulator_pkg.sv": "7037ca445f5accb6a68ca469cd879b6c411f8a3997efbaccabd5c5ba558ba158",
+    "src/rtl/common/write_gate.sv": "cd14228f0e72f10e674cf0ed274b01d0bd1b7f7417868ae9d9009420889299b7",
+    "src/rtl/common/lane_mask.sv": "ff058d5364ced0ad56b963e8d6403b2fcb04697da1489c4dd60d8a5d3972ec61",
+    "src/rtl/common/mux.sv": "507af8a5d3b51e69fd02bc621b81084abb302aac226c071bb3e92f33cac3dff4",
+    "src/rtl/basic/register_file.sv": "efb9c571527351372f30100a7711075d4855eab64798651c3dff2300555446c1",
+    "src/rtl/basic/bypass_network.sv": "5e2b8dcb8329834707849d8130f2d8c0cecf68257fa2982ce8cf93b928d36a52",
+    "src/rtl/basic/rdu.sv": "98ffefd998adb0b25ee3cacf3b4c0abdefb3e4ad204c928165b7bf222e75a949",
+    "src/rtl/basic/stream_join.sv": "50a40157e6dcb07e61964169aed0b4ded0216882de1b9d1ebea461e82b8034ec",
+    "src/rtl/building_blocks/scalar_alu.sv": "803e86d7cc0fc90b9e6a494c2d0fc724b7417cf74a6bc795ef5008a99db325a2",
+    "src/rtl/building_blocks/multiplier.sv": "ad8deefeececa46853e8b2857a9f8b45bf862ab700369e3b558e9cf55424bd65",
+    "src/rtl/building_blocks/dot_product.sv": "4061e76084668be9903914968c7c1e13cbc8915eba66f9042e32aa04c76fb930",
+    "src/rtl/building_blocks/vector_extension.sv": "7a31eb23552a4f1482d29051986ef6ae41343877e0afd7f8e136e9037c79f4a9",
+    "src/rtl/building_blocks/fp_dot_product.sv": "9f15dbb8a1eb93fafd09932c24cf7a6d4f187ca00c617e36ec6ce7ee49539631",
+    "src/rtl/building_blocks/vector_requant.sv": "b888f3a74a50509b31701fc4ac4b3e80f46a48fdbe2f5bc80583ba5b97f444a8",
+    "src/rtl/building_blocks/vector_fp32.sv": "bbb2d7daf04c39567cfa23d8ed6ee8173294d687a8e9981e708370fbdce834e1",
+    "src/rtl/building_blocks/vector_complex.sv": "c72ed330d4f33391d290b319ca6a0c8dee6e2e6fccfc29ffb99613c4aed752fe",
+    "src/rtl/building_blocks/vector_mx.sv": "22f78dd9a776444058dbd0efdc91bbe56f6509811eab55671365c5917fb99802",
+    "src/rtl/building_blocks/mac.sv": "df970e29e3d85418f69a144e2015e36ebcd720ab2b944deb5f6fff57ac13d94a",
+    "src/rtl/building_blocks/accumulator.sv": "11561ffcb9ff7aaf823b89a7e4087951c31a9793ce78cb3b0c1656f6b52b5a89",
+    "src/rtl/building_blocks/predicate_unit.sv": "60fa37094566b2e6d9f2ce5289daa7c8ff1f924e0fef91b83499ac72743340db",
+    "src/rtl/basic/vector_register_file.sv": "302428e4793546a3bb6df9aa7260c7ce7f4c89e0ac86ba14d1a9c98e1b804fca",
+    "src/rtl/basic/packer.sv": "6e516bf07a0d9e00fe8e4a0f9c202a553064a53c5381a3f2d4ec0bf05cdfc643",
+    "src/rtl/building_blocks/vector_lane_pkg.sv": "010c7d0b51bbc74f91d534fd0cc62c9c8235fde07312fcbb8f4acbd4fce14217",
+    "src/rtl/building_blocks/vector_reduction_pkg.sv": "3032734c9f4dc38dd64a80233ec84453d15d55d9941bf1ab25727d1a9c39ba93",
+    "src/rtl/building_blocks/vector_lane_pipeline.sv": "edfbb1ed0eea838862a43a33adea6d8beba2378857eb3c599879d6bf22ae2df0",
+    "src/rtl/building_blocks/vector_lane.sv": "9d54c69a4f3da099252a01cde1ae15d5f07404c072ab51be622f65ee89ebc2b1",
+    "src/rtl/building_blocks/vector_reduction_tree.sv": "9e642e6f38640bc81d48da3b41e95231dc4952faeb884ad21adeb863f291c994",
+    "src/rtl/building_blocks/vector_reduction.sv": "8cb9e418e78abbc50ddb5f13b0fff9c7cba370244682dbc96bbaaaf19382d42f",
+    "src/rtl/mosaic_blocks/vct_pkg.sv": "11d9219dbdd527beeccf7376008a4a14f148cbc95554ff83fc640541f29ade51",
+    "src/rtl/mosaic_blocks/vct_vrf.sv": "e5b4b5764958c9b135bd33b8c99afdb62ba9bfa8f053eb013af47fa093f4002c",
+    "src/rtl/mosaic_blocks/vct_accumulator.sv": "e3c90d25e20e976561eeba00b3263c0e5dbd391fc0a43962c62fc9fc390451ad",
+    "src/rtl/mosaic_blocks/vct_body.sv": "66f5ca219badd0fec24080f298aaebb04a209479d9ad9f8cfdf9a6645c22815f",
+    "src/rtl/mosaic_blocks/vct.sv": "1c417712ba8e87677233ef63a791905438681eb9df5c248cf5576a3f3e303a8b"
+  },
+  "contract_sha256": "f5bb2a43da26194b7834ca209a061356b25e7babee00f137663a8d71498e62f1"
+}

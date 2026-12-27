@@ -44,6 +44,19 @@ PROFILES = (
          VOLTAGE_STATUS_SYNC_STAGES=4, ASYNC_RESET=1, NUM_TILES=2),
     case('counters_rollback_off', ENABLE_COUNTERS=0, SUPPORT_ROLLBACK=0, NUM_TILES=2),
     case('parity', POWER_PROFILE=4, CONTROL_PROTECTION=1, NUM_TILES=2),
+    case('power_gating', SUPPORT_POWER_GATING=1, MIN_OFF_RESIDENCY_CYCLES=64,
+         NUM_TILES=2),
+    case('retention', SUPPORT_POWER_GATING=1, SUPPORT_RETENTION=1, MIN_OFF_RESIDENCY_CYCLES=64,
+         MIN_RETENTION_RESIDENCY_CYCLES=48, RETENTION_TIMEOUT_CYCLES=128, NUM_TILES=2),
+    case('dvfs', SUPPORT_DVFS=1, NUM_OPERATING_POINTS=4, VOLTAGE_TIMEOUT_CYCLES=128, NUM_TILES=2),
+    case('low_power_all', SUPPORT_POWER_GATING=1, SUPPORT_RETENTION=1, SUPPORT_SRAM_LOW_POWER=1,
+         SUPPORT_DVFS=1, NUM_OPERATING_POINTS=2, NUM_SRAM_POWER_GROUPS=2,
+         NUM_POWER_SWITCH_GROUPS=2, MIN_OFF_RESIDENCY_CYCLES=64,
+         MIN_RETENTION_RESIDENCY_CYCLES=48, RETENTION_TIMEOUT_CYCLES=128,
+         VOLTAGE_TIMEOUT_CYCLES=128, ASYNC_RESET=1, NUM_TILES=2),
+    case('low_power_protected', POWER_PROFILE=4, CONTROL_PROTECTION=2, SUPPORT_POWER_GATING=1,
+         SUPPORT_RETENTION=1, MIN_OFF_RESIDENCY_CYCLES=64, MIN_RETENTION_RESIDENCY_CYCLES=48,
+         RETENTION_TIMEOUT_CYCLES=128, NUM_TILES=1, NUM_CLOCK_GROUPS=1, NUM_RESET_GROUPS=1),
     case('secded', POWER_PROFILE=4, CONTROL_PROTECTION=2, NUM_TILES=1,
          NUM_CLOCK_GROUPS=1, NUM_RESET_GROUPS=1),
 )
@@ -54,8 +67,9 @@ POSITIVE = ('NUM_TILES', 'NUM_CLOCK_GROUPS', 'NUM_WAKE_SOURCES', 'NUM_STALL_REAS
             'DRAIN_TIMEOUT_CYCLES', 'CLOCK_TIMEOUT_CYCLES', 'RELOAD_TIMEOUT_CYCLES')
 INVALID = tuple((f'{name}_{label}', {name: value}) for name in POSITIVE
                 for label, value in (('zero', 0), ('negative', -1), ('x', "32'bx"), ('z', "32'bz"))) + (
-    ('retentive_profile', dict(POWER_PROFILE=1)), ('gated_profile', dict(POWER_PROFILE=2)),
-    ('dvfs_profile', dict(POWER_PROFILE=3)), ('invalid_profile', dict(POWER_PROFILE=5)),
+    ('invalid_profile', dict(POWER_PROFILE=5)),
+    ('retention_without_gating', dict(SUPPORT_RETENTION=1)),
+    ('sram_without_gating', dict(SUPPORT_SRAM_LOW_POWER=1)),
     ('protected_without_codec', dict(POWER_PROFILE=4)), ('invalid_codec', dict(CONTROL_PROTECTION=3)),
     ('multiple_points', dict(NUM_OPERATING_POINTS=2)), ('shallow_event', dict(EVENT_QUEUE_DEPTH=1)),
     ('tile_limit', dict(NUM_TILES=33)), ('wake_limit', dict(NUM_WAKE_SOURCES=33)),

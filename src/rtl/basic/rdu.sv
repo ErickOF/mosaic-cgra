@@ -2,6 +2,9 @@
 
 // Fixed channel partitions of a shared delay-stage budget. Channel identities
 // and context delay fields are supplied by the integrating mapper/controller.
+// Spec 8.15 consistency check: each channel keeps an independent token count
+// (tokens entering stage 0 minus tokens leaving the selected stage); it must
+// always equal the number of valid stages, or o_integrity_error rises.
 module rdu #(
     parameter DATA_WIDTH = 32,
     parameter NUM_CHANNELS = 2,
@@ -38,7 +41,8 @@ module rdu #(
     output logic [CHANNELS-1:0]           o_output_transfer,
     output logic [CHANNELS-1:0]           o_channel_empty,
     output logic                          o_all_empty,
-    output logic [CHANNELS-1:0]           o_config_error
+    output logic [CHANNELS-1:0]           o_config_error,
+    output logic [CHANNELS-1:0]           o_integrity_error
 );
     function automatic bit allocation_valid();
         logic [63:0] total;
@@ -127,7 +131,29 @@ module rdu #(
 
             if (CAPACITY == 0) begin : g_zero_capacity
                 assign o_channel_empty[c] = 1'b1;
+                assign o_integrity_error[c] = 1'b0;
             end else begin : g_empty
+                logic [CAPACITY_WIDTH-1:0] tokens, tokens_next, stored;
+                wire shift = i_advance && i_channel_enable[c] && delay_legal === 1'b1 &&
+                    selected_delay != '0 && 32'(selected_delay) <= CAPACITY;
+                always_comb begin
+                    stored = '0;
+                    for (int k = 0; k < CAPACITY; k++)
+                        stored = stored + CAPACITY_WIDTH'(delay_valid[BASE+k]);
+                    tokens_next = tokens;
+                    if (shift)
+                        tokens_next = tokens + CAPACITY_WIDTH'(i_input_valid[c] === 1'b1) -
+                            CAPACITY_WIDTH'(delay_valid[BASE+32'(selected_delay)-1]);
+                    if (i_flush[c]) tokens_next = '0;
+                end
+                dff #(.WIDTH(CAPACITY_WIDTH), .ASYNC_RESET(ASYNC_RESET != 0)) u_tokens (
+                    .i_clk(i_clk),
+                    .i_rstb(i_rstb),
+                    .i_enable(1'b1),
+                    .i_d(tokens_next),
+                    .o_q(tokens)
+                );
+                assign o_integrity_error[c] = tokens != stored;
                 // Empty describes ALL allocated validity, independently of
                 // enable, selected delay, reset clamping or an unclocked flush.
                 assign o_channel_empty[c] = !(|delay_valid[BASE+:CAPACITY]);
@@ -171,5 +197,23 @@ module rdu #(
             );
         end
         assign o_all_empty = &o_channel_empty;
+`ifdef MOSAIC_RDU_ASSERTIONS
+        rdu_assertions #(
+            .DATA_BITS(DATA_BITS),
+            .CHANNELS(CHANNELS),
+            .SLOTS(STORAGE_SLOTS),
+            .CAPACITY_WIDTH(CAPACITY_WIDTH),
+            .CHANNEL_CAPACITY(CHANNEL_CAPACITY),
+            .ASYNC_RESET(ASYNC_RESET)
+        ) u_assertions (
+            .i_clk(i_clk), .i_rstb(i_rstb), .i_advance(i_advance),
+            .i_channel_enable(i_channel_enable), .i_delay(i_delay),
+            .i_input_data(i_input_data), .i_input_valid(i_input_valid), .i_flush(i_flush),
+            .o_output_data(o_output_data), .o_output_valid(o_output_valid),
+            .o_output_transfer(o_output_transfer), .o_channel_empty(o_channel_empty),
+            .o_all_empty(o_all_empty), .o_config_error(o_config_error),
+            .o_integrity_error(o_integrity_error)
+        );
+`endif
     end
 endmodule

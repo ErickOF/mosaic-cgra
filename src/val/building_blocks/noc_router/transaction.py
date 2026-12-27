@@ -77,6 +77,8 @@ OUTPUTS = (
     'o_error_code',
     'o_fatal_error',
     *(f'o_event_{name}' for name in EVENTS),
+    'o_link_stuck',
+    'o_event_link_stuck',
 )
 
 

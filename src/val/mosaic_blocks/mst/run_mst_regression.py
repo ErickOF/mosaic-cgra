@@ -59,6 +59,35 @@ PROFILES = (
         SUPPORT_2D=0, SUPPORT_LOCAL_COPY=0, SUPPORT_UNALIGNED=0,
         SUPPORT_WIDTH_CONVERSION=0, SUPPORT_ELEMENT_CONVERSION=0, SUPPORT_EVENT_START=0,
         SUPPORT_COMMAND_CHAINING=0, SUPPORT_DOUBLE_BUFFER=0, SUPPORT_CANCELLATION=0),
+    profile('circular', SUPPORT_CIRCULAR=1),
+    profile('circular_byte', SHELL_DATA_WIDTH=8, MEMORY_DATA_WIDTH=8, MAX_ELEMENT_BYTES=1,
+        SUPPORT_CIRCULAR=1),
+    profile('circular_aligned', SHELL_DATA_WIDTH=64, MEMORY_DATA_WIDTH=32, MAX_ELEMENT_BYTES=8,
+        SUPPORT_UNALIGNED=0, SUPPORT_2D=0, SUPPORT_CIRCULAR=1, ASYNC_RESET=1,
+        CONTROL_PROTECTION=2),
+    profile('three_d', SUPPORT_3D=1),
+    profile('three_d_aligned', SHELL_DATA_WIDTH=64, MEMORY_DATA_WIDTH=32, MAX_ELEMENT_BYTES=8,
+        SUPPORT_UNALIGNED=0, SUPPORT_3D=1, SUPPORT_CIRCULAR=1, CONTROL_PROTECTION=2),
+    profile('gather_scatter', SUPPORT_GATHER=1, SUPPORT_SCATTER=1),
+    profile('gather_scatter_aligned', SHELL_DATA_WIDTH=64, MEMORY_DATA_WIDTH=32,
+        MAX_ELEMENT_BYTES=8, SUPPORT_UNALIGNED=0, SUPPORT_GATHER=1, SUPPORT_SCATTER=1,
+        SUPPORT_3D=1, NUM_LOAD_CHANNELS=2, NUM_STORE_CHANNELS=2, CONTROL_PROTECTION=2),
+    profile('gather_only', SHELL_DATA_WIDTH=8, MEMORY_DATA_WIDTH=8, MAX_ELEMENT_BYTES=1,
+        SUPPORT_GATHER=1),
+    profile('atomics', SUPPORT_ATOMICS=1, SUPPORT_SCATTER=1, NUM_STORE_CHANNELS=2),
+    profile('atomics_aligned', SHELL_DATA_WIDTH=64, MEMORY_DATA_WIDTH=32, MAX_ELEMENT_BYTES=8,
+        SUPPORT_UNALIGNED=0, SUPPORT_ATOMICS=1, ASYNC_RESET=1, CONTROL_PROTECTION=2),
+    profile('atomics_byte', SHELL_DATA_WIDTH=8, MEMORY_DATA_WIDTH=8, MAX_ELEMENT_BYTES=1,
+        SUPPORT_ATOMICS=1, SUPPORT_SCATTER=1),
+    profile('multicast', SUPPORT_MULTICAST=1, NUM_STREAM_OUTPUTS=3),
+    profile('multicast_single', SUPPORT_MULTICAST=1, NUM_STREAM_OUTPUTS=1),
+    profile('memory_proxy', SUPPORT_DIRECT_MEMORY_PROXY=1, NUM_SCRATCHPAD_CLIENTS=2),
+    profile('memory_proxy_only', SUPPORT_DIRECT_MEMORY_PROXY=1, SUPPORT_ATOMICS=1,
+        SUPPORT_MULTICAST=1, NUM_SCRATCHPAD_CLIENTS=3, NUM_STORE_CHANNELS=2),
+    profile('aligned_only', SUPPORT_UNALIGNED=0),
+    # Root clock gate of the body: same traffic, results and cycles as the free clock.
+    profile('root_clock_gate', ROOT_CLOCK_GATE=1),
+    profile('root_clock_gate_no_counters', ROOT_CLOCK_GATE=1, SUPPORT_PERFORMANCE_COUNTERS=0),
     profile('short_timers', TRANSFER_TIMEOUT_CYCLES=255, CANCEL_TIMEOUT_CYCLES=63,
         MAX_OUTSTANDING_READS=2, MAX_OUTSTANDING_WRITES=2, COUNT_WIDTH=8),
 )
@@ -85,10 +114,19 @@ INVALID = (
     ('event_ports', dict(EVENT_OUTPUT_PORTS=2)),
     ('invalid_feature', dict(SUPPORT_CANCELLATION=2)),
     ('unknown_feature', dict(SUPPORT_UNALIGNED="32'bx")),
+    ('circular_two', dict(SUPPORT_CIRCULAR=2)),
+    ('circular_x', dict(SUPPORT_CIRCULAR="32'bx")),
+    ('three_d_two', dict(SUPPORT_3D=2)),
+    ('three_d_x', dict(SUPPORT_3D="32'bx")),
+    ('gather_two', dict(SUPPORT_GATHER=2)),
+    ('scatter_x', dict(SUPPORT_SCATTER="32'bx")),
+    ('atomics_two', dict(SUPPORT_ATOMICS=2)),
+    ('atomics_x', dict(SUPPORT_ATOMICS="32'bx")),
+    ('multicast_two', dict(SUPPORT_MULTICAST=2)),
+    ('multicast_z', dict(SUPPORT_MULTICAST="32'bz")),
+    ('memory_proxy_two', dict(SUPPORT_DIRECT_MEMORY_PROXY=2)),
+    ('memory_proxy_x', dict(SUPPORT_DIRECT_MEMORY_PROXY="32'bx")),
 )
-UNRELEASED = tuple((k.lower(), {k:1}) for k in ('SUPPORT_3D', 'SUPPORT_CIRCULAR',
-    'SUPPORT_GATHER', 'SUPPORT_SCATTER', 'SUPPORT_ATOMICS', 'SUPPORT_MULTICAST',
-    'SUPPORT_DIRECT_MEMORY_PROXY', 'ASYNC_SCRATCHPAD_CLOCK', 'ASYNC_DMA_CLOCK'))
 
 
 def hashes(rtl):
@@ -166,8 +204,6 @@ def main():
             summary['profiles']=list(pool.map(run_profile,tasks))
         summary['parameter_checks']=[parameter_guard(args,build,rtl,'mst',n,p,
             'mst_parameters_must_be_valid',dependencies=DEPENDENCIES) for n,p in INVALID]
-        summary['parameter_checks'] += [parameter_guard(args,build,rtl,'mst',n,p,
-            'mst_profile_requires_released_adapter',dependencies=DEPENDENCIES) for n,p in UNRELEASED]
         summary['sources_stable']=before==hashes(rtl)
         complete=len(summary['profiles'])==(len(set(args.case)) if args.case else len(PROFILES))
         summary['status']=campaign_status((*summary['profiles'],*summary['parameter_checks'],

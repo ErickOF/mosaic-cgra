@@ -136,4 +136,5 @@ class RduModel:
             transfer.append('0' if ports['i_advance'] == '0' else present)
         return dict(o_output_data=pack(data, config.width), o_output_valid=pack(valid, 1),
             o_output_transfer=pack(transfer, 1), o_channel_empty=pack(empty, 1),
-            o_all_empty=str(int(all(empty))), o_config_error=pack(error, 1))
+            o_all_empty=str(int(all(empty))), o_config_error=pack(error, 1),
+            o_integrity_error='0' * config.channels)

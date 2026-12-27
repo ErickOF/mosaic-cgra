@@ -26,13 +26,72 @@ def route(config, node):
     dx, dy = x - config.ROUTER_X, y - config.ROUTER_Y
     horizontal = 2 if dx > 0 else 4 if dx < 0 else 0
     vertical = 3 if dy > 0 else 1 if dy < 0 else 0
-    return (horizontal or vertical) if not config.ROUTING_ALGORITHM else (vertical or horizontal)
+    return (horizontal or vertical) if config.ROUTING_ALGORITHM != 1 else (vertical or horizontal)
+
+
+def multicast_group(config, node):
+    count = config.MESH_X * config.MESH_Y
+    return bool(config.SUPPORT_MULTICAST) and count <= node <= count + config.MESH_X + config.MESH_Y
+
+
+def multicast_mask(config, node, arrival, x=None, y=None):
+    """XY-ordered replication set at router (x, y) for a packet arriving on `arrival`."""
+    x = config.ROUTER_X if x is None else x
+    y = config.ROUTER_Y if y is None else y
+    g = node - config.MESH_X * config.MESH_Y
+    horizontal = arrival in (0, 2, 4)
+    ports = set()
+    if g <= config.MESH_Y:
+        target = g - 1
+        if horizontal:
+            if arrival and (g == 0 or y == target):
+                ports.add(0)
+            if arrival in (0, 4):
+                ports.add(2)
+            if arrival in (0, 2):
+                ports.add(4)
+            if g == 0:
+                ports |= {1, 3}
+            elif y != target:
+                ports.add(3 if target > y else 1)
+        else:
+            if g == 0 or y == target:
+                ports.add(0)
+            if g == 0 or y != target:
+                ports.add(3 if arrival == 1 else 1)
+    else:
+        target = g - 1 - config.MESH_Y
+        if horizontal and x != target:
+            ports.add(2 if target > x else 4)
+        else:
+            if arrival:
+                ports.add(0)
+            if arrival != 3:
+                ports.add(3)
+            if arrival != 1:
+                ports.add(1)
+    legal = set(config.usable_ports(x, y))
+    return {port for port in ports if port in legal}
+
+
+def candidates(config, node):
+    """Legal next hops in RTL preference order (west-first adaptive for profile 2)."""
+    first = route(config, node)
+    if first is None or config.ROUTING_ALGORITHM != 2 or first in (0, 4):
+        return () if first is None else (first,)
+    x, y = node % config.MESH_X, node // config.MESH_X
+    dx, dy = x - config.ROUTER_X, y - config.ROUTER_Y
+    return tuple(
+        port for port, productive in ((2, dx > 0), (3, dy > 0), (1, dy < 0)) if productive
+    )
 
 
 class RouterModel:
     def __init__(self, config):
         self.c = config
         self.accepted = self.forwarded = self.discarded = self.sunk = self.canceled = 0
+        self.alternates = 0
+        self.forks = self.fork_outputs = self.replicated = 0
         self.serial = 0
         self.reset()
 
@@ -79,6 +138,8 @@ class RouterModel:
         )
 
     def enqueue(self, p, f):
+        if self.multicast_head(p, f):
+            return
         c = self.c
         v = f['vc']
         if v >= c.NUM_VCS or f['epoch'] != self.epochs[p]:
@@ -100,7 +161,8 @@ class RouterModel:
         )
         if frame is None:
             self.serial += 1
-            destination = route(c, f['destination_node'])
+            allowed = candidates(c, f['destination_node'])
+            usable = tuple(port for port in allowed if self.enable & ~self.fault & (1 << port))
             bad = (
                 not f['head']
                 or f['fragment_index'] != 0
@@ -108,16 +170,16 @@ class RouterModel:
                 or mapped_vc != v
                 or f['source_node'] >= c.MESH_X * c.MESH_Y
             )
-            drop = (
-                bad or destination is None or not (self.enable & ~self.fault & (1 << destination))
-            )
+            drop = bad or not usable
             frame = dict(
                 uid=self.serial,
                 invariant=invariant,
                 fragment=0,
                 bad=bad,
                 drop=drop,
-                route=destination,
+                route=usable[0] if len(usable) == 1 else None,
+                allowed=usable,
+                first=allowed[0] if allowed else None,
             )
         else:
             frame['bad'] |= bool(
@@ -134,6 +196,8 @@ class RouterModel:
             fields=expected,
             uid=frame['uid'],
             route=frame['route'],
+            allowed=frame['allowed'],
+            first=frame['first'],
             drop=frame['drop'],
             port=p,
             vc=v,
@@ -142,12 +206,57 @@ class RouterModel:
         frame['fragment'] = f['fragment_index'] + 1
         self.frames[index] = None if f['tail'] else frame
 
+    def may_route(self, record, output):
+        lock = self.locks[record['port']]
+        if lock and lock[1] == record['uid']:
+            return lock[2] == output
+        return output in record['allowed']
+
+    def multicast_head(self, p, f):
+        c = self.c
+        v = f['vc']
+        index = p * c.NUM_VCS + v
+        if (
+            not multicast_group(c, f['destination_node'])
+            or v >= c.NUM_VCS
+            or f['epoch'] != self.epochs[p]
+            or self.frames[index] is not None
+        ):
+            return False
+        class_valid = f['traffic_class'] < c.NUM_TRAFFIC_CLASSES
+        mapped_vc = (
+            (c.TRAFFIC_CLASS_TO_VC >> (f['traffic_class'] * c.aliases['VW']))
+            & ((1 << c.aliases['VW']) - 1)
+            if class_valid
+            else None
+        )
+        bad = (
+            not f['head']
+            or f['fragment_index'] != 0
+            or not class_valid
+            or mapped_vc != v
+            or f['source_node'] >= c.MESH_X * c.MESH_Y
+        )
+        mask = {
+            port
+            for port in multicast_mask(c, f['destination_node'], p)
+            if self.enable & ~self.fault & (1 << port)
+        }
+        if bad or not f['tail'] or not mask:
+            # Refused replication follows the ordinary drop path.
+            return False
+        self.serial += 1
+        record = dict(fields=dict(f), uid=self.serial, route=None, allowed=(), first=None,
+                      drop=False, port=p, vc=v, mask=mask)
+        self.queues[index].append(record)
+        return True
+
     def expected_output(self, p, actual):
         c = self.c
         records = (
             list(self.flight[p])[:1]
             if c.OUTPUT_PIPELINE
-            else [q[0] for q in self.queues if q and not q[0]['drop'] and q[0]['route'] == p]
+            else [q[0] for q in self.queues if q and not q[0]['drop'] and self.may_route(q[0], p)]
         )
         candidates = []
         for record in records:
@@ -199,6 +308,7 @@ class RouterModel:
             return dict(kind='config', legal=legal)
         self.check_outputs(p)
         popped = integer(pre.internal['queue_pop'])
+        probe = integer(pre.internal['route_probe'])
         input_credit = 0
         input_credit_vc = 0
         input_credit_epoch = 0
@@ -215,8 +325,29 @@ class RouterModel:
                 record = q.popleft()
                 if record['drop']:
                     self.discarded += 1
+                elif record.get('mask'):
+                    fired = integer(pre.internal['switch_fire'])
+                    for output in record['mask']:
+                        assert fired >> output & 1, 'Multicast fork did not fire on every branch'
+                        assert self.output_owner[output] is None, 'Fork over a reserved output'
+                        self.flight[output].append(record)
+                    self.forks += 1
+                    self.replicated += len(record['mask']) - 1
+                    self.fork_outputs = max(self.fork_outputs, len(record['mask']))
                 else:
                     output = record['route']
+                    held = self.locks[port]
+                    if held and held[1] == record['uid']:
+                        output = held[2]
+                    elif output is None:
+                        # Adaptive head: the RTL's choice must be a usable productive port.
+                        output = (probe >> (3 * port)) & 7
+                        assert output in record['allowed'], (
+                            f'Adaptive route {output} outside {record["allowed"]}'
+                        )
+                    if output != record['first'] and record['uid'] != getattr(self, 'counted', None):
+                        self.alternates += 1
+                        self.counted = record['uid']
                     lock = (vc, record['uid'], output)
                     assert self.locks[port] in (None, lock), 'Input packet interleaving'
                     assert self.output_owner[output] in (None, port), 'Output reservation collision'
@@ -248,7 +379,7 @@ class RouterModel:
                 transfers |= 1 << output
                 if c.FLOW_CONTROL:
                     self.credits[output * c.NUM_VCS + actual['vc']] -= 1
-                if actual['tail']:
+                if actual['tail'] and not record.get('mask'):
                     self.locks[record['port']] = None
                     self.output_owner[output] = None
         if c.FLOW_CONTROL:
@@ -301,6 +432,6 @@ class RouterModel:
                 == self.credits[k]
             )
         assert (
-            self.accepted
+            self.accepted + self.replicated
             == self.forwarded + self.discarded + self.sunk + self.canceled + self.pending
         )

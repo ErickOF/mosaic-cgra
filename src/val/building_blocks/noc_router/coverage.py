@@ -25,6 +25,8 @@ class RouterCoverage(CoverageCollector):
         self.high_debt = [0] * 5
         self.qos_grants = Counter()
         self.native_events = Counter()
+        self.alternates = 0
+        self.forks = (0, 0)
 
     def record(self, event, item, model):
         c, pre = self.config, item.pre
@@ -33,6 +35,8 @@ class RouterCoverage(CoverageCollector):
         self.events[event['kind']] += 1
         self.labels[item.get_name()] += 1
         self.random_transactions += item.random
+        self.alternates = model.alternates
+        self.forks = (model.forks, model.fork_outputs)
         self.accounting = dict(
             accepted=model.accepted,
             forwarded=model.forwarded,
@@ -113,6 +117,26 @@ class RouterCoverage(CoverageCollector):
                 <= self.credits
             )
             goals['stale_credit_rejected'] = self.labels['stale_credit'] > 0
+        if c.ROUTING_ALGORITHM == 2 and any(
+            node % c.MESH_X > c.ROUTER_X and node // c.MESH_X != c.ROUTER_Y
+            for node in range(c.MESH_X * c.MESH_Y)
+        ):
+            goals['adaptive_alternate_route'] = self.alternates > 0
+            goals['adaptive_fault_avoidance'] = self.labels['adaptive_fault_avoidance'] > 0
+        if c.SUPPORT_MULTICAST:
+            from noc_router.model import multicast_mask
+
+            count = c.MESH_X * c.MESH_Y
+            widest = max(
+                len(multicast_mask(c, group, port))
+                for group in range(count, count + c.MESH_X + c.MESH_Y + 1)
+                for port in ports
+            )
+            goals['multicast_fork'] = self.forks[0] > 0 and self.forks[1] == widest
+            goals['multicast_contention'] = self.labels['multicast_contention'] > 0
+            goals['multicast_refused'] = self.labels['multicast_refused'] > 0
+        if c.STUCK_LINK_CYCLES:
+            goals['stuck_link_detected'] = self.labels['stuck_cleared'] > 0
         if c.BUFFER_PROTECTION:
             goals['stored_faults'] = self.labels['stored_single_fault'] > 0
         if c.BUFFER_PROTECTION == 2:
@@ -151,6 +175,8 @@ class RouterCoverage(CoverageCollector):
             credit_counts=sorted(self.credits),
             simultaneous_outputs=sorted(self.simultaneous),
             qos_grants=dict(self.qos_grants),
+            adaptive_alternates=self.alternates,
+            multicast_forks=list(self.forks),
             geometry_waivers=waivers,
             internal_storage_assertions='PASS',
             hdl_safety_assertions=(

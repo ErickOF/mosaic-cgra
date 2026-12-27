@@ -44,8 +44,8 @@ module array_noc_gateway #(
     output logic [511:0] o_cluster_metadata,
     output wire o_error
 );
-    localparam bit PARAMETERS_VALID = ((SOURCE_NODE >= 0 && SOURCE_NODE < 2) === 1'b1) &&
-        ((DESTINATION_NODE >= 0 && DESTINATION_NODE < 2) === 1'b1) &&
+    localparam bit PARAMETERS_VALID = ((SOURCE_NODE >= 0 && SOURCE_NODE < 4) === 1'b1) &&
+        ((DESTINATION_NODE >= 0 && DESTINATION_NODE < 4) === 1'b1) &&
         ((SOURCE_NODE != DESTINATION_NODE) === 1'b1) &&
         ((FLOW_ID > 0 && FLOW_ID <= 65535) === 1'b1);
 

@@ -6,6 +6,9 @@ module scalar_alu #(
     parameter DATA_WIDTH = 32,
     parameter SUPPORT_SATURATION = 1,
     parameter SUPPORT_MINMAX = 1,
+    // ALU operation cut (prototype): bit n enables opcode n. A cleared opcode is
+    // illegal, so its datapath is not built. All twenty operations by default.
+    parameter logic [19:0] ALU_OPCODE_MASK = 20'hfffff,
     parameter OPCODE_WIDTH = 5,
     localparam bit PARAMETERS_VALID =
         ((DATA_WIDTH >= 1) === 1'b1) &&
@@ -77,6 +80,7 @@ module scalar_alu #(
                 default: opcode_legal = 1'b0;
             endcase
 
+            if (i_opcode <= 5'd19 && !ALU_OPCODE_MASK[i_opcode]) opcode_legal = 1'b0;
             controls_legal = opcode_legal &&
                 ((i_saturate === 1'b0) || (i_saturate === 1'b1 &&
                     arithmetic && SUPPORT_SATURATION == 1)) &&
@@ -142,11 +146,32 @@ module scalar_alu #(
             assign saturated = 1'b0;
         end
 
+        // ALU isolation cut (prototype): the comparator and the shifter see their
+        // operands only for their own opcodes, so an addition does not toggle them.
+        wire compare_op = comparison || i_opcode == ALU_MIN || i_opcode == ALU_MAX;
+        wire shift_op = i_opcode == ALU_SLL || i_opcode == ALU_SRL || i_opcode == ALU_SRA;
+        wire [W-1:0] compare_a;
+        wire [W-1:0] compare_b;
+        wire [W-1:0] shift_a;
+        wire [W-1:0] shift_b;
+
+        operand_isolation #(.WIDTH(2 * W)) u_compare_inputs (
+            .i_data({isolated_b, isolated_a}),
+            .i_isolate(!(active && compare_op)),
+            .o_data({compare_b, compare_a})
+        );
+
+        operand_isolation #(.WIDTH(2 * W)) u_shift_inputs (
+            .i_data({isolated_b, isolated_a}),
+            .i_isolate(!(active && shift_op)),
+            .o_data({shift_b, shift_a})
+        );
+
         // Sign-bit ordering avoids mixed signed/unsigned expression coercion.
         wire signed_order = active && uses_signed && i_signed;
-        wire equal_operands = isolated_a == isolated_b;
-        wire less = signed_order && (isolated_a[W-1] != isolated_b[W-1]) ?
-            isolated_a[W-1] : isolated_a < isolated_b;
+        wire equal_operands = compare_a == compare_b;
+        wire less = signed_order && (compare_a[W-1] != compare_b[W-1]) ?
+            compare_a[W-1] : compare_a < compare_b;
         wire [W-1:0] selected_result;
         wire unused_select_valid;
 
@@ -174,9 +199,9 @@ module scalar_alu #(
 
         // Test the complete B operand before narrowing the barrel-shifter input.
         // This also handles width one and non-power-of-two data widths.
-        wire oversized_shift = {1'b0, isolated_b} >= (W + 1)'(W);
-        wire [SHIFT_WIDTH-1:0] amount = isolated_b[SHIFT_WIDTH-1:0];
-        wire signed [W-1:0] arithmetic_right = $signed(isolated_a) >>> amount;
+        wire oversized_shift = {1'b0, shift_b} >= (W + 1)'(W);
+        wire [SHIFT_WIDTH-1:0] amount = shift_b[SHIFT_WIDTH-1:0];
+        wire signed [W-1:0] arithmetic_right = $signed(shift_a) >>> amount;
         logic [W-1:0] result;
         logic predicate;
         always_comb begin
@@ -189,9 +214,9 @@ module scalar_alu #(
                 ALU_OR: result = isolated_a | isolated_b;
                 ALU_XOR: result = isolated_a ^ isolated_b;
                 ALU_NOT: result = ~isolated_a;
-                ALU_SLL: result = oversized_shift ? '0 : isolated_a << amount;
-                ALU_SRL: result = oversized_shift ? '0 : isolated_a >> amount;
-                ALU_SRA: result = oversized_shift ? {W{isolated_a[W-1]}} :
+                ALU_SLL: result = oversized_shift ? '0 : shift_a << amount;
+                ALU_SRL: result = oversized_shift ? '0 : shift_a >> amount;
+                ALU_SRA: result = oversized_shift ? {W{shift_a[W-1]}} :
                     arithmetic_right;
                 ALU_EQ: predicate = equal_operands;
                 ALU_NE: predicate = !equal_operands;

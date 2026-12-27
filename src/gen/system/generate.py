@@ -71,10 +71,12 @@ def validate(d):
         raise ValueError('Unsupported timeout or kernel count')
     if d['control_protocol'] != 'canonical' or d['memory_protocol'] != 'canonical':
         raise ValueError('Platform bus adapters are not released in this repository')
-    for key in ('hardware_runtime', 'async_clocks', 'power_gating', 'dvfs', 'coherence',
+    for key in ('hardware_runtime', 'async_clocks', 'dvfs', 'coherence',
                 'translation', 'trace', 'direct_results', 'system_clock_gating'):
         if d[key] is not False:
             raise ValueError(f'Unsupported feature: {key}')
+    if type(d['power_gating']) is not bool:
+        raise ValueError('power_gating must be a boolean')
     return d
 
 
@@ -147,6 +149,7 @@ def generate(descriptor=HERE/'rtl.toml', output=ROOT/'src/rtl/mosaic_blocks/syst
     ad = tomllib.loads((HERE.parent/'array/mvp.toml').read_text())
     if d['clusters'] == 1:
         ad.update(profile='Array-Single-Cluster', cols=1, clusters=ad['clusters'][:1])
+    ad['power_gating'] = d['power_gating']
     ap = artifacts/'array'
     ap.mkdir(exist_ok=True)
     (ap/'descriptor.toml').write_text(array.toml_text(ad))
@@ -176,6 +179,17 @@ def generate(descriptor=HERE/'rtl.toml', output=ROOT/'src/rtl/mosaic_blocks/syst
         b.assign(core['i_array_event_'+source], am['o_event_'+target])
     b.assign(am['i_event_ready'], core['o_array_event_ready'])
     driven = {'i_clk', 'i_rstb', 'i_test_mode', 'i_scan_enable', 'i_event_ready'}
+    if d['power_gating']:
+        # Per-cluster power domains: the platform acknowledges physical hooks, the system only forwards them.
+        # Host ARRAY_POWER_REQUESTs travel in the existing runtime command group.
+        for name, (direction, width) in catalog.items():
+            if name.startswith('i_pg_'):
+                b.port('i_platform_pg_' + name[5:], 'input', width); b.assign(am[name], 'i_platform_pg_' + name[5:])
+                driven.add(name)
+            elif name.startswith('o_pg_'):
+                b.port('o_platform_pg_' + name[5:], 'output', width); b.assign('o_platform_pg_' + name[5:], am[name])
+        for name in ('o_cluster_usable', 'o_power_busy'):
+            b.port('o_array_' + name[2:], 'output', catalog[name][1]); b.assign('o_array_' + name[2:], am[name])
     # Native status remains observable; it is never a substitute for host completion.
     for name in ('o_allocated','o_running','o_fatal','o_allocation_generations',
                  'o_execution_epochs','o_local_package_ids','o_array_state','o_first_error',
@@ -221,8 +235,10 @@ def generate(descriptor=HERE/'rtl.toml', output=ROOT/'src/rtl/mosaic_blocks/syst
         COUNTER_SELECT_TABLE=['host accepted controls','external read bytes','committed write bytes','queued events'],
         ERROR_SOURCE_TABLE=['host','descriptor','buffer','memory','fence','array','protected queues'],
         CLOCK_DOMAIN_TABLE=['i_clk common synchronous'], RESET_DOMAIN_TABLE=['i_rstb common synchronous'],
-        POWER_DOMAIN_TABLE=['always powered'], RESET_ORDER_TABLE=['platform drains old memory and acknowledges reset',
-            'native array manifest match','doorbell admission'], POWER_SEQUENCE_TABLE=['native array clock gates only'],
+        POWER_DOMAIN_TABLE=['PD_AON system', 'per-cluster PD_CLUSTER/PD_SRAM behind array_cluster_N_pg']
+            if d['power_gating'] else ['always powered'], RESET_ORDER_TABLE=['platform drains old memory and acknowledges reset',
+            'native array manifest match','doorbell admission'], POWER_SEQUENCE_TABLE=(['host runtime ARRAY_POWER_REQUEST -> array_power_control -> cluster_power_manager']
+            if d['power_gating'] else ['native array clock gates only']),
         TEST_MODE_TABLE=['idle-only test entry','functional doorbells blocked','native scan override'])
     deps = {str((ROOT/f'src/rtl/{p}.sv').relative_to(ROOT)):digest(ROOT/f'src/rtl/{p}.sv') for p in HELPERS}
     contract = dict(schema='mosaic-system-v1',descriptor=d,array_manifest_sha256=ac['manifest_sha256'],
@@ -239,7 +255,7 @@ def generate(descriptor=HERE/'rtl.toml', output=ROOT/'src/rtl/mosaic_blocks/syst
         external_obligations=['trusted requester and privilege attributes','software cache clean/invalidate',
             'platform fence visibility acknowledgement','memory reset acknowledgement only after stale responses drain'],
         unsupported=['balanced four-cluster array','AXI/APB/TileLink/platform adapters','hardware runtime',
-            'concurrent kernels','CDC','power gating/retention/DVFS','coherence/IOMMU',
+            'concurrent kernels','CDC','DVFS' if d['power_gating'] else 'power gating/retention/DVFS','coherence/IOMMU',
             'trace/direct result window','chained/strided/unaligned DMA','memory response reordering'],
         signoff=dict(validation='Python-only',synthesis='Design Compiler (deferred)',lint='NOT_RUN',
             formal='NOT_RUN',physical='NOT_CHARACTERIZED'))

@@ -202,7 +202,7 @@ class PublicationTests(unittest.TestCase):
         row = self.csv(output / "tables/memory.csv")[0]
         self.assertEqual(row["memory_wait_cycles"], "")
         coverage = self.csv(output / "tables/coverage.csv")
-        self.assertEqual({r["experiment"] for r in coverage}, {"D0", *(f"E{i}" for i in range(11))})
+        self.assertEqual({r["experiment"] for r in coverage}, {"D0", "D0W", "Y1", *(f"E{i}" for i in range(11))})
         self.assertEqual(next(r["recorded"] for r in coverage if r["experiment"] == "E0"), "1")
         self.assertIn("Calibrated", next(r["requirements"] for r in coverage
                                          if r["experiment"] == "E8"))

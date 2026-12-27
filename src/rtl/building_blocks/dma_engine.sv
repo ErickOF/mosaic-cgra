@@ -779,6 +779,7 @@ module dma_engine #(
         ) u_completion_fifo (
             .i_clk(i_clk),
             .i_rstb(i_rstb),
+            .i_flush(1'b0),
             .i_valid(completion_take),
             .o_ready(completion_in_ready),
             .i_data(completion_input),
@@ -789,7 +790,8 @@ module dma_engine #(
             .o_empty(completion_empty),
             .o_almost_full(unused_global_fifo_status[1]),
             .o_almost_empty(unused_global_fifo_status[2]),
-            .o_occupancy(unused_completion_occupancy)
+            .o_occupancy(unused_completion_occupancy),
+            .o_error()
         );
 
         fifo #(
@@ -799,6 +801,7 @@ module dma_engine #(
         ) u_event_fifo (
             .i_clk(i_clk),
             .i_rstb(i_rstb),
+            .i_flush(1'b0),
             .i_valid(event_take),
             .o_ready(event_in_ready),
             .i_data(event_input),
@@ -809,7 +812,8 @@ module dma_engine #(
             .o_empty(event_empty),
             .o_almost_full(unused_global_fifo_status[4]),
             .o_almost_empty(unused_global_fifo_status[5]),
-            .o_occupancy(unused_event_occupancy)
+            .o_occupancy(unused_event_occupancy),
+            .o_error()
         );
 
         assign unused_global_fifo_status[7:6] = '0;
@@ -1159,6 +1163,7 @@ module dma_engine #(
             ) u_data_fifo (
                 .i_clk(i_clk),
                 .i_rstb(i_rstb),
+                .i_flush(1'b0),
                 .i_valid(data_push[c]),
                 .o_ready(data_ready[c]),
                 .i_data(data_input),
@@ -1169,7 +1174,8 @@ module dma_engine #(
                 .o_empty(data_empty[c]),
                 .o_almost_full(unused_status[1]),
                 .o_almost_empty(unused_status[2]),
-                .o_occupancy(o_data_fifo_occupancy[c*DATA_OCCUPANCY_WIDTH+:DATA_OCCUPANCY_WIDTH])
+                .o_occupancy(o_data_fifo_occupancy[c*DATA_OCCUPANCY_WIDTH+:DATA_OCCUPANCY_WIDTH]),
+                .o_error()
             );
 
             assign o_load_stream_ready[c] = running && run_enable &&!active_cancel[c] && has_load

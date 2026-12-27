@@ -11,7 +11,7 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(p['CONFIG_WORD_COUNT'],(512+depth*133+63)//64)
 
     def test_capability_guards(self):
-        for changes in (dict(FU_PROFILE=2),dict(SUPPORT_CHECKPOINT=1),dict(NUM_EVENT_NAMESPACES=2),
+        for changes in (dict(FU_PROFILE=2),dict(NUM_EVENT_NAMESPACES=2),
                         dict(PREDICATE_PROTECTION=1),dict(EVENT_RECORD_WIDTH=64),
                         dict(MAX_OUTSTANDING_ACTIONS=9)):
             with self.assertRaises(ValueError):profile(**changes)
@@ -93,5 +93,32 @@ class ModelTests(unittest.TestCase):
         for lanes in (1,3,8,16):
             model=Architecture(profile(PREDICATE_LANES=lanes))
             self.assertEqual(self.evaluate(model,0,1)['data'],(1<<lanes)-1)
+
+
+    def test_contract_covers_spec_6_12(self):
+        import tempfile
+        from pathlib import Path
+        import importlib.util
+        path=Path(__file__).resolve().parents[3]/'gen/cpt/generate.py'
+        spec=importlib.util.spec_from_file_location('cpt_generate',path)
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        from cpt_contract import profile
+        items=('tile_class','supported_operations','inventory','datatypes','timing','storage',
+               'connectivity','result_destinations','ports','synchronization','context_fields',
+               'low_power','counters','characterization','reference_model',
+               'legal_configuration','parameters','verification')
+        for fu_profile in (0,1):
+            with tempfile.TemporaryDirectory() as temporary:
+                local=dict(SUPPORT_CONTEXT_COORDINATION=0,SUPPORT_CLUSTER_LIFECYCLE=0,
+                           SUPPORT_TIMEOUT=0) if not fu_profile else {}
+                result=module.generate(profile(FU_PROFILE=fu_profile,**local),
+                                       Path(temporary)/'p.json')
+            for item in items:self.assertIn(item,result)
+            self.assertEqual(result['tile_class'],'CPT')
+            self.assertEqual(len(result['counters']),16)
+            self.assertEqual(result['counters']['0x8b'],'predicate_operations')
+            self.assertEqual('6' in result['supported_operations'],bool(fu_profile))
+
 
 if __name__=='__main__':unittest.main()

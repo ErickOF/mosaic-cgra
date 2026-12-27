@@ -87,6 +87,7 @@ class FabricTest(uvm_test):
         await self.transport()
         await self.memory()
         await self.narrowing()
+        await self.connectivity()
         report = dict(status="PASS", parameters=self.manifest["descriptor"], seed=self.seed,
             random_cycles=self.random_cycles, manifest_sha256=self.manifest["manifest_sha256"],
             cycles=self.driver.cycles, transfers=self.scoreboard.transfers,
@@ -206,7 +207,76 @@ class FabricTest(uvm_test):
                 raise AssertionError("Shared SRAM host response timed out")
         self.coverage.hit("shared_sram_host_write_read")
 
+    async def connectivity(self):
+        """The descriptor's 9.10.1 profile decides which switch edges configure."""
+        profile = self.manifest["routing"].get("connectivity", "flexible")
+        tile = self.manifest["descriptor"]["tiles"][0]
+        prefix = f"route_{tile['id']}"
+        # (output, input, legal per profile): U-turn east->east, turn north->east,
+        # straight west->east and tile injection 0->east.
+        cases = ((3, 3, profile == "flexible"), (3, 2, profile != "minimal"),
+                 (3, 5, True), (3, 0, True))
+        for output, source, legal in cases:
+            observed = {}
+            for _ in range(100):
+                observed = await self.driver.cycle({f"i_{prefix}_config_valid": 1,
+                    f"i_{prefix}_config_output_enable": 1 << output,
+                    f"i_{prefix}_config_output_select": source << (3 * output)},
+                    [f"o_{prefix}_config_ready"])
+                if observed[f"o_{prefix}_config_ready"]:
+                    break
+            accepted = rejected = 0
+            for _ in range(4):
+                observed = await self.driver.cycle({f"i_{prefix}_config_valid": 0},
+                    [f"o_{prefix}_config_accepted", f"o_{prefix}_config_rejected"])
+                accepted |= observed[f"o_{prefix}_config_accepted"]
+                rejected |= observed[f"o_{prefix}_config_rejected"]
+            assert (accepted, rejected) == ((1, 0) if legal else (0, 1)), (
+                profile, output, source, accepted, rejected)
+        self.coverage.hit(f"switch_connectivity_{profile}")
+
+    async def serialized_overflow(self):
+        """Spec 9.6: a beat sequence longer than the tile's width is reported, not cut."""
+        link = self.manifest["geometry"]["link_width"]
+        by_id = {tile["id"]: tile for tile in self.manifest["tile_parameter_table"]}
+        for boundary in self.manifest["boundaries"]:
+            tile = next(tile for tile in self.manifest["descriptor"]["tiles"]
+                        if tile["row"] == boundary["row"] and tile["col"] == boundary["col"])
+            native = by_id[tile["id"]]
+            beats = -(-native["native_data_width"] // link)
+            prefix = f"route_{tile['id']}"
+            await self.driver.cycle({f"i_{prefix}_config_valid": 1,
+                f"i_{prefix}_config_output_enable": 1,
+                f"i_{prefix}_config_output_select": boundary["slot"]})
+            await self.driver.cycle({f"i_{prefix}_config_valid": 0})
+            source = boundary["prefix"]
+            error = f"o_tile_{tile['id']}_width_error_0"
+            for beat in range(beats + 1):
+                values = {f"i_{source}_rx_valid": 1, f"i_{source}_rx_data":
+                          (int(beat == beats) << link) | (beat + 1)}
+                for _ in range(100):
+                    observed = await self.driver.cycle(values, [f"o_{source}_rx_ready"])
+                    if observed[f"o_{source}_rx_ready"]:
+                        break
+                else:
+                    raise AssertionError("Serialized overflow input timed out")
+            seen = 0
+            for _ in range(6):
+                observed = await self.driver.cycle({f"i_{source}_rx_valid": 0}, [error])
+                seen |= observed[error]
+            assert seen == 1, "Overlong beat sequence was not reported"
+            await self.driver.cycle({f"i_tile_{tile['id']}_width_error_clear_0": 1})
+            observed = await self.driver.cycle(
+                {f"i_tile_{tile['id']}_width_error_clear_0": 0}, [error])
+            assert observed[error] == 0
+            self.coverage.hit("serialized_overflow_is_reported")
+            return
+        self.coverage.hit("serialized_links_without_boundary")
+
     async def narrowing(self):
+        if "link_width" in self.manifest["geometry"]:
+            await self.serialized_overflow()
+            return
         width = self.manifest["geometry"]["data_width"]
         metadata = self.manifest["geometry"]["metadata_width"]
         by_id = {tile["id"]: tile for tile in self.manifest["tile_parameter_table"]}

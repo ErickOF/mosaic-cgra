@@ -190,6 +190,8 @@ class NocSequence(uvm_sequence):
             self.coverage.hit('request_reservation')
         for flow in flows:await self.send(flow)
         await self.idle()
+        stuck=self.p.get('STUCK_LINK_CYCLES',0)
+        if stuck:assert self.last.post['o_link_stuck']==0,'Stuck link reported under normal traffic'
         assert self.coverage.classes==set(classes)
         self.coverage.hit('all_classes')
         # Saturate ordinary RX while the dedicated event ejection keeps progressing.
@@ -197,6 +199,11 @@ class NocSequence(uvm_sequence):
         for _ in range(4):await self.send(f)
         await self.wait(60)
         assert not self.last.post['o_idle']
+        if stuck:
+            # End-to-end flow control keeps a blocked endpoint's traffic out of the
+            # routers, so a saturated RX endpoint must not read as a stuck link.
+            assert self.last.post['o_link_stuck']==0,'Endpoint backpressure reported as stuck link'
+            self.coverage.hit('link_stuck_backpressure_clean')
         if self.p['NOC_PROFILE']:
             await self.step(i_tile_rx_ready=1<<((n-1)*rx+rx-1))
             before=self.coverage.counts['delivered']

@@ -15,6 +15,8 @@ class TileShellSequence(uvm_sequence):
         self.runtime_responses = {}
         self.pending_validation = None
         self.validation_delay = 2
+        self.isolation_delay = 0
+        self.isolation_history = []
         self.validation_legal = 1
         self.coverage = None
         self.base = dict.fromkeys(INPUTS, 0)
@@ -39,6 +41,11 @@ class TileShellSequence(uvm_sequence):
                     i_body_isolation_ack=number(self.last.get('o_body_isolate', '0')) or 0)
         if 'o_body_power_enable' in self.last:
             auto['i_body_power_good'] = number(self.last['o_body_power_enable'])
+        # The harness can acknowledge an isolation change some cycles after the request.
+        self.isolation_history = (self.isolation_history + [auto['i_body_isolation_ack']])[-16:]
+        if self.isolation_delay:
+            auto['i_body_isolation_ack'] = self.isolation_history[-1 - min(
+                self.isolation_delay, len(self.isolation_history) - 1)]
         if self.pending_validation:
             v = self.pending_validation
             v['delay'] -= int(core_edge)
@@ -383,6 +390,36 @@ class TileShellSequence(uvm_sequence):
                     raise AssertionError('Gated wakeup event was lost')
                 self.coverage.scenarios.add('gated_wakeup')
         self.coverage.scenarios.add('power_sequence')
+        if self.c.SUPPORT_POWER_OFF:
+            await self.start_when_off()
+
+    async def start_when_off(self):
+        """A start on an OFF tile wakes it and is accepted once the isolation is open."""
+        for delay in (0, 3):
+            self.isolation_delay = delay
+            for _ in range(100):
+                item = await self.cycle('power_request', i_power_request_valid=1,
+                                        i_power_request_state=4)
+                if number(item.edges['core']['o_power_request_ready']):
+                    break
+            for _ in range(150):
+                p = (await self.cycle('power_wait')).edges['core']
+                if number(p['o_power_response_valid']):
+                    assert number(p['o_power_response_error']) == 0, p
+                    break
+            else:
+                raise AssertionError('Power off response timeout')
+            await self.idle(5)
+            assert number(self.last['o_status_power_state']) == 4
+            response = await self.runtime(1)
+            assert number(response['o_runtime_response_error']) == 0, (
+                f"delay {delay}, error {number(response['o_runtime_response_error_code'])}")
+            await self.runtime(5)
+            await self.idle(6)
+            # Without traffic a scheduled port records a missing transfer while active.
+            await self.clear()
+        self.isolation_delay = 0
+        self.coverage.scenarios.add('start_when_off')
 
     async def unknowns_and_faults(self):
         c = self.c
@@ -512,3 +549,84 @@ class TileShellSequence(uvm_sequence):
         assert number(self.last['o_cfg_response_valid']) == 0
         self.coverage.scenarios.add('reset_epoch')
         await self.reset_phases()
+        if self.c.CHANNEL_TIMEOUT_CYCLES or self.c.ERROR_DISABLE_THRESHOLD:
+            await self.reliability()
+
+    async def debug_read(self, address):
+        for _ in range(50):
+            item = await self.cycle('debug_read', i_debug_request_valid=1,
+                i_debug_request_address=address, i_debug_request_owner_id=5)
+            if number(item.edges['core']['o_debug_request_ready']):
+                break
+        for _ in range(20):
+            item = await self.cycle('debug_wait')
+            p = item.edges['core']
+            if number(p['o_debug_response_valid']):
+                assert not number(p['o_debug_response_error'])
+                return number(p['o_debug_response_read_data'])
+        raise AssertionError('Debug response timeout')
+
+    async def debug_reject(self):
+        for _ in range(50):
+            item = await self.cycle('debug_reject', i_debug_request_valid=1,
+                i_debug_request_address=0xff, i_debug_request_owner_id=5)
+            if number(item.edges['core']['o_debug_request_ready']):
+                break
+        await self.idle(3)
+
+    async def reliability(self):
+        """Spec 8.15: blocked-channel timeout and tile disable after persistent errors."""
+        c = self.c
+        await self.reset()
+        await self.provision()
+        if c.CHANNEL_TIMEOUT_CYCLES:
+            await self.idle(2, i_body_wakeup_required=1)
+            assert number((await self.runtime(1))['o_runtime_response_error']) == 0
+            await self.idle(6)
+            # The body stops accepting; the shell buffers what it can, then the
+            # external input stays valid without ready and nothing moves.
+            self.base['i_body_data_in_ready'] = 0
+            offered = self.traffic(3)
+            data_only = {k: v for k, v in offered.items() if k.startswith('i_data_in')}
+            reported = None
+            for tick in range(c.CHANNEL_TIMEOUT_CYCLES + 40):
+                await self.cycle('blocked', **data_only)
+                if number(self.last['o_status_error']):
+                    reported = tick
+                    break
+            assert reported is not None and reported >= c.CHANNEL_TIMEOUT_CYCLES - 1, reported
+            assert await self.debug_read(4) == 22
+            assert await self.debug_read(0x0c) == 4
+            # The tile keeps executing with the recoverable error recorded; the
+            # host terminates and clears it once the tile is back at READY.
+            assert number(self.last['o_status_execution_state']) in (3, 4, 5, 6, 7)
+            assert not number(self.last['o_status_fatal_error'])
+            self.base['i_body_data_in_ready'] = (1 << c.DATA_INPUT_PORTS) - 1
+            await self.idle(8)
+            await self.runtime(5)
+            await self.idle(6)
+            await self.clear()
+            self.coverage.scenarios.add('channel_timeout')
+        if c.ERROR_DISABLE_THRESHOLD:
+            # Each rejected debug access is one recoverable episode that the host clears.
+            episodes = await self.debug_read(0x0d)
+            assert 0 < episodes < c.ERROR_DISABLE_THRESHOLD, episodes
+            while episodes < c.ERROR_DISABLE_THRESHOLD - 1:
+                await self.debug_reject()
+                assert await self.debug_read(4) == 15
+                await self.clear()
+                episodes += 1
+                assert await self.debug_read(0x0d) == episodes
+            assert not number(self.last['o_status_fatal_error'])
+            await self.debug_reject()
+            await self.idle(4)
+            assert number(self.last['o_status_fatal_error'])
+            assert number(self.last['o_status_execution_state']) == 12
+            assert number(self.last['o_status_power_state']) == 6
+            assert await self.debug_read(4) == 23
+            # A disabled tile stays disabled until reset, which restarts the count.
+            await self.idle(20)
+            assert number(self.last['o_status_fatal_error'])
+            await self.reset()
+            assert await self.debug_read(0x0d) == 0
+            self.coverage.scenarios.add('tile_disable')

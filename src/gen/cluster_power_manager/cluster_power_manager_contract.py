@@ -119,7 +119,14 @@ ENUMS = {'state': ['RESET',
            'TILE_IDLE',
            'CLOCK_STOP',
            'WAIT_AUTH',
-           'TEST_ISOLATE'],
+           'TEST_ISOLATE',
+           'SAVE',
+           'ISOLATE',
+           'SRAM_DOWN',
+           'POWER_DOWN',
+           'SRAM_UP',
+           'RESTORE',
+           'VOLTAGE'],
  'command': ['QUERY',
              'RUN',
              'IDLE_ON',
@@ -418,7 +425,7 @@ BOUNDS = {'NUM_TILES': (1, 32),
  'NUM_BOUNDARY_ENDPOINTS': (1, 32),
  'NUM_POWER_SWITCH_GROUPS': (1, 8),
  'NUM_SRAM_POWER_GROUPS': (1, 8),
- 'NUM_OPERATING_POINTS': (1, 1),
+ 'NUM_OPERATING_POINTS': (1, 16),
  'POWER_PROFILE': (0, 4),
  'CLUSTER_ID': (0, 255),
  'CONTROL_PROTECTION': (0, 2),
@@ -470,11 +477,7 @@ BOOLEANS = ['AUTO_CLOCK_GATE_ENABLE',
  'ASYNC_ARRAY_COMMAND',
  'ASYNC_RESET']
 
-UNSUPPORTED = ['SUPPORT_RETENTION',
- 'SUPPORT_POWER_GATING',
- 'SUPPORT_DVFS',
- 'SUPPORT_SRAM_LOW_POWER',
- 'ENABLE_TRACE',
+UNSUPPORTED = ['ENABLE_TRACE',
  'ASYNC_ARRAY_COMMAND']
 
 CODES = {kind: {name: index for index, name in enumerate(names)} for kind, names in ENUMS.items()}
@@ -523,8 +526,12 @@ def validate(parameters: dict[str, int]) -> dict[str, int]:
     for name in BOOLEANS:
         if p[name] not in (0, 1):
             raise ValueError(f'{name} must be Boolean')
-    if any(p[name] for name in UNSUPPORTED) or p['POWER_PROFILE'] not in (0, 4):
-        raise ValueError('Only Clocked and Protected clocked profiles are implemented')
+    if any(p[name] for name in UNSUPPORTED):
+        raise ValueError('Trace and the asynchronous array command are not implemented')
+    if p['NUM_OPERATING_POINTS'] > 1 and not p['SUPPORT_DVFS']:
+        raise ValueError('Several operating points need SUPPORT_DVFS')
+    if (p['SUPPORT_RETENTION'] or p['SUPPORT_SRAM_LOW_POWER']) and not p['SUPPORT_POWER_GATING']:
+        raise ValueError('Retention and SRAM low-power modes need SUPPORT_POWER_GATING')
     if p['POWER_PROFILE'] == 4 and not p['CONTROL_PROTECTION']:
         raise ValueError('Protected profile requires parity or SECDED')
     p = profile(**parameters)
