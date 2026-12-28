@@ -14,7 +14,7 @@ Opciones al lanzar
   --fondo              sigue aunque cierres la sesión
   -j N                 simulaciones a la vez, una licencia cada una (por defecto 1)
   --repetir-fallidas   repite también las que corrieron completas y salieron mal
-  --codigo parches     mide b147f88 en vez del código de la tesis, en otra campaña
+  --codigo tesis       mide 1c81011, el que dio las cifras de la tesis, en otra campaña
   --sim icarus         usa Icarus en vez de VCS, en otra campaña
   --bin CARPETA        carpeta del ejecutable vcs, si no está en VCS_HOME ni en el PATH
   --limite-min N       minutos máximos por prueba (240), 0 sin límite
@@ -25,12 +25,13 @@ Qué necesita
   Usa el .venv del repositorio (make setup) o el que indiques en PYTHON.
 
 Qué código mide
-  1c81011, de feature-mosaic_app, que da las cifras de la tesis. No es el árbol de esta rama.
+  b147f88, el de esta rama con todos los parches, fijo aunque la rama avance.
   Lo saca de este mismo repositorio a codigo/, y si no está ahí lo trae de origin.
 
 Qué queda
   Al completar las 148 se crea corridas/entrega-vcs-*.tar.gz con la exportación de siempre,
-  el registro de cada prueba y comparacion.md, contra Icarus y contra la tesis.
+  el registro de cada prueba y comparacion.md, con cada cifra que cambia: la de la tesis,
+  la nueva y la diferencia. Con los parches es normal que cambien, no es una falla.
   Una prueba cortada, o sin licencia, cuenta como faltante. Una fallida se guarda con su log.
   Tras 3 pruebas seguidas sin resultado la campaña se detiene, porque suele ser la licencia.
 TXT

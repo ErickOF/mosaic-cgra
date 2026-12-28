@@ -27,8 +27,8 @@ import traceback
 import xml.etree.ElementTree as ET
 
 PAQUETE = Path(__file__).resolve().parents[1]
-# Revisión completa y rama que la contiene. La de la tesis no es ancestro de la rama con los
-# parches, que se rehízo sin la documentación, por eso se nombra con su propia rama.
+# Revisión completa y rama que la contiene. Por defecto va la de los parches. La que dio las cifras
+# de la tesis no es su ancestro, porque la rama se rehízo sin la documentación.
 CODIGOS = {
     "tesis": ("1c8101142039afac522da52a9ee5e0738fb0aec6", "feature-mosaic_app"),
     "parches": ("b147f883df3efb48b346e9f150c017e9f889770e", "feature-new_thesis_experiments"),
@@ -751,6 +751,7 @@ class Campana:
         tmp = entrega.with_name("." + entrega.name + ".tmp")
         with tarfile.open(tmp, "w:gz", compresslevel=6) as t:
             for p in (exportado, self.raiz / "comparacion.md", self.raiz / "comparacion.csv",
+                      self.raiz / "frente-a-la-tesis.csv",
                       self.raiz / "campana.json", self.raiz / "registro", self.raiz / "corrida.log",
                       self.raiz / "thesis-summary.md"):
                 t.add(p, f"{self.raiz.name}/{p.relative_to(self.raiz)}",
@@ -831,6 +832,19 @@ def huerfanos(raiz):
 
 def carpeta_corridas(op):
     return Path(op.salida).resolve()
+
+
+def avisar_otras(op):
+    """Una campaña de otro código no se mezcla ni se toca, pero conviene saber que quedó a medias."""
+    for ficha in sorted(carpeta_corridas(op).glob("*/campana.json")):
+        ident = (abrir_sello(ficha) or {}).get("identidad")
+        if not ident or ident["codigo"] == CODIGOS[op.codigo][0] or ident["simulador"] != op.sim:
+            continue
+        if abrir_sello(ficha.with_name("terminada.json")):
+            continue
+        otro = next((n for n, (rev, _) in CODIGOS.items() if rev == ident["codigo"]), None)
+        print(f"Aviso: esta campaña mide {CODIGOS[op.codigo][0][:7]}. Queda aparte, sin terminar, una de "
+              f"{ident['codigo'][:7]}" + (f", que se sigue con --codigo {otro}" if otro else ""), flush=True)
 
 
 def estado(op):
@@ -931,7 +945,8 @@ def main():
     p.add_argument("--fondo-hijo", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--repetir-fallidas", action="store_true")
     p.add_argument("--detalle", action="store_true", help="con estado: lista las 148 una por una")
-    p.add_argument("--codigo", choices=CODIGOS, default="tesis")
+    p.add_argument("--codigo", choices=CODIGOS, default="parches",
+                   help="parches mide b147f88, tesis mide 1c81011")
     p.add_argument("--sim", choices=("vcs", "icarus"), default="vcs")
     p.add_argument("--bin", type=Path, help="carpeta del ejecutable vcs, si no está en VCS_HOME ni en el PATH")
     p.add_argument("--salida", default=str(PAQUETE / "corridas"))
@@ -946,6 +961,8 @@ def main():
         p.error("--trabajos va de 1 a 64")
     if op.orden == "estado":
         return estado(op)
+    if not op.fondo_hijo:
+        avisar_otras(op)
     if op.fondo:
         carpeta_corridas(op).mkdir(parents=True, exist_ok=True)
         consola = carpeta_corridas(op) / "consola.log"
